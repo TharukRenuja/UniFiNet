@@ -1,0 +1,8 @@
+/target/
+/reports/
+/AGENTS.md
+/.agents/
+/.codex/
+.env
+.env.*
+*.log
