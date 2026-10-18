@@ -75,3 +75,25 @@ cargo run --example resolve --offline
 ```
 
 Host names may consult OS-configured name services and generate DNS traffic. This is blocking system resolution, with no portable timeout or cancellation; avoid calling it on a GUI thread. It does not configure DNS, expose split-DNS settings, perform arbitrary DNS record queries or implement DNSSEC/DoH/DoT. Results do not prove reachability, ownership or application activity.
+
+## TCP and UDP
+
+`protocols::tcp::connectTcp(address, timeout)` opens a numeric TCP destination and sets per-operation read/write deadlines. `protocols::udp::bindUdp(address, timeout)` binds a local UDP socket with the same deadline policy. Both reject zero timeouts and preserve `std::io::Error`. They return standard Rust sockets, so standard read/write, shutdown, local/peer address and datagram operations remain available without duplicate APIs.
+
+Timeouts apply to individual operations, not an entire conversation. Neither function resolves host names; keep blocking name lookup separate. UDP `connect` selects a peer/filter; it does not prove reachability or establish a reliable session. Callers choose bind addresses explicitly; binding a public address may expose a listener. TCP listener creation remains the standard `TcpListener::bind` API.
+
+## HTTP and WebSocket
+
+Enable only the integrations your application needs:
+
+```toml
+unifinet = { path = "/path/to/unifinet", features = ["http", "websocket"] }
+```
+
+`protocols::http` exposes reqwest's native APIs and errors. `createClient(timeout)` creates a reusable async HTTP/HTTPS client; the caller supplies a Tokio runtime. `createBlockingClient(timeout)` serves blocking worker threads. Both set request/connect deadlines and retain TLS certificate validation and system proxy defaults. Use the exposed native builder for custom roots, redirect/proxy policy or other options. HTTP error status codes require `error_for_status` when they should fail the operation. Responses are streamed; callers must limit downloaded body size rather than collecting arbitrary bodies into memory. Never disable TLS validation to work around a certificate error.
+
+`protocols::websocket` exposes tungstenite's native handshake, client, server and message APIs, including TLS for wss URLs. Pass `boundedConfig()` to config-aware APIs to limit messages to 4 MiB, frames to 1 MiB and the write buffer to 4 MiB. The limits are not automatically applied when calling upstream default constructors. Set I/O deadlines on the underlying stream; the convenience hostname connection path does not provide an overall DNS/connect/handshake deadline. An upgraded socket alone does not implement application authentication, reconnect logic or message schemas.
+
+Dependency API names remain unchanged. Project-owned helpers use camelCase. These optional features do not provide HTTP/3, asynchronous WebSocket orchestration or a standalone TLS/QUIC facade. No protocol client runs at library startup.
+
+Run local protocol checks with `cargo test --all-features --offline`. They use loopback servers and a test-only CA to check HTTP exchange/timeouts, HTTPS trust acceptance/rejection, TCP/UDP I/O and WebSocket message limits. They do not install certificates or contact public services.

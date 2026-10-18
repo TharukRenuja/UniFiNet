@@ -1,6 +1,7 @@
 //! Reusable networking modules. Native capabilities and protocol coverage vary by feature/OS.
 
 pub mod observe;
+pub mod protocols;
 pub mod system;
 
 // Preserve the first API while new consumers can use the responsibility-based modules.

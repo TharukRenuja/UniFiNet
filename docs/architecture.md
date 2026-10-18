@@ -17,6 +17,11 @@ unifinet/
       accounting.rs
     control/
     protocols/
+      mod.rs
+      tcp.rs
+      udp.rs
+      http.rs
+      websocket.rs
     diagnostics/
     platform/
       linux/
@@ -32,7 +37,7 @@ unifinet/
   reports/                 Local, ignored research and reference sources
 ```
 
-`system` reads OS state. `observe` processes passive observations. `control` will own authorized changes. `protocols` will integrate established application protocol implementations. `diagnostics` will contain explicitly requested active checks. `platform` is reserved for private native backends; consumers should use responsibility-based public modules. `native` holds required BPF, driver or extension source when implemented. Neither directory is a replacement for service installation or native permissions.
+`system` reads OS state. `observe` processes passive observations. `control` will own authorized changes. `protocols` provides standard socket operations and optional reqwest/tungstenite integrations. `diagnostics` will contain explicitly requested active checks. `platform` is reserved for private native backends; consumers should use responsibility-based public modules. `native` holds required BPF, driver or extension source when implemented. Neither directory is a replacement for service installation or native permissions.
 
 The existing engine lives in `observe::accounting`; address-bearing interface snapshots live in `system::interfaces` behind the interfaces feature. Root engine exports and the original `unifinet::interfaces` module path remain compatible. Native POSIX/Windows interface calls are currently supplied by if-addrs rather than copied into local OS files.
 

@@ -7,9 +7,13 @@ publish = false
 [features]
 default = []
 interfaces = ["dep:if-addrs"]
+http = ["dep:reqwest"]
+websocket = ["dep:tungstenite"]
 
 [dependencies]
 serde_json = "=1.0.150"
+reqwest = { version = "=0.13.5", optional = true, features = ["blocking", "json"] }
+tungstenite = { version = "=0.30.0", optional = true, features = ["rustls-tls-native-roots"] }
 
 [[example]]
 name = "interfaces"
@@ -17,3 +21,6 @@ required-features = ["interfaces"]
 
 [target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
 if-addrs = { version = "=0.15.0", optional = true }
+
+[dev-dependencies]
+rustls = { version = "=0.23.40", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }

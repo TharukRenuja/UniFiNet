@@ -1,0 +1,1 @@
+Test-only CA, localhost certificate and public test key for loopback TLS verification. Never use them in production or install this CA in an OS trust store. Tests add it only to a dedicated client. Valid for ten years from generation; regenerate before expiry. The CA signing key was discarded.
