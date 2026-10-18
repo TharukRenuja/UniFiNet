@@ -28,8 +28,12 @@ pub fn resolveHost(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
 #[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct dnsServer {
+    /// Opaque native provider record identifier, when supplied.
+    pub providerScope: Option<String>,
     pub interfaceIndex: Option<u32>,
     pub address: std::net::IpAddr,
+    /// Explicit native IPv6 socket scope, if reported; otherwise use interface evidence.
+    pub scopeId: Option<u32>,
     /// None means not reported; Some(0) retains the provider's automatic/default port.
     pub port: Option<u16>,
     pub tlsServerName: Option<String>,
@@ -40,6 +44,8 @@ pub struct dnsServer {
 #[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct dnsDomain {
+    /// Opaque native provider record identifier, when supplied.
+    pub providerScope: Option<String>,
     pub interfaceIndex: Option<u32>,
     pub name: String,
     /// None means this provider does not report whether it is routing-only.
@@ -67,7 +73,11 @@ pub fn getDnsConfiguration() -> io::Result<dnsConfiguration> {
     {
         crate::platform::linux::getDnsConfiguration()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::windows::getDnsConfiguration()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "Configured DNS backend is not implemented for this OS",

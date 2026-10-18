@@ -31,6 +31,8 @@ unifinet/
         mod.rs
         dns.rs
       windows/
+        mod.rs
+        dns.rs
       macos/
   native/
     linux/
@@ -51,3 +53,5 @@ Empty planned directories use .gitkeep files so they survive checkout. They cont
 Optional `system::inventory` supplies native link metadata and simplified route rows through getifs. Like if-addrs, its OS implementation is a dependency rather than copied into local platform directories. Full policy routing and platform controls remain unimplemented.
 
 The optional configured-DNS API is public under system::dns. Its first native backend is private under platform/linux/dns.rs and reads systemd-resolved properties. It does not configure or install a DNS service.
+
+Windows configured DNS uses a private IP Helper backend in platform/windows/dns.rs. The shared API retains provider identity and unavailable fields instead of claiming both providers expose identical policy. macOS remains an empty planned backend.

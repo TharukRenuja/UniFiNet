@@ -2293,6 +2293,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tungstenite",
+ "windows-sys 0.61.2",
  "zbus",
 ]
 

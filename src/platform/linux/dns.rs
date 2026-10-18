@@ -61,8 +61,10 @@ fn decodeServers(servers: Vec<nativeDnsServer>) -> io::Result<Vec<dnsServer>> {
             };
             validName(&serverName, true)?;
             Ok(dnsServer {
+                providerScope: None,
                 interfaceIndex: interfaceIndex(index)?,
                 address,
+                scopeId: None,
                 port: Some(port),
                 tlsServerName: if serverName.is_empty() {
                     None
@@ -102,6 +104,7 @@ fn decodeSnapshot(mut values: HashMap<String, OwnedValue>) -> io::Result<dnsConf
         .map(|(index, name, routeOnly)| {
             validName(&name, false)?;
             Ok(dnsDomain {
+                providerScope: None,
                 interfaceIndex: interfaceIndex(index)?,
                 name,
                 routeOnly: Some(routeOnly),
