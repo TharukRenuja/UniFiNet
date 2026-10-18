@@ -8,3 +8,6 @@ pub mod inventory;
 pub mod processes;
 #[cfg(feature = "socketInfo")]
 pub mod sockets;
+
+#[cfg(feature = "socketInfo")]
+pub(crate) mod timeout;

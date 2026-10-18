@@ -116,12 +116,7 @@ pub fn listSockets(
     }
 }
 
-pub(crate) fn remaining(deadline: Instant) -> io::Result<Duration> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|value| !value.is_zero())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Socket query deadline expired"))
-}
+pub(crate) use super::timeout::remaining;
 
 /// A socket descriptor visible in a process scan, not a retained descriptor or lifetime handle.
 #[derive(Clone, Debug, PartialEq, Eq)]

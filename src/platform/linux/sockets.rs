@@ -1,12 +1,14 @@
 //! NETLINK_SOCK_DIAG snapshot with explicit dump integrity and resource bounds.
 #![allow(non_snake_case, non_camel_case_types)]
+#[cfg(test)]
+use super::netlink::waitReadable;
+use super::netlink::{decodeFrames, dumpIdentity, dumpProgress, receive};
 use crate::system::sockets::{
     addressFamily, remaining, socketEndpoint, socketProtocol, socketRecord, socketSnapshot,
     tcpState,
 };
 use netlink_packet_core::{
-    NLM_F_ACK, NLM_F_DUMP, NLM_F_DUMP_INTR, NLM_F_MULTIPART, NLM_F_REQUEST, NetlinkBuffer,
-    NetlinkHeader, NetlinkMessage, NetlinkPayload,
+    NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST, NetlinkHeader, NetlinkMessage, NetlinkPayload,
 };
 use netlink_packet_sock_diag::{
     SockDiagMessage,
@@ -16,7 +18,6 @@ use netlink_packet_sock_diag::{
 use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_SOCK_DIAG};
 use std::{
     io,
-    os::fd::AsRawFd,
     sync::atomic::{AtomicU32, Ordering},
     time::Instant,
 };
@@ -30,24 +31,8 @@ struct dumpQuery {
     port: u32,
     deadline: Instant,
 }
-#[derive(Debug, PartialEq, Eq)]
-enum dumpProgress {
-    more,
-    finished,
-    limited,
-}
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
-}
-fn kernelResult(code: i32) -> io::Result<()> {
-    if code == 0 {
-        return Ok(());
-    }
-    let errno = code
-        .checked_neg()
-        .filter(|value| *value > 0)
-        .ok_or_else(|| invalid("Invalid native netlink result code"))?;
-    Err(io::Error::from_raw_os_error(errno))
 }
 fn state(code: u8) -> tcpState {
     match code {
@@ -108,119 +93,20 @@ fn decodeDatagram(
     records: &mut Vec<socketRecord>,
     limit: usize,
 ) -> io::Result<dumpProgress> {
-    if data.is_empty() {
-        return Err(invalid("Empty socket dump datagram"));
-    }
-    let mut offset = 0;
-    let mut done = false;
-    let mut limited = false;
-    while offset < data.len() {
-        remaining(query.deadline)?;
-        let remaining = &data[offset..];
-        let buffer = NetlinkBuffer::new_checked(remaining)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let length = buffer.length() as usize;
-        let packet = NetlinkMessage::<SockDiagMessage>::deserialize(&remaining[..length])
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        if packet.header.sequence_number != query.sequence
-            || ![0, query.port].contains(&packet.header.port_number)
-        {
-            return Err(invalid("Unexpected netlink reply identity"));
-        }
-        if packet.header.flags & NLM_F_DUMP_INTR != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Kernel socket dump was interrupted",
-            ));
-        }
-        match packet.payload {
-            NetlinkPayload::Noop => {}
-            NetlinkPayload::Error(error) => kernelResult(error.raw_code())?,
-            NetlinkPayload::Done(result) => {
-                kernelResult(result.code)?;
-                if done {
-                    return Err(invalid("Duplicate socket dump completion"));
-                }
-                done = true;
-            }
-            NetlinkPayload::InnerMessage(SockDiagMessage::InetResponse(response)) => {
-                if done || packet.header.flags & NLM_F_MULTIPART == 0 {
-                    return Err(invalid("Socket row outside multipart dump"));
-                }
-                let record = translate(*response, query)?;
-                if records.len() < limit {
-                    records.push(record);
-                } else {
-                    limited = true;
-                }
-            }
-            NetlinkPayload::Overrun(_) => {
-                return Err(io::Error::other("Kernel socket dump overrun"));
-            }
-            _ => return Err(invalid("Unexpected socket dump payload")),
-        }
-        let aligned = (length + 3) & !3;
-        if aligned > remaining.len() && length != remaining.len() {
-            return Err(invalid("Truncated netlink message padding"));
-        }
-        offset += aligned.min(remaining.len());
-    }
-    Ok(if limited {
-        dumpProgress::limited
-    } else if done {
-        dumpProgress::finished
-    } else {
-        dumpProgress::more
-    })
-}
-fn waitReadable(socket: &Socket, deadline: Instant) -> io::Result<()> {
-    loop {
-        let remaining = remaining(deadline)?;
-        let millis = remaining
-            .as_millis()
-            .saturating_add(1)
-            .min(i32::MAX as u128) as i32;
-        let mut descriptor = libc::pollfd {
-            fd: socket.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let result = unsafe { libc::poll(&mut descriptor, 1, millis) };
-        if result > 0 {
-            return Ok(());
-        }
-        if result == 0 {
-            continue;
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-}
-fn receive(socket: &Socket, deadline: Instant) -> io::Result<Vec<u8>> {
-    waitReadable(socket, deadline)?;
-    let mut empty = Vec::<u8>::new();
-    let (length, sender) = socket.recv_from(
-        &mut empty,
-        libc::MSG_PEEK | libc::MSG_TRUNC | libc::MSG_DONTWAIT,
-    )?;
-    if sender.port_number() != 0 || sender.multicast_groups() != 0 {
-        return Err(invalid("Socket dump reply is not a kernel unicast"));
-    }
-    if length == 0 || length > 1024 * 1024 {
-        return Err(invalid("Socket dump datagram exceeds resource limit"));
-    }
-    let mut data = Vec::<u8>::with_capacity(length);
-    let (received, sender) = socket.recv_from(&mut data, libc::MSG_TRUNC | libc::MSG_DONTWAIT)?;
-    if received != length
-        || data.len() != received
-        || sender.port_number() != 0
-        || sender.multicast_groups() != 0
-    {
-        return Err(invalid("Truncated or inconsistent socket dump datagram"));
-    }
-    Ok(data)
+    decodeFrames(
+        data,
+        &dumpIdentity {
+            sequence: query.sequence,
+            port: query.port,
+            deadline: query.deadline,
+        },
+        records,
+        limit,
+        |message| match message {
+            SockDiagMessage::InetResponse(response) => translate(*response, query),
+            _ => Err(invalid("Unexpected socket dump payload")),
+        },
+    )
 }
 pub(crate) fn listSockets(
     family: addressFamily,
@@ -307,7 +193,7 @@ pub(crate) fn listSockets(
 #[cfg(test)]
 mod checks {
     use super::*;
-    use netlink_packet_core::{DoneMessage, ErrorMessage};
+    use netlink_packet_core::{DoneMessage, ErrorMessage, NLM_F_DUMP_INTR, NLM_F_MULTIPART};
     use netlink_packet_sock_diag::inet::InetResponseHeader;
     use std::time::Duration;
     fn query() -> dumpQuery {

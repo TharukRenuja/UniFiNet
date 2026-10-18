@@ -15,3 +15,6 @@ pub(crate) use processes::{openProcess, pinnedProcess};
 mod descriptors;
 #[cfg(feature = "socketInfo")]
 pub(crate) use descriptors::listSocketDescriptors;
+
+#[cfg(feature = "socketInfo")]
+mod netlink;
