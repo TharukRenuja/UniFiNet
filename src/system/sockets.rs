@@ -1,0 +1,98 @@
+//! Read-only socket-table snapshots, distinct from packet capture and traffic accounting.
+#![allow(non_snake_case, non_camel_case_types)]
+use std::{
+    io,
+    net::IpAddr,
+    time::{Duration, Instant},
+};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum addressFamily {
+    ipv4,
+    ipv6,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum socketProtocol {
+    tcp,
+    udp,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum tcpState {
+    unknown,
+    established,
+    synSent,
+    synReceived,
+    finWait1,
+    finWait2,
+    timeWait,
+    closed,
+    closeWait,
+    lastAck,
+    listening,
+    closing,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct socketEndpoint {
+    pub address: IpAddr,
+    pub port: u16,
+    /// None means native per-endpoint scope was not reported.
+    pub scopeId: Option<u32>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct socketRecord {
+    pub localEndpoint: socketEndpoint,
+    /// None means no peer was reported; it does not mean no UDP datagrams were exchanged.
+    pub remoteEndpoint: Option<socketEndpoint>,
+    pub tcpState: Option<tcpState>,
+    pub nativeState: Option<u32>,
+    pub interfaceIndex: Option<u32>,
+    /// Native identifiers are scoped to the provider/system lifetime, not permanent identities.
+    pub nativeCookie: Option<u64>,
+    pub nativeInode: Option<u64>,
+    /// Reported socket credential UID, not a PID or evidence of exclusive process ownership.
+    pub nativeUid: Option<u32>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct socketSnapshot {
+    pub provider: &'static str,
+    pub family: addressFamily,
+    pub protocol: socketProtocol,
+    pub records: Vec<socketRecord>,
+    /// True means more records were present than the requested limit; do not treat this as complete.
+    pub truncated: bool,
+}
+
+/// Queries one native family/protocol table with a deadline and 1..=16384 record limit.
+/// No probe, capture, process scan or settings change. Native errors are retained.
+/// Snapshot rows can race with socket creation/exit; no event-history completeness is promised.
+pub fn listSockets(
+    family: addressFamily,
+    protocol: socketProtocol,
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<socketSnapshot> {
+    if timeout.is_zero() || maxRecords == 0 || maxRecords > 16384 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Socket query needs a nonzero deadline and 1..=16384 record limit",
+        ));
+    }
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Socket deadline is not representable",
+        )
+    })?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::listSockets(family, protocol, deadline, maxRecords)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (family, protocol, deadline);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Socket inspection backend is not implemented for this OS",
+        ))
+    }
+}

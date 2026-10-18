@@ -12,6 +12,7 @@ unifinet/
       mod.rs
       interfaces.rs
       inventory.rs
+      sockets.rs
       dns.rs
     observe/
       mod.rs
@@ -30,6 +31,7 @@ unifinet/
       linux/
         mod.rs
         dns.rs
+        sockets.rs
       windows/
         mod.rs
         dns.rs
@@ -47,7 +49,7 @@ unifinet/
   reports/                 Local, ignored research and reference sources
 ```
 
-`system` reads OS state. `observe` processes passive observations. `control` will own authorized changes. `protocols` provides standard socket operations and optional reqwest/tungstenite integrations. `diagnostics` will contain explicitly requested active checks. `platform` is reserved for private native backends; consumers should use responsibility-based public modules. `native` holds required BPF, driver or extension source when implemented. Neither directory is a replacement for service installation or native permissions.
+`system` reads OS state. `observe` processes passive observations. `control` will own authorized changes. `protocols` provides standard socket operations and optional reqwest/tungstenite integrations. `diagnostics` will contain explicitly requested active checks. `platform` holds private native backends; consumers should use responsibility-based public modules. `native` holds required BPF, driver or extension source when implemented. Neither directory is a replacement for service installation or native permissions.
 
 The existing engine lives in `observe::accounting`; address-bearing interface snapshots live in `system::interfaces` behind the interfaces feature. Root engine exports and the original `unifinet::interfaces` module path remain compatible. Native POSIX/Windows interface calls are currently supplied by if-addrs rather than copied into local OS files.
 
@@ -58,3 +60,5 @@ Optional `system::inventory` supplies native link metadata and simplified route 
 The optional configured-DNS API is public under system::dns. Its first native backend is private under platform/linux/dns.rs and reads systemd-resolved properties. It does not configure or install a DNS service.
 
 Windows configured DNS uses a private IP Helper backend in platform/windows/dns.rs. The shared API retains provider identity and unavailable fields instead of claiming both providers expose identical policy. macOS uses a private public-SystemConfiguration DNS adapter; its pure address/context translation is separately testable.
+
+Socket-table models and query validation live in system/sockets.rs. The first native reader is platform/linux/sockets.rs, using checked netlink packets. Socket snapshots do not feed accounting or claim process ownership automatically.

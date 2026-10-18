@@ -153,3 +153,15 @@ The backend returns configured numeric server addresses, optional ServerPort, in
 This public view omits aggregate private resolver state, resolver/service priorities, multicast/private resolver configuration, encrypted-DNS profiles and application overrides. It is not an implementation of scutil --dns or a prediction of all split-DNS decisions. Framework failures carry dnsProviderError with a native SystemConfiguration code, rather than treating those codes as Unix errno. This blocking provider has no added whole-operation cancellation/deadline.
 
 macOS production code passes a Darwin target build check; native framework execution remains pending. Pure Rust address/interface translation checks run on Linux without pretending to exercise CoreFoundation.
+
+## Inspect socket state
+
+Enable `socketInfo` and call `system::sockets::listSockets(family, protocol, timeout, maxRecords)`. Select ipv4/ipv6 and tcp/udp explicitly, with a nonzero deadline and 1..=16384 record limit. Each call queries one native table; combining calls is not a globally atomic network snapshot.
+
+The current Linux backend uses NETLINK_SOCK_DIAG in the caller's network namespace. Host service sandboxes must permit AF_NETLINK; denied access remains a native error. Records provide local/optional remote endpoint, TCP state where applicable, native state code, interface binding and available native socket identifiers/credential UID. Connected UDP peers are retained. An absent UDP peer does not mean no datagrams were exchanged. An interface binding is not a measured egress route, and missing endpoint scope remains unknown. Future/native unknown TCP state codes are retained, rather than relabelled established or closed.
+
+Kernel errors, malformed/unexpected replies, dump interruption and queue overrun return errors. The deadline applies across the native query/read/decode path, with bounded datagram/aggregate bytes. If more rows exist than the requested limit, the result sets truncated=true. An empty successful table means the native dump completed; it does not mean all processes/namespaces or prior connections were observed.
+
+Native cookies/inodes are not permanent application identities. The Linux proof checked cookies against SO_COOKIE on live sockets, but no BPF collector correlation or cross-reboot identity promise follows from that. Credential UID is not a PID, current process owner or evidence of exclusive ownership; missing inode/UID evidence is not replaced with zero. This operation performs no PID scan, packet capture, DNS lookup, probe or settings change. It does not report transferred bytes or connection history.
+
+Run `cargo run --features socketInfo --example sockets --offline` for count-only output. The Linux native tests exercise TCP listener/client/server and connected/unconnected UDP across IPv4/IPv6, socket-cookie identity and explicit record truncation. The IPv6 fixture reports unavailable on hosts that lack that native capability, so check its output before claiming IPv6 verification. Windows/macOS socket backends remain pending and return Unsupported; their configured-DNS backends are separate.
