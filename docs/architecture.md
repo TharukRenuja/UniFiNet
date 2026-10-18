@@ -13,6 +13,7 @@ unifinet/
       interfaces.rs
       inventory.rs
       sockets.rs
+      processes.rs
       dns.rs
     observe/
       mod.rs
@@ -32,10 +33,12 @@ unifinet/
         mod.rs
         dns.rs
         sockets.rs
+        processes.rs
       windows/
         mod.rs
         dns.rs
         sockets.rs
+        processes.rs
         model.rs
       macos/
         mod.rs
@@ -66,3 +69,5 @@ Windows configured DNS uses a private IP Helper backend in platform/windows/dns.
 Socket-table models and query validation live in system/sockets.rs. The first native reader is platform/linux/sockets.rs, using checked netlink packets. Socket snapshots do not feed accounting or claim process ownership automatically.
 
 Windows socket enumeration lives in platform/windows/sockets.rs; its pure field translation is in model.rs. Both native socket backends share deadline validation and return common records with explicitly limited process-association evidence.
+
+Read-only lifetime handles live under system/processes.rs, with native ownership/cleanup in the Linux and Windows backends. Process start bases stay explicit and this API does not automatically upgrade socket PID association evidence.

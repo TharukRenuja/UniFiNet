@@ -4,5 +4,7 @@ pub mod dns;
 pub mod interfaces;
 #[cfg(feature = "inventory")]
 pub mod inventory;
+#[cfg(feature = "processInfo")]
+pub mod processes;
 #[cfg(feature = "socketInfo")]
 pub mod sockets;

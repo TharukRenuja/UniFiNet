@@ -6,3 +6,7 @@ pub(crate) use dns::getDnsConfiguration;
 mod sockets;
 #[cfg(feature = "socketInfo")]
 pub(crate) use sockets::listSockets;
+#[cfg(feature = "processInfo")]
+mod processes;
+#[cfg(feature = "processInfo")]
+pub(crate) use processes::{openProcess, pinnedProcess};
