@@ -58,4 +58,20 @@ cargo test --features interfaces --offline
 
 This is not a complete inventory of interfaces without addresses, gateways, DNS servers, MAC addresses or routing tables. Indices are transient. IPv6 scope IDs are not exposed. POSIX RUNNING flags and Windows operational states are distinguished by `stateBasis`; neither establishes internet reachability. The native example prints only record counts to avoid exposing local addresses in logs.
 
-The dependency is optional: default-feature builds retain only the accounting engine.
+The interfaces dependency is optional: interface enumeration is disabled unless the interfaces feature is selected. Accounting and standard-library system name resolution remain available by default.
+
+## Resolve a host name or IP literal
+
+`unifinet::system::dns::resolveHost(host, port)` returns `std::io::Result<Vec<std::net::SocketAddr>>` using the standard library's OS resolver. It preserves returned address order, duplicate entries and native errors. Empty and NUL-containing input is rejected before resolution. This API is available without an optional dependency.
+
+```rust
+let addresses = unifinet::system::dns::resolveHost("127.0.0.1", 443)?;
+```
+
+Numeric loopback examples/tests do not require an external DNS service or start a connection:
+
+```sh
+cargo run --example resolve --offline
+```
+
+Host names may consult OS-configured name services and generate DNS traffic. This is blocking system resolution, with no portable timeout or cancellation; avoid calling it on a GUI thread. It does not configure DNS, expose split-DNS settings, perform arbitrary DNS record queries or implement DNSSEC/DoH/DoT. Results do not prove reachability, ownership or application activity.

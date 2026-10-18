@@ -11,6 +11,7 @@ unifinet/
     system/
       mod.rs
       interfaces.rs
+      dns.rs
     observe/
       mod.rs
       accounting.rs
