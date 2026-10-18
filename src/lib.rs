@@ -1,5 +1,6 @@
 //! Reusable networking modules. Native capabilities and protocol coverage vary by feature/OS.
 
+pub mod diagnostics;
 pub mod observe;
 pub mod protocols;
 pub mod system;

@@ -183,3 +183,12 @@ Windows opens a non-inheritable limited-query/synchronize handle, captures creat
 Opening a PID from a prior socket row does not prove it is still the process represented by that row: it may have exited and the PID may have been reused before openProcess. This API does not promote nativeTablePid into verified socket ownership, an operation actor or an exclusive owner. Native permission/unsupported errors are retained; it never requests elevation or falls back to PID-only identity. Reads are blocking worker-thread operations with bounded metadata size, not a whole-operation cancellation guarantee.
 
 The Linux current-process/controlled-child checks pass, including repeated exit checks, immutable captured marker and close-on-exec. Windows code and the common lifecycle test harness compile; Windows execution remains pending. macOS currently returns Unsupported for processInfo. `cargo run --features processInfo --example process --offline` reports only current-process liveness and basis.
+
+
+## Check a TCP endpoint
+
+`diagnostics::probeTcp(target, timeout)` attempts one handshake with a numeric socket address and immediately releases the connection. It performs no lookup, retry or application exchange. Call it on a worker thread. The target will observe a real connection attempt; only probe destinations the application/user requests.
+
+An invalid zero or unrepresentable timeout returns an outer error before connecting. Otherwise the report retains the target, monotonic elapsed duration and `connection`: success contains the selected local endpoint; failure contains the original I/O error, including its native code when available. Check `connection` to determine success; receiving a report does not mean a successful connection. No diagnostic result is written to disk by the library.
+
+This measures TCP connection setup, not ICMP latency, TLS trust, HTTP health, throughput or general internet access. Native scheduling may exceed the timeout, and there is no cancellation of an in-flight blocking call. Local tests cover handshake/close without application data, refusal/native errors and invalid deadlines. Windows/macOS builds are checked; execution on those platforms remains pending.
