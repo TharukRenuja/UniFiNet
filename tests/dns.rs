@@ -228,3 +228,28 @@ fn overallDeadlineAndInvalidInputs() {
         assert!(start.elapsed() < Duration::from_secs(1));
     });
 }
+
+#[test]
+fn nativeRequestTimeoutDoesNotRetry() {
+    let silentServer = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let address = silentServer.local_addr().unwrap();
+    runtime().block_on(async {
+        let resolver =
+            dns::createResolver(config(address, false), Duration::from_millis(30)).unwrap();
+        let result = dns::queryRecords(
+            &resolver,
+            Name::from_ascii("test.example.").unwrap(),
+            RecordType::A,
+            Duration::from_millis(500),
+        )
+        .await;
+        assert!(matches!(result, Err(NetError::Timeout)));
+    });
+    silentServer.set_nonblocking(true).unwrap();
+    let mut bytes = [0; 4096];
+    silentServer.recv_from(&mut bytes).unwrap();
+    assert_eq!(
+        silentServer.recv_from(&mut bytes).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

@@ -116,6 +116,16 @@ Enable the optional `dns` feature for `protocols::dns`. It uses Hickory's typed 
 
 `queryRecords(&resolver, absoluteName, recordType, timeout).await` supports Hickory record types such as A, AAAA, MX, TXT, NS, SOA, SRV and PTR. Names must be parsed `Name` values ending in a dot. Zero or unrepresentable timeouts fail before querying. The wrapper applies a whole-lookup deadline, including CNAME chasing. Native `Lookup` results preserve typed answers, TTL/expiry and message sections; NXDOMAIN and transport failures remain native errors. Dropping the future stops waiting, but cannot recall sent packets or promise immediate termination of shared resolver background work.
 
-The helper uses one configured request attempt, case randomization and a cache bounded to 128 responses. Configure both UDP and TCP when truncation fallback is needed. Responses may come from this resolver's cache. Plain DNS does not provide transport confidentiality or DNSSEC validation; a response's AD flag is not proof of local validation. Record results alone do not establish whether an application contacted that destination.
+The helper disables resolver-level retries and uses case randomization and a cache bounded to 128 responses. Configure both UDP and TCP when truncation fallback is needed. Responses may come from this resolver's cache. Plain DNS does not provide transport confidentiality or DNSSEC validation; a response's AD flag is not proof of local validation. Record results alone do not establish whether an application contacted that destination.
 
 The `dns` example requires an explicit numeric server address, absolute name and record type; with no arguments it exits without querying anything. The local test suite verifies typed A/AAAA/MX/TXT records, negative responses, wrong-ID rejection, UDP truncation fallback to TCP and deadline handling. Other record types use the same native API but have not each received a separate integration fixture.
+
+## Encrypted DNS
+
+Enable `dnsTls` for DNS-over-TLS or `dnsHttps` for DNS-over-HTTPS (which also enables TLS). Both use the DNS module above, with certificate/hostname validation and platform trust defaults. Configure native `NameServerConfig::tls(ip, serverName)` or `NameServerConfig::https(ip, serverName, path)` entries and pass the resulting `ResolverConfig` to `createResolver`. The server IP is explicit, avoiding a hidden bootstrap DNS query; the separate server name is used for TLS identity verification. The native connection configuration supports nonstandard ports.
+
+Configure only encrypted connections when plaintext fallback is unacceptable. Enabling a feature does not rewrite an application's resolver configuration or OS DNS settings. Resolver errors do not trigger a library-added plaintext fallback.
+
+Use `resolverBuilder(config, timeout)?.with_tls_config(clientConfig).build()?` when an application needs a private CA or mutual TLS. This exposes the same bounded defaults before the native build step. Callers overriding native options own the resulting policy. Keep certificate and name verification enabled; test fixtures install no global CA.
+
+The local checks cover successful DNS-over-TLS, unknown-issuer and wrong-name rejection, authenticated HTTP/2 DNS-over-HTTPS, untrusted HTTPS rejection and rejection of a wrong DNS response content type. Encrypted transport protects the path to the resolver; that resolver still sees queries. DNSSEC validation, DNS-over-QUIC, HTTP/3 DNS and system split-DNS configuration remain pending.

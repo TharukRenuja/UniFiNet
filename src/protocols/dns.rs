@@ -26,6 +26,15 @@ pub fn createResolver(
     config: config::ResolverConfig,
     timeout: Duration,
 ) -> Result<TokioResolver, NetError> {
+    resolverBuilder(config, timeout)?.build()
+}
+
+/// Exposes the same defaults before build, for native TLS trust and resolver options.
+/// Callers overriding options are responsible for their replacement policy.
+pub fn resolverBuilder(
+    config: config::ResolverConfig,
+    timeout: Duration,
+) -> Result<ResolverBuilder<TokioRuntimeProvider>, NetError> {
     validateTimeout(timeout)?;
     if config.name_servers().is_empty()
         || config
@@ -42,11 +51,11 @@ pub fn createResolver(
     let mut builder = Resolver::builder_with_config(config, TokioRuntimeProvider::default());
     let options = builder.options_mut();
     options.timeout = timeout;
-    options.attempts = 1;
+    options.attempts = 0;
     options.use_hosts_file = config::ResolveHosts::Never;
     options.cache_size = 128;
     options.case_randomization = true;
-    builder.build()
+    Ok(builder)
 }
 
 /// Queries an absolute DNS name with a whole-lookup deadline, including CNAME chasing.
