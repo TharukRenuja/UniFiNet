@@ -26,7 +26,10 @@ unifinet/
       dns.rs
     diagnostics/
     platform/
+      mod.rs
       linux/
+        mod.rs
+        dns.rs
       windows/
       macos/
   native/
@@ -46,3 +49,5 @@ The existing engine lives in `observe::accounting`; address-bearing interface sn
 Empty planned directories use .gitkeep files so they survive checkout. They contain no fake providers or no-op APIs. Shared error/capability modules and further files are added when real implementations establish their contracts. The library does not start a daemon, elevate privileges or change OS settings at initialization.
 
 Optional `system::inventory` supplies native link metadata and simplified route rows through getifs. Like if-addrs, its OS implementation is a dependency rather than copied into local platform directories. Full policy routing and platform controls remain unimplemented.
+
+The optional configured-DNS API is public under system::dns. Its first native backend is private under platform/linux/dns.rs and reads systemd-resolved properties. It does not configure or install a DNS service.

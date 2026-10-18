@@ -129,3 +129,15 @@ Configure only encrypted connections when plaintext fallback is unacceptable. En
 Use `resolverBuilder(config, timeout)?.with_tls_config(clientConfig).build()?` when an application needs a private CA or mutual TLS. This exposes the same bounded defaults before the native build step. Callers overriding native options own the resulting policy. Keep certificate and name verification enabled; test fixtures install no global CA.
 
 The local checks cover successful DNS-over-TLS, unknown-issuer and wrong-name rejection, authenticated HTTP/2 DNS-over-HTTPS, untrusted HTTPS rejection and rejection of a wrong DNS response content type. Encrypted transport protects the path to the resolver; that resolver still sees queries. DNSSEC validation, DNS-over-QUIC, HTTP/3 DNS and system split-DNS configuration remain pending.
+
+## Read configured DNS
+
+Enable `systemDns` and call `system::dns::getDnsConfiguration()` from a worker thread. This is a read-only provider snapshot, separate from host resolution and explicit-server record queries. It does not resolve names, activate a resolver service or change settings.
+
+The Linux backend uses an already-running systemd-resolved on the system bus. It pins the current unique bus owner, then reads its DNSEx, FallbackDNSEx and Domains properties. Each server retains interface scope, IPv4/IPv6 address, reported port and optional TLS server name. Domains retain search versus routing-only evidence and provider order. A zero native port remains Some(0), meaning the provider's automatic/default port; it is not a ready-to-connect socket address.
+
+Unavailable services, missing supported properties and invalid provider data return errors. Native bus errors remain available through the I/O error source. Fallback servers distinguish not reported (None) from explicitly empty (Some(empty)). The current backend reports its provider as systemdResolved. Other OS backends are not implemented yet and return Unsupported.
+
+This view does not include per-link default-route, DNSSEC or DNS-over-TLS mode settings, other resolver providers, browser-specific DNS or application overrides. It cannot predict every split-DNS decision or establish that traffic was encrypted. Interface indices are transient and scope link-local IPv6 servers. The operation uses three-second bus-method timeouts, not a whole-operation deadline for connection setup and all requests.
+
+`cargo run --features systemDns --example system-dns --offline` prints provider and counts without logging server addresses or domains. The current Linux host check succeeded; Windows/macOS runtime checks remain pending.
