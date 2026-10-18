@@ -122,3 +122,63 @@ pub(crate) fn remaining(deadline: Instant) -> io::Result<Duration> {
         .filter(|value| !value.is_zero())
         .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Socket query deadline expired"))
 }
+
+/// A socket descriptor visible in a process scan, not a retained descriptor or lifetime handle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct socketDescriptor {
+    pub descriptor: u32,
+    /// Linux procfs socket inode; unavailable from macOS descriptor-list rows.
+    pub nativeInode: Option<u64>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct socketDescriptors {
+    pub provider: &'static str,
+    pub processId: u32,
+    pub records: Vec<socketDescriptor>,
+    /// Output or scan limits were reached. Never interpret a truncated empty result as no sockets.
+    pub truncated: bool,
+}
+/// Explicitly inspects one process's visible descriptors, without returning names or paths.
+/// Descriptor/PID reuse can race with the query; this does not establish lifetime ownership.
+/// Linux inode matches are association evidence, not a verified join to an earlier socket row.
+/// Native failures (including races) fail the query instead of silently dropping descriptors.
+pub fn listSocketDescriptors(
+    processId: u32,
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<socketDescriptors> {
+    if processId == 0
+        || processId > i32::MAX as u32
+        || timeout.is_zero()
+        || maxRecords == 0
+        || maxRecords > 16384
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Descriptor query needs a valid PID, nonzero deadline and 1..=16384 record limit",
+        ));
+    }
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Descriptor deadline is not representable",
+        )
+    })?;
+    remaining(deadline)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::listSocketDescriptors(processId, deadline, maxRecords)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::listSocketDescriptors(processId, deadline, maxRecords)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Process socket-descriptor enumeration is unavailable for this OS",
+        ))
+    }
+}

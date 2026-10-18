@@ -4,7 +4,10 @@
     target_os = "linux"
 ))]
 pub(crate) mod linux;
-#[cfg(all(feature = "systemDns", target_os = "macos"))]
+#[cfg(all(
+    any(feature = "systemDns", feature = "socketInfo"),
+    target_os = "macos"
+))]
 pub(crate) mod macos;
 #[cfg(all(test, feature = "systemDns", not(target_os = "macos")))]
 #[path = "macos/model.rs"]
@@ -17,3 +20,7 @@ pub(crate) mod windows;
 #[cfg(all(test, feature = "socketInfo", not(target_os = "windows")))]
 #[path = "windows/model.rs"]
 mod windowsSocketModel;
+
+#[cfg(all(test, feature = "socketInfo", not(target_os = "macos")))]
+#[path = "macos/descriptors.rs"]
+mod macosDescriptorModel;

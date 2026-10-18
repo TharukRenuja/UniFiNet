@@ -34,6 +34,7 @@ unifinet/
         mod.rs
         dns.rs
         sockets.rs
+        descriptors.rs
         processes.rs
       windows/
         mod.rs
@@ -43,6 +44,7 @@ unifinet/
         model.rs
       macos/
         mod.rs
+        descriptors.rs
         dns.rs
         model.rs
   native/
@@ -72,3 +74,5 @@ Socket-table models and query validation live in system/sockets.rs. The first na
 Windows socket enumeration lives in platform/windows/sockets.rs; its pure field translation is in model.rs. Both native socket backends share deadline validation and return common records with explicitly limited process-association evidence.
 
 Read-only lifetime handles live under system/processes.rs, with native ownership/cleanup in the Linux and Windows backends. Process start bases stay explicit and this API does not automatically upgrade socket PID association evidence.
+
+Explicit process socket-descriptor enumeration is separate from family/protocol socket tables. Its Linux procfs and macOS libproc backends live in descriptors.rs; it does not silently scan all processes or merge snapshots into ownership claims.
