@@ -30,6 +30,7 @@ pub enum tcpState {
     lastAck,
     listening,
     closing,
+    deleteTcb,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct socketEndpoint {
@@ -38,8 +39,21 @@ pub struct socketEndpoint {
     /// None means native per-endpoint scope was not reported.
     pub scopeId: Option<u32>,
 }
+/// A reported PID is an observation-time association, not a process-instance identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum associationBasis {
+    nativeTablePid,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct processAssociation {
+    pub processId: u32,
+    pub basis: associationBasis,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct socketRecord {
+    /// None means not reported/collected; association never proves lifetime or exclusive ownership.
+    pub processAssociations: Option<Vec<processAssociation>>,
     pub localEndpoint: socketEndpoint,
     /// None means no peer was reported; it does not mean no UDP datagrams were exchanged.
     pub remoteEndpoint: Option<socketEndpoint>,
@@ -83,11 +97,16 @@ pub fn listSockets(
             "Socket deadline is not representable",
         )
     })?;
+    remaining(deadline)?;
     #[cfg(target_os = "linux")]
     {
         crate::platform::linux::listSockets(family, protocol, deadline, maxRecords)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::windows::listSockets(family, protocol, deadline, maxRecords)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = (family, protocol, deadline);
         Err(io::Error::new(
@@ -95,4 +114,11 @@ pub fn listSockets(
             "Socket inspection backend is not implemented for this OS",
         ))
     }
+}
+
+pub(crate) fn remaining(deadline: Instant) -> io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|value| !value.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Socket query deadline expired"))
 }

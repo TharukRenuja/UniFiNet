@@ -1,7 +1,8 @@
 //! NETLINK_SOCK_DIAG snapshot with explicit dump integrity and resource bounds.
 #![allow(non_snake_case, non_camel_case_types)]
 use crate::system::sockets::{
-    addressFamily, socketEndpoint, socketProtocol, socketRecord, socketSnapshot, tcpState,
+    addressFamily, remaining, socketEndpoint, socketProtocol, socketRecord, socketSnapshot,
+    tcpState,
 };
 use netlink_packet_core::{
     NLM_F_ACK, NLM_F_DUMP, NLM_F_DUMP_INTR, NLM_F_MULTIPART, NLM_F_REQUEST, NetlinkBuffer,
@@ -17,7 +18,7 @@ use std::{
     io,
     os::fd::AsRawFd,
     sync::atomic::{AtomicU32, Ordering},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 #[allow(non_upper_case_globals)]
@@ -37,12 +38,6 @@ enum dumpProgress {
 }
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
-}
-fn remaining(deadline: Instant) -> io::Result<Duration> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|value| !value.is_zero())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Socket query deadline expired"))
 }
 fn kernelResult(code: i32) -> io::Result<()> {
     if code == 0 {
@@ -92,6 +87,7 @@ fn translate(response: InetResponse, query: &dumpQuery) -> io::Result<socketReco
         })
     };
     Ok(socketRecord {
+        processAssociations: None,
         localEndpoint: socketEndpoint {
             address: id.source_address,
             port: id.source_port,
@@ -313,6 +309,7 @@ mod checks {
     use super::*;
     use netlink_packet_core::{DoneMessage, ErrorMessage};
     use netlink_packet_sock_diag::inet::InetResponseHeader;
+    use std::time::Duration;
     fn query() -> dumpQuery {
         dumpQuery {
             family: AF_INET,

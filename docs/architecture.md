@@ -35,6 +35,8 @@ unifinet/
       windows/
         mod.rs
         dns.rs
+        sockets.rs
+        model.rs
       macos/
         mod.rs
         dns.rs
@@ -62,3 +64,5 @@ The optional configured-DNS API is public under system::dns. Its first native ba
 Windows configured DNS uses a private IP Helper backend in platform/windows/dns.rs. The shared API retains provider identity and unavailable fields instead of claiming both providers expose identical policy. macOS uses a private public-SystemConfiguration DNS adapter; its pure address/context translation is separately testable.
 
 Socket-table models and query validation live in system/sockets.rs. The first native reader is platform/linux/sockets.rs, using checked netlink packets. Socket snapshots do not feed accounting or claim process ownership automatically.
+
+Windows socket enumeration lives in platform/windows/sockets.rs; its pure field translation is in model.rs. Both native socket backends share deadline validation and return common records with explicitly limited process-association evidence.
