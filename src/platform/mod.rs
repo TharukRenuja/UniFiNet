@@ -1,6 +1,11 @@
 //! Private native backends; public operations live in responsibility-based modules.
 #[cfg(all(
-    any(feature = "systemDns", feature = "socketInfo", feature = "processInfo"),
+    any(
+        feature = "systemDns",
+        feature = "socketInfo",
+        feature = "processInfo",
+        feature = "neighborInfo"
+    ),
     target_os = "linux"
 ))]
 pub(crate) mod linux;
@@ -13,7 +18,12 @@ pub(crate) mod macos;
 #[path = "macos/model.rs"]
 mod macosDnsModel;
 #[cfg(all(
-    any(feature = "systemDns", feature = "socketInfo", feature = "processInfo"),
+    any(
+        feature = "systemDns",
+        feature = "socketInfo",
+        feature = "processInfo",
+        feature = "neighborInfo"
+    ),
     target_os = "windows"
 ))]
 pub(crate) mod windows;
@@ -24,3 +34,7 @@ mod windowsSocketModel;
 #[cfg(all(test, feature = "socketInfo", not(target_os = "macos")))]
 #[path = "macos/descriptors.rs"]
 mod macosDescriptorModel;
+
+#[cfg(all(test, feature = "neighborInfo", not(target_os = "windows")))]
+#[path = "windows/neighbors.rs"]
+mod windowsNeighborModel;

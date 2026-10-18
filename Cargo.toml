@@ -8,6 +8,7 @@ publish = false
 default = []
 interfaces = ["dep:if-addrs"]
 inventory = ["dep:getifs"]
+neighborInfo = ["dep:netlink-sys", "dep:netlink-packet-core", "dep:netlink-packet-route", "dep:libc", "dep:windows-sys"]
 processInfo = ["dep:libc", "dep:windows-sys"]
 socketInfo = ["dep:windows-sys", "dep:netlink-sys", "dep:netlink-packet-core", "dep:netlink-packet-sock-diag", "dep:libc"]
 systemDns = ["dep:zbus", "dep:windows-sys", "dep:system-configuration"]
@@ -50,6 +51,7 @@ required-features = ["dns"]
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "=5.19.0", optional = true }
 netlink-sys = { version = "=0.9.0", optional = true }
+netlink-packet-route = { version = "=0.33.0", optional = true }
 netlink-packet-core = { version = "=0.9.0", optional = true }
 netlink-packet-sock-diag = { version = "=0.5.0", optional = true }
 libc = { version = "=0.2.189", optional = true }
@@ -76,3 +78,7 @@ required-features = ["processInfo"]
 [[example]]
 name = "descriptors"
 required-features = ["socketInfo"]
+
+[[example]]
+name = "neighbors"
+required-features = ["neighborInfo"]

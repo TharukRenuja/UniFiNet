@@ -12,3 +12,8 @@ pub(crate) use sockets::listSockets;
 mod processes;
 #[cfg(feature = "processInfo")]
 pub(crate) use processes::{openProcess, pinnedProcess};
+
+#[cfg(feature = "neighborInfo")]
+mod neighbors;
+#[cfg(feature = "neighborInfo")]
+pub(crate) use neighbors::listNeighbors;

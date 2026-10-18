@@ -12,6 +12,8 @@ unifinet/
       mod.rs
       interfaces.rs
       inventory.rs
+      neighbors.rs
+      timeout.rs
       sockets.rs
       processes.rs
       dns.rs
@@ -35,11 +37,14 @@ unifinet/
         dns.rs
         sockets.rs
         descriptors.rs
+        neighbors.rs
+        netlink.rs
         processes.rs
       windows/
         mod.rs
         dns.rs
         sockets.rs
+        neighbors.rs
         processes.rs
         model.rs
       macos/
@@ -76,3 +81,5 @@ Windows socket enumeration lives in platform/windows/sockets.rs; its pure field 
 Read-only lifetime handles live under system/processes.rs, with native ownership/cleanup in the Linux and Windows backends. Process start bases stay explicit and this API does not automatically upgrade socket PID association evidence.
 
 Explicit process socket-descriptor enumeration is separate from family/protocol socket tables. Its Linux procfs and macOS libproc backends live in descriptors.rs; it does not silently scan all processes or merge snapshots into ownership claims.
+
+The optional neighborInfo feature exposes passive IP neighbor-cache snapshots under system/neighbors.rs, with Linux rtnetlink and Windows IP Helper backends. Native Linux readers share netlink framing, sender/deadline validation and bounded datagram reads in platform/linux/netlink.rs. The common addressFamily lives in system and remains re-exported from system/sockets for compatibility. Neighbor cache state is independent of route summaries, active discovery and policy changes.

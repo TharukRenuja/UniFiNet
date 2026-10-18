@@ -9,5 +9,15 @@ pub mod processes;
 #[cfg(feature = "socketInfo")]
 pub mod sockets;
 
-#[cfg(feature = "socketInfo")]
+#[cfg(any(feature = "socketInfo", feature = "neighborInfo"))]
 pub(crate) mod timeout;
+
+/// IP family shared by native inspection queries.
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum addressFamily {
+    ipv4,
+    ipv6,
+}
+#[cfg(feature = "neighborInfo")]
+pub mod neighbors;

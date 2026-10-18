@@ -39,7 +39,7 @@ pub(super) fn decodeFrames<I: NetlinkDeserializable, R>(
     mut translate: impl FnMut(I) -> io::Result<R>,
 ) -> io::Result<dumpProgress> {
     if data.is_empty() {
-        return Err(invalid("Empty socket dump datagram"));
+        return Err(invalid("Empty netlink dump datagram"));
     }
     let mut offset = 0;
     let mut done = false;
@@ -60,7 +60,7 @@ pub(super) fn decodeFrames<I: NetlinkDeserializable, R>(
         if packet.header.flags & NLM_F_DUMP_INTR != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Kernel socket dump was interrupted",
+                "Kernel netlink dump was interrupted",
             ));
         }
         match packet.payload {
@@ -69,13 +69,13 @@ pub(super) fn decodeFrames<I: NetlinkDeserializable, R>(
             NetlinkPayload::Done(result) => {
                 kernelResult(result.code)?;
                 if done {
-                    return Err(invalid("Duplicate socket dump completion"));
+                    return Err(invalid("Duplicate netlink dump completion"));
                 }
                 done = true;
             }
             NetlinkPayload::InnerMessage(response) => {
                 if done || packet.header.flags & NLM_F_MULTIPART == 0 {
-                    return Err(invalid("Socket row outside multipart dump"));
+                    return Err(invalid("Netlink row outside multipart dump"));
                 }
                 let record = translate(response)?;
                 if records.len() < limit {
@@ -85,9 +85,9 @@ pub(super) fn decodeFrames<I: NetlinkDeserializable, R>(
                 }
             }
             NetlinkPayload::Overrun(_) => {
-                return Err(io::Error::other("Kernel socket dump overrun"));
+                return Err(io::Error::other("Kernel netlink dump overrun"));
             }
-            _ => return Err(invalid("Unexpected socket dump payload")),
+            _ => return Err(invalid("Unexpected netlink dump payload")),
         }
         let aligned = (length + 3) & !3;
         if aligned > remaining.len() && length != remaining.len() {
@@ -136,10 +136,10 @@ pub(super) fn receive(socket: &Socket, deadline: Instant) -> io::Result<Vec<u8>>
         libc::MSG_PEEK | libc::MSG_TRUNC | libc::MSG_DONTWAIT,
     )?;
     if sender.port_number() != 0 || sender.multicast_groups() != 0 {
-        return Err(invalid("Socket dump reply is not a kernel unicast"));
+        return Err(invalid("Netlink dump reply is not a kernel unicast"));
     }
     if length == 0 || length > 1024 * 1024 {
-        return Err(invalid("Socket dump datagram exceeds resource limit"));
+        return Err(invalid("Netlink dump datagram exceeds resource limit"));
     }
     let mut data = Vec::<u8>::with_capacity(length);
     let (received, sender) = socket.recv_from(&mut data, libc::MSG_TRUNC | libc::MSG_DONTWAIT)?;
@@ -148,7 +148,7 @@ pub(super) fn receive(socket: &Socket, deadline: Instant) -> io::Result<Vec<u8>>
         || sender.port_number() != 0
         || sender.multicast_groups() != 0
     {
-        return Err(invalid("Truncated or inconsistent socket dump datagram"));
+        return Err(invalid("Truncated or inconsistent netlink dump datagram"));
     }
     Ok(data)
 }

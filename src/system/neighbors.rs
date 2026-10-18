@@ -1,0 +1,82 @@
+//! Passive IP neighbor-cache snapshots; no discovery probes or cache changes.
+#![allow(non_snake_case, non_camel_case_types)]
+use super::{addressFamily, timeout::remaining};
+use std::{
+    io,
+    net::IpAddr,
+    time::{Duration, Instant},
+};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum neighborState {
+    unknown,
+    none,
+    incomplete,
+    reachable,
+    stale,
+    delay,
+    probe,
+    failed,
+    unreachable,
+    noArp,
+    permanent,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct neighborRecord {
+    pub interfaceIndex: u32,
+    pub address: IpAddr,
+    /// Native per-address scope, if reported. Interface index remains separate.
+    pub scopeId: Option<u32>,
+    /// Variable-length native link address; not necessarily a six-byte Ethernet MAC.
+    pub linkAddress: Option<Vec<u8>>,
+    pub state: neighborState,
+    /// Provider-specific state and flag values; do not compare codes across providers.
+    pub nativeState: u32,
+    pub nativeFlags: u32,
+    pub isRouter: Option<bool>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct neighborSnapshot {
+    pub provider: &'static str,
+    pub family: addressFamily,
+    pub records: Vec<neighborRecord>,
+    pub truncated: bool,
+}
+/// Reads one native family cache with explicit bounds, without contacting neighbors.
+/// A cache row is not proof of a device's current presence, trust or internet reachability.
+/// Synchronous OS work may exceed the timeout; use a worker thread.
+pub fn listNeighbors(
+    family: addressFamily,
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<neighborSnapshot> {
+    if timeout.is_zero() || maxRecords == 0 || maxRecords > 16384 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Neighbor query needs a nonzero timeout and 1..=16384 record limit",
+        ));
+    }
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Neighbor deadline is not representable",
+        )
+    })?;
+    remaining(deadline)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::listNeighbors(family, deadline, maxRecords)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::windows::listNeighbors(family, deadline, maxRecords)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = family;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Neighbor inspection backend is unavailable for this OS",
+        ))
+    }
+}
