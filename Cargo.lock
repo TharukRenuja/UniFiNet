@@ -2290,6 +2290,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "serde_json",
+ "system-configuration",
  "tokio",
  "tokio-rustls",
  "tungstenite",

@@ -39,6 +39,36 @@ pub struct dnsServer {
     pub tlsServerName: Option<String>,
 }
 
+/// The native role of a configured domain; roles do not predict final resolver policy.
+#[cfg(feature = "systemDns")]
+#[allow(non_camel_case_types)]
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum dnsDomainRole {
+    search,
+    routing,
+    adapterSuffix,
+    defaultDomain,
+    supplementalMatch,
+}
+
+/// Native error code from a framework with a separate error-code domain.
+#[cfg(feature = "systemDns")]
+#[allow(non_camel_case_types)]
+#[derive(Debug)]
+pub struct dnsProviderError {
+    pub provider: &'static str,
+    pub nativeCode: i32,
+}
+#[cfg(feature = "systemDns")]
+impl std::fmt::Display for dnsProviderError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{} error {}", self.provider, self.nativeCode)
+    }
+}
+#[cfg(feature = "systemDns")]
+impl std::error::Error for dnsProviderError {}
+
 /// A provider's configured domain, preserving search versus routing-only evidence.
 #[cfg(feature = "systemDns")]
 #[allow(non_camel_case_types)]
@@ -48,6 +78,7 @@ pub struct dnsDomain {
     pub providerScope: Option<String>,
     pub interfaceIndex: Option<u32>,
     pub name: String,
+    pub role: dnsDomainRole,
     /// None means this provider does not report whether it is routing-only.
     pub routeOnly: Option<bool>,
 }
@@ -77,7 +108,11 @@ pub fn getDnsConfiguration() -> io::Result<dnsConfiguration> {
     {
         crate::platform::windows::getDnsConfiguration()
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::getDnsConfiguration()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "Configured DNS backend is not implemented for this OS",

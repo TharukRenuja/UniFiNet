@@ -1,6 +1,6 @@
 //! systemd-resolved provider snapshot. No activation, resolution or setting changes.
 #![allow(non_snake_case, non_camel_case_types)]
-use crate::system::dns::{dnsConfiguration, dnsDomain, dnsServer};
+use crate::system::dns::{dnsConfiguration, dnsDomain, dnsDomainRole, dnsServer};
 use std::{
     collections::HashMap,
     io,
@@ -107,6 +107,11 @@ fn decodeSnapshot(mut values: HashMap<String, OwnedValue>) -> io::Result<dnsConf
                 providerScope: None,
                 interfaceIndex: interfaceIndex(index)?,
                 name,
+                role: if routeOnly {
+                    dnsDomainRole::routing
+                } else {
+                    dnsDomainRole::search
+                },
                 routeOnly: Some(routeOnly),
             })
         })

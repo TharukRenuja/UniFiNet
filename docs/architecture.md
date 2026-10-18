@@ -34,6 +34,9 @@ unifinet/
         mod.rs
         dns.rs
       macos/
+        mod.rs
+        dns.rs
+        model.rs
   native/
     linux/
     windows/
@@ -54,4 +57,4 @@ Optional `system::inventory` supplies native link metadata and simplified route 
 
 The optional configured-DNS API is public under system::dns. Its first native backend is private under platform/linux/dns.rs and reads systemd-resolved properties. It does not configure or install a DNS service.
 
-Windows configured DNS uses a private IP Helper backend in platform/windows/dns.rs. The shared API retains provider identity and unavailable fields instead of claiming both providers expose identical policy. macOS remains an empty planned backend.
+Windows configured DNS uses a private IP Helper backend in platform/windows/dns.rs. The shared API retains provider identity and unavailable fields instead of claiming both providers expose identical policy. macOS uses a private public-SystemConfiguration DNS adapter; its pure address/context translation is separately testable.

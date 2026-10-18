@@ -1,6 +1,6 @@
 //! Windows adapter DNS view; not global search-order, NRPT or encrypted-DNS policy.
 #![allow(non_snake_case)]
-use crate::system::dns::{dnsConfiguration, dnsDomain, dnsServer};
+use crate::system::dns::{dnsConfiguration, dnsDomain, dnsDomainRole, dnsServer};
 use std::{
     collections::HashSet,
     io,
@@ -165,6 +165,7 @@ fn decodeAdapters(buffer: &[MaybeUninit<u64>]) -> io::Result<dnsConfiguration> {
                 providerScope: Some(providerScope.clone()),
                 interfaceIndex: (index != 0).then_some(index),
                 name: suffix,
+                role: dnsDomainRole::adapterSuffix,
                 routeOnly: None,
             });
         }
