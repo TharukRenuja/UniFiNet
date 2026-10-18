@@ -97,3 +97,15 @@ unifinet = { path = "/path/to/unifinet", features = ["http", "websocket"] }
 Dependency API names remain unchanged. Project-owned helpers use camelCase. These optional features do not provide HTTP/3, asynchronous WebSocket orchestration or a standalone TLS/QUIC facade. No protocol client runs at library startup.
 
 Run local protocol checks with `cargo test --all-features --offline`. They use loopback servers and a test-only CA to check HTTP exchange/timeouts, HTTPS trust acceptance/rejection, TCP/UDP I/O and WebSocket message limits. They do not install certificates or contact public services.
+
+## Link metadata and route summaries
+
+Enable the optional `inventory` feature for `system::inventory::listInterfaceLinks()` and `listRouteSummaries()`. Native getifs calls supply link name/index, local MTU and optional MAC address, including links without assigned IP addresses. Route rows include interface index, destination/prefix, optional gateway and a default-route flag. Both operations preserve native I/O errors and perform no outbound probe or network configuration change. Other OSes outside Linux/Windows/macOS return Unsupported.
+
+```sh
+cargo run --features inventory --example inventory --offline
+```
+
+The example prints counts only. Returned addresses/MACs are sensitive; callers decide whether to retain or display them. Snapshots can race with interface changes and indices are not stable identities.
+
+These are simplified routes. They omit metrics, table IDs and policy rules. Linux custom policy tables, source/TOS constraints, rejecting routes and cross-family gateways are excluded; multipath rows lose weights. macOS omits non-UP routes, with link-layer gateways having no IP value. Windows treats a missing family table as empty. A default-route row does not identify the kernel's actual choice for a particular destination, VPN or policy. IPv6 gateway link scope requires the supplied interface index. Full policy routing, neighbors and configured DNS remain separate work. The earlier `interfaces` feature and API remain compatible.

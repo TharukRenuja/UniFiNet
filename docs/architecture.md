@@ -11,6 +11,7 @@ unifinet/
     system/
       mod.rs
       interfaces.rs
+      inventory.rs
       dns.rs
     observe/
       mod.rs
@@ -42,3 +43,5 @@ unifinet/
 The existing engine lives in `observe::accounting`; address-bearing interface snapshots live in `system::interfaces` behind the interfaces feature. Root engine exports and the original `unifinet::interfaces` module path remain compatible. Native POSIX/Windows interface calls are currently supplied by if-addrs rather than copied into local OS files.
 
 Empty planned directories use .gitkeep files so they survive checkout. They contain no fake providers or no-op APIs. Shared error/capability modules and further files are added when real implementations establish their contracts. The library does not start a daemon, elevate privileges or change OS settings at initialization.
+
+Optional `system::inventory` supplies native link metadata and simplified route rows through getifs. Like if-addrs, its OS implementation is a dependency rather than copied into local platform directories. Full policy routing and platform controls remain unimplemented.

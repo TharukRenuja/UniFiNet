@@ -2,3 +2,5 @@
 pub mod dns;
 #[cfg(feature = "interfaces")]
 pub mod interfaces;
+#[cfg(feature = "inventory")]
+pub mod inventory;
