@@ -49,7 +49,7 @@ This optional feature uses if-addrs, which calls getifaddrs on POSIX and GetAdap
 unifinet = { path = "/path/to/unifinet", features = ["interfaces"] }
 ```
 
-Call `unifinet::interfaces::listInterfaceAddresses()` to obtain one record per IP address, with interface name/index, address, loopback/point-to-point flags and backend link-state evidence. The function is read-only, needs no Aura daemon and makes no outgoing network request. Errors retain their native `std::io::Error` information.
+Call `unifinet::system::interfaces::listInterfaceAddresses()` to obtain one record per IP address, with interface name/index, address, loopback/point-to-point flags and backend link-state evidence. The function is read-only, needs no Aura daemon and makes no outgoing network request. Errors retain their native `std::io::Error` information.
 
 ```sh
 cargo run --features interfaces --example interfaces --offline

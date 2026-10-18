@@ -1,0 +1,38 @@
+# Project structure
+
+One Rust crate, organized by responsibility. Cargo features enable optional capabilities; directory presence does not mean a capability is implemented.
+
+```text
+unifinet/
+  Cargo.toml
+  Cargo.lock
+  src/
+    lib.rs
+    system/
+      mod.rs
+      interfaces.rs
+    observe/
+      mod.rs
+      accounting.rs
+    control/
+    protocols/
+    diagnostics/
+    platform/
+      linux/
+      windows/
+      macos/
+  native/
+    linux/
+    windows/
+    macos/
+  examples/
+  tests/
+  docs/
+  reports/                 Local, ignored research and reference sources
+```
+
+`system` reads OS state. `observe` processes passive observations. `control` will own authorized changes. `protocols` will integrate established application protocol implementations. `diagnostics` will contain explicitly requested active checks. `platform` is reserved for private native backends; consumers should use responsibility-based public modules. `native` holds required BPF, driver or extension source when implemented. Neither directory is a replacement for service installation or native permissions.
+
+The existing engine lives in `observe::accounting`; address-bearing interface snapshots live in `system::interfaces` behind the interfaces feature. Root engine exports and the original `unifinet::interfaces` module path remain compatible. Native POSIX/Windows interface calls are currently supplied by if-addrs rather than copied into local OS files.
+
+Empty planned directories use .gitkeep files so they survive checkout. They contain no fake providers or no-op APIs. Shared error/capability modules and further files are added when real implementations establish their contracts. The library does not start a daemon, elevate privileges or change OS settings at initialization.
