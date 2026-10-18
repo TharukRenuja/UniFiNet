@@ -23,6 +23,7 @@ unifinet/
       udp.rs
       http.rs
       websocket.rs
+      dns.rs
     diagnostics/
     platform/
       linux/

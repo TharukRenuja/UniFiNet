@@ -1,4 +1,6 @@
 //! Application-initiated protocols. Nothing connects or listens until explicitly called.
+#[cfg(feature = "dns")]
+pub mod dns;
 #[cfg(feature = "http")]
 pub mod http;
 pub mod tcp;
