@@ -5,13 +5,14 @@
         feature = "socketInfo",
         feature = "processInfo",
         feature = "neighborInfo",
-        feature = "routeInfo"
+        feature = "routeInfo",
+        feature = "counterInfo"
     ),
     target_os = "linux"
 ))]
 pub(crate) mod linux;
 #[cfg(all(
-    any(feature = "systemDns", feature = "socketInfo"),
+    any(feature = "systemDns", feature = "socketInfo", feature = "counterInfo"),
     target_os = "macos"
 ))]
 pub(crate) mod macos;
@@ -24,7 +25,8 @@ mod macosDnsModel;
         feature = "socketInfo",
         feature = "processInfo",
         feature = "neighborInfo",
-        feature = "routeInfo"
+        feature = "routeInfo",
+        feature = "counterInfo"
     ),
     target_os = "windows"
 ))]
@@ -44,3 +46,10 @@ mod windowsNeighborModel;
 #[cfg(all(test, feature = "routeInfo", not(target_os = "windows")))]
 #[path = "windows/routes.rs"]
 mod windowsRouteModel;
+
+#[cfg(all(test, feature = "counterInfo", not(target_os = "macos")))]
+#[path = "macos/counters.rs"]
+mod macosCounterModel;
+#[cfg(all(test, feature = "counterInfo", not(target_os = "windows")))]
+#[path = "windows/counters.rs"]
+mod windowsCounterModel;

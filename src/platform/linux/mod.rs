@@ -19,7 +19,8 @@ pub(crate) use descriptors::listSocketDescriptors;
 #[cfg(any(
     feature = "socketInfo",
     feature = "neighborInfo",
-    feature = "routeInfo"
+    feature = "routeInfo",
+    feature = "counterInfo"
 ))]
 mod netlink;
 
@@ -32,3 +33,8 @@ pub(crate) use neighbors::listNeighbors;
 mod routes;
 #[cfg(feature = "routeInfo")]
 pub(crate) use routes::listRoutes;
+
+#[cfg(feature = "counterInfo")]
+mod counters;
+#[cfg(feature = "counterInfo")]
+pub(crate) use counters::listInterfaceCounters;

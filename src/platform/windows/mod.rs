@@ -22,3 +22,8 @@ pub(crate) use neighbors::listNeighbors;
 mod routes;
 #[cfg(feature = "routeInfo")]
 pub(crate) use routes::listRoutes;
+
+#[cfg(feature = "counterInfo")]
+mod counters;
+#[cfg(feature = "counterInfo")]
+pub(crate) use counters::listInterfaceCounters;

@@ -14,6 +14,7 @@ unifinet/
       inventory.rs
       neighbors.rs
       routes.rs
+      counters.rs
       timeout.rs
       sockets.rs
       processes.rs
@@ -35,6 +36,7 @@ unifinet/
       mod.rs
       linux/
         mod.rs
+        counters.rs
         dns.rs
         sockets.rs
         descriptors.rs
@@ -44,6 +46,7 @@ unifinet/
         processes.rs
       windows/
         mod.rs
+        counters.rs
         dns.rs
         sockets.rs
         neighbors.rs
@@ -88,3 +91,5 @@ Explicit process socket-descriptor enumeration is separate from family/protocol 
 The optional neighborInfo feature exposes passive IP neighbor-cache snapshots under system/neighbors.rs, with Linux rtnetlink and Windows IP Helper backends. Native Linux readers share netlink framing, sender/deadline validation and bounded datagram reads in platform/linux/netlink.rs. The common addressFamily lives in system and remains re-exported from system/sockets for compatibility. Neighbor cache state is independent of route summaries, active discovery and policy changes.
 
 The optional routeInfo feature reads richer native routes under system/routes.rs using Linux rtnetlink and Windows IP Helper. Its records preserve native selectors, provider-specific metadata and separate direct/multipath evidence; simplified getifs route summaries remain compatible and independent. Neither API computes policy-rule or forwarding decisions.
+
+The optional counterInfo feature exports cumulative interface counters with explicit source/width and a monotonic query envelope. Linux reads checked link statistics attributes; Windows uses IP Helper and macOS uses the public routing sysctl interface. Interface IDs remain transient; these samples are not automatically fed into process accounting or combined into a host total.

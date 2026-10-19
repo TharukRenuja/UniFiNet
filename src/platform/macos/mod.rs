@@ -8,3 +8,8 @@ pub(crate) use dns::getDnsConfiguration;
 mod descriptors;
 #[cfg(feature = "socketInfo")]
 pub(crate) use descriptors::listSocketDescriptors;
+
+#[cfg(feature = "counterInfo")]
+mod counters;
+#[cfg(feature = "counterInfo")]
+pub(crate) use counters::listInterfaceCounters;

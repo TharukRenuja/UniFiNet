@@ -12,7 +12,8 @@ pub mod sockets;
 #[cfg(any(
     feature = "socketInfo",
     feature = "neighborInfo",
-    feature = "routeInfo"
+    feature = "routeInfo",
+    feature = "counterInfo"
 ))]
 pub(crate) mod timeout;
 
@@ -28,3 +29,6 @@ pub mod neighbors;
 
 #[cfg(feature = "routeInfo")]
 pub mod routes;
+
+#[cfg(feature = "counterInfo")]
+pub mod counters;
