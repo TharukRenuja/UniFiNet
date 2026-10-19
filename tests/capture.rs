@@ -44,68 +44,70 @@ fn isolatedLoopbackCapture() {
             .iter()
             .any(|device| device.name == "lo" && device.isLoopback)
     );
-    let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let decoy = UdpSocket::bind("127.0.0.1:0").unwrap();
-    receiver
-        .set_read_timeout(Some(Duration::from_secs(1)))
-        .unwrap();
-    decoy
-        .set_read_timeout(Some(Duration::from_secs(1)))
-        .unwrap();
-    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let options = captureOptions {
-        device: "lo".into(),
-        filter: format!("udp dst port {}", receiver.local_addr().unwrap().port()),
-        snapshotLength: 96,
-        bufferBytes: 65536,
-    };
-    let fdCount = || std::fs::read_dir("/proc/self/fd").unwrap().count();
-    let before = fdCount();
-    for _ in 0..3 {
-        let mut capture = openCapture(&options).unwrap();
-        assert!(capture.pollPacket().unwrap().is_none());
-        sender
-            .send_to(b"not-selected", decoy.local_addr().unwrap())
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let receiver = UdpSocket::bind(address).unwrap();
+        let decoy = UdpSocket::bind(address).unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
-        let mut received = [0; 1024];
-        decoy.recv_from(&mut received).unwrap();
-        let quiet = Instant::now();
-        while quiet.elapsed() < Duration::from_millis(40) {
+        decoy
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let sender = UdpSocket::bind(address).unwrap();
+        let options = captureOptions {
+            device: "lo".into(),
+            filter: format!("udp dst port {}", receiver.local_addr().unwrap().port()),
+            snapshotLength: 96,
+            bufferBytes: 65536,
+        };
+        let fdCount = || std::fs::read_dir("/proc/self/fd").unwrap().count();
+        let before = fdCount();
+        for _ in 0..3 {
+            let mut capture = openCapture(&options).unwrap();
             assert!(capture.pollPacket().unwrap().is_none());
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        sender
-            .send_to(&[42; 512], receiver.local_addr().unwrap())
-            .unwrap();
-        assert_eq!(receiver.recv_from(&mut received).unwrap().0, 512);
-        let started = Instant::now();
-        let mut seen = false;
-        while started.elapsed() < Duration::from_secs(2) {
-            if let Some(packet) = capture.pollPacket().unwrap() {
-                assert_eq!(packet.capturedLength, 96);
-                assert!(packet.reportedLength >= 512);
-                assert_eq!(packet.data.len(), 96);
-                assert!(packet.timestamp.microseconds < 1_000_000);
-                assert!(packet.linkType >= 0);
-                seen = true;
-                break;
+            sender
+                .send_to(b"not-selected", decoy.local_addr().unwrap())
+                .unwrap();
+            let mut received = [0; 1024];
+            decoy.recv_from(&mut received).unwrap();
+            let quiet = Instant::now();
+            while quiet.elapsed() < Duration::from_millis(40) {
+                assert!(capture.pollPacket().unwrap().is_none());
+                std::thread::sleep(Duration::from_millis(2));
             }
-            std::thread::sleep(Duration::from_millis(2));
+            sender
+                .send_to(&[42; 512], receiver.local_addr().unwrap())
+                .unwrap();
+            assert_eq!(receiver.recv_from(&mut received).unwrap().0, 512);
+            let started = Instant::now();
+            let mut seen = false;
+            while started.elapsed() < Duration::from_secs(2) {
+                if let Some(packet) = capture.pollPacket().unwrap() {
+                    assert_eq!(packet.capturedLength, 96);
+                    assert!(packet.reportedLength >= 512);
+                    assert_eq!(packet.data.len(), 96);
+                    assert!(packet.timestamp.microseconds < 1_000_000);
+                    assert!(packet.linkType >= 0);
+                    seen = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(
+                seen,
+                "No selected loopback packet observed: {:?}",
+                capture.getStatistics()
+            );
+            capture.getStatistics().unwrap();
+            drop(capture);
+            assert_eq!(fdCount(), before);
         }
-        assert!(
-            seen,
-            "No selected loopback packet observed: {:?}",
-            capture.getStatistics()
-        );
-        capture.getStatistics().unwrap();
-        drop(capture);
+        let mut invalid = options.clone();
+        invalid.filter = "invalid capture expression !@#$".into();
+        assert!(openCapture(&invalid).is_err());
         assert_eq!(fdCount(), before);
+        invalid.device = "nfqueue".into();
+        let error = openCapture(&invalid).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
-    let mut invalid = options.clone();
-    invalid.filter = "invalid capture expression !@#$".into();
-    assert!(openCapture(&invalid).is_err());
-    assert_eq!(fdCount(), before);
-    invalid.device = "nfqueue".into();
-    let error = openCapture(&invalid).err().unwrap();
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
 }
