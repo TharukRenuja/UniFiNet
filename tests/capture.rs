@@ -86,6 +86,33 @@ fn isolatedLoopbackCapture() {
                     assert_eq!(packet.capturedLength, 96);
                     assert!(packet.reportedLength >= 512);
                     assert_eq!(packet.data.len(), 96);
+                    #[cfg(feature = "packetInfo")]
+                    {
+                        use unifinet::observe::packet::decodeIpSnapshot;
+                        assert_eq!(
+                            packet.linkType, 1,
+                            "Proof expects this Linux loopback's Ethernet layout"
+                        );
+                        let snapshot = decodeIpSnapshot(&packet.data[14..]).unwrap();
+                        assert!(snapshot.incompletePayload);
+                        assert_eq!(
+                            snapshot.metadata.sourceAddress,
+                            sender.local_addr().unwrap().ip()
+                        );
+                        assert_eq!(
+                            snapshot.metadata.destinationAddress,
+                            receiver.local_addr().unwrap().ip()
+                        );
+                        assert_eq!(
+                            snapshot.metadata.sourcePort,
+                            Some(sender.local_addr().unwrap().port())
+                        );
+                        assert_eq!(
+                            snapshot.metadata.destinationPort,
+                            Some(receiver.local_addr().unwrap().port())
+                        );
+                    }
+
                     assert!(packet.timestamp.microseconds < 1_000_000);
                     assert!(packet.linkType >= 0);
                     seen = true;

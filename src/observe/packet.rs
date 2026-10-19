@@ -82,6 +82,119 @@ pub fn decodePacket(format: packetFormat, data: &[u8]) -> io::Result<packetMetad
     })
 }
 
+/// Header metadata from a raw IP snapshot, with missing payload explicitly reported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ipSnapshot {
+    pub metadata: packetMetadata,
+    pub incompletePayload: bool,
+}
+
+/// Requires complete IP extension and TCP/UDP headers, but allows omitted payload bytes.
+/// Raw IP layout only; caller must remove the correct link header first.
+pub fn decodeIpSnapshot(data: &[u8]) -> io::Result<ipSnapshot> {
+    use etherparse::{Ipv4HeaderSlice, Ipv6HeaderSlice, LaxNetSlice, LaxSlicedPacket};
+    fn invalid(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, error)
+    }
+    if data.len() > 65575 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Jumbo snapshots are unsupported",
+        ));
+    }
+    let declaredLength = match data.first().map(|byte| byte >> 4) {
+        Some(4) => {
+            let header = Ipv4HeaderSlice::from_slice(data).map_err(invalid)?;
+            let length = usize::from(header.total_len());
+            if length < header.slice().len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "IPv4 total length is smaller than its header",
+                ));
+            }
+            length
+        }
+        Some(6) => {
+            40 + usize::from(
+                Ipv6HeaderSlice::from_slice(data)
+                    .map_err(invalid)?
+                    .payload_length(),
+            )
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Snapshot has no valid IP version",
+            ));
+        }
+    };
+    let bytes = &data[..data.len().min(declaredLength)];
+    let parsed = LaxSlicedPacket::from_ip(bytes).map_err(invalid)?;
+    if let Some((error, _)) = parsed.stop_err {
+        return Err(invalid(error));
+    }
+    let net = parsed
+        .net
+        .as_ref()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing IP snapshot header"))?;
+    let (sourceAddress, destinationAddress) = match net {
+        LaxNetSlice::Ipv4(ip) => (
+            IpAddr::V4(ip.header().source_addr()),
+            IpAddr::V4(ip.header().destination_addr()),
+        ),
+        LaxNetSlice::Ipv6(ip) => (
+            IpAddr::V6(ip.header().source_addr()),
+            IpAddr::V6(ip.header().destination_addr()),
+        ),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Snapshot is not IP",
+            ));
+        }
+    };
+    let payload = net
+        .ip_payload_ref()
+        .expect("IP variants have payload descriptors");
+    let ports = if payload.fragmented {
+        None
+    } else {
+        match parsed.transport.as_ref() {
+            Some(TransportSlice::Tcp(tcp)) => Some((tcp.source_port(), tcp.destination_port())),
+            Some(TransportSlice::Udp(udp)) => {
+                // Lax UDP permits inconsistent lengths; do not turn those into valid header evidence.
+                let offset = (payload.payload.as_ptr() as usize)
+                    .checked_sub(bytes.as_ptr() as usize)
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "UDP snapshot offset is invalid")
+                    })?;
+                let available = declaredLength.checked_sub(offset).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "UDP exceeds declared IP length")
+                })?;
+                if udp.length() < 8 || usize::from(udp.length()) > available {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "UDP length conflicts with IP length",
+                    ));
+                }
+                Some((udp.source_port(), udp.destination_port()))
+            }
+            _ => None,
+        }
+    };
+    Ok(ipSnapshot {
+        metadata: packetMetadata {
+            sourceAddress,
+            destinationAddress,
+            ipProtocol: payload.ip_number.0,
+            sourcePort: ports.map(|value| value.0),
+            destinationPort: ports.map(|value| value.1),
+            fragmented: payload.fragmented,
+        },
+        incompletePayload: data.len() < declaredLength,
+    })
+}
+
 #[cfg(test)]
 mod checks {
     use super::*;
@@ -198,5 +311,71 @@ mod checks {
             (metadata.sourcePort, metadata.destinationPort),
             (None, None)
         );
+    }
+    #[test]
+    fn snapshotsKeepCompleteHeadersAndReportMissingPayload() {
+        for ipv6 in [false, true] {
+            let builder = if ipv6 {
+                PacketBuilder::ipv6([1; 16], [2; 16], 64).udp(123, 456)
+            } else {
+                PacketBuilder::ipv4([1, 2, 3, 4], [5, 6, 7, 8], 64).udp(123, 456)
+            };
+            let mut bytes = Vec::new();
+            builder.write(&mut bytes, &[42; 512]).unwrap();
+            let expected = decodePacket(packetFormat::rawIp, &bytes).unwrap();
+            let headers = if ipv6 { 48 } else { 28 };
+            for length in 0..headers {
+                assert!(decodeIpSnapshot(&bytes[..length]).is_err());
+            }
+            for length in headers..bytes.len() {
+                let snapshot = decodeIpSnapshot(&bytes[..length]).unwrap();
+                assert!(snapshot.incompletePayload);
+                assert_eq!(snapshot.metadata, expected);
+            }
+            assert!(!decodeIpSnapshot(&bytes).unwrap().incompletePayload);
+            let mut invalid = bytes.clone();
+            invalid[headers - 4..headers - 2].copy_from_slice(&7u16.to_be_bytes());
+            assert!(decodeIpSnapshot(&invalid[..headers]).is_err());
+            invalid[headers - 4..headers - 2].copy_from_slice(&600u16.to_be_bytes());
+            assert!(decodeIpSnapshot(&invalid[..headers]).is_err());
+        }
+    }
+    #[test]
+    fn tcpSnapshotsRequireTheWholeDeclaredTcpHeader() {
+        let mut bytes = Vec::new();
+        PacketBuilder::ipv4([1, 2, 3, 4], [5, 6, 7, 8], 64)
+            .tcp(123, 456, 42, 1024)
+            .write(&mut bytes, &[42; 100])
+            .unwrap();
+        for length in 20..40 {
+            assert!(decodeIpSnapshot(&bytes[..length]).is_err());
+        }
+        let snapshot = decodeIpSnapshot(&bytes[..40]).unwrap();
+        assert!(snapshot.incompletePayload);
+        assert_eq!(snapshot.metadata.ipProtocol, 6);
+        assert_eq!(snapshot.metadata.destinationPort, Some(456));
+        bytes[2..4].copy_from_slice(&10u16.to_be_bytes());
+        assert!(decodeIpSnapshot(&bytes).is_err());
+    }
+    #[test]
+    fn snapshotsRequireCompleteIpv6Extensions() {
+        let mut bytes = Vec::new();
+        PacketBuilder::ipv6([1; 16], [2; 16], 64)
+            .udp(123, 456)
+            .write(&mut bytes, &[42; 100])
+            .unwrap();
+        let length = u16::from_be_bytes([bytes[4], bytes[5]]) + 8;
+        bytes[4..6].copy_from_slice(&length.to_be_bytes());
+        bytes[6] = 0;
+        bytes.splice(40..40, [17, 0, 0, 0, 0, 0, 0, 0]);
+        for length in 40..56 {
+            assert!(decodeIpSnapshot(&bytes[..length]).is_err());
+        }
+        let snapshot = decodeIpSnapshot(&bytes[..56]).unwrap();
+        assert!(snapshot.incompletePayload);
+        assert_eq!(snapshot.metadata.destinationPort, Some(456));
+        assert_eq!(snapshot.metadata.ipProtocol, 17);
+        bytes[41] = 255;
+        assert!(decodeIpSnapshot(&bytes[..56]).is_err());
     }
 }
