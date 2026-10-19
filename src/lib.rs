@@ -1,5 +1,7 @@
 //! Reusable networking modules. Native capabilities and protocol coverage vary by feature/OS.
 
+#[cfg(feature = "firewall")]
+pub mod control;
 pub mod diagnostics;
 pub mod observe;
 pub mod protocols;

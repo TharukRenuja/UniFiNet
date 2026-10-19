@@ -38,3 +38,6 @@ pub(crate) use routes::listRoutes;
 mod counters;
 #[cfg(feature = "counterInfo")]
 pub(crate) use counters::listInterfaceCounters;
+
+#[cfg(feature = "firewall")]
+pub(crate) mod firewall;

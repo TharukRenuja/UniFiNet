@@ -96,3 +96,6 @@ The optional routeInfo feature reads richer native routes under system/routes.rs
 The optional counterInfo feature exports cumulative interface counters with explicit source/width and a monotonic query envelope. Linux reads checked link statistics attributes; Windows uses IP Helper and macOS uses the public routing sysctl interface. Interface IDs remain transient; these samples are not automatically fed into process accounting or combined into a host total.
 
 Optional protocols/tls.rs supplies a system-verifying Rustls configuration and numeric Tokio TCP/TLS client handshake. It reuses the existing crypto/async libraries, exposes their native advanced APIs, and leaves application framing, stream I/O deadlines and protocol clients separate. No new cryptography, background runtime or service is introduced.
+
+
+The optional control::firewall module validates unified endpoint drops; platform/linux/firewall owns the libnftables FFI context, strict owner-table creation, namespace identity and atomic replacements. The native socket lifetime owns transient rules. Windows/macOS return Unsupported. socketProtocol lives in system, with its existing system::sockets re-export preserved. Default features gain no native dependency.

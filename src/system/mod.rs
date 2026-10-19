@@ -32,3 +32,11 @@ pub mod routes;
 
 #[cfg(feature = "counterInfo")]
 pub mod counters;
+
+/// Transport shared by socket inspection and endpoint firewall selectors.
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum socketProtocol {
+    tcp,
+    udp,
+}

@@ -1,0 +1,212 @@
+//! libnftables context with kernel-owned transient table; no subprocess command or persistent adoption.
+#![allow(non_snake_case, non_camel_case_types)]
+use crate::{control::firewall::endpointBlock, system::socketProtocol};
+use serde_json::{Value, json};
+use std::{
+    ffi::{CString, c_char, c_void},
+    fs,
+    io::{self, Read},
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    ptr::NonNull,
+    sync::Mutex,
+};
+#[link(name = "libnftables.so.1", kind = "dylib", modifiers = "+verbatim")]
+unsafe extern "C" {
+    fn nft_ctx_new(flags: u32) -> *mut c_void;
+    fn nft_ctx_free(ctx: *mut c_void);
+    fn nft_ctx_buffer_output(ctx: *mut c_void) -> i32;
+    fn nft_ctx_buffer_error(ctx: *mut c_void) -> i32;
+    fn nft_ctx_get_output_buffer(ctx: *mut c_void) -> *const c_char;
+    fn nft_ctx_get_error_buffer(ctx: *mut c_void) -> *const c_char;
+    fn nft_ctx_output_set_flags(ctx: *mut c_void, flags: u32);
+    fn nft_ctx_clear_include_paths(ctx: *mut c_void);
+    fn nft_run_cmd_from_buffer(ctx: *mut c_void, command: *const c_char) -> i32;
+}
+#[allow(non_upper_case_globals)]
+static nativeLock: Mutex<()> = Mutex::new(());
+struct nativeContext(NonNull<c_void>);
+impl Drop for nativeContext {
+    fn drop(&mut self) {
+        let _guard = nativeLock
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        unsafe {
+            nft_ctx_free(self.0.as_ptr());
+        }
+    }
+}
+impl nativeContext {
+    fn create() -> io::Result<Self> {
+        let guard = nativeLock
+            .lock()
+            .map_err(|_| io::Error::other("Native firewall lock is poisoned"))?;
+        let pointer = NonNull::new(unsafe { nft_ctx_new(0) })
+            .ok_or_else(|| io::Error::other("Cannot create native firewall context"))?;
+        let okay = unsafe {
+            nft_ctx_buffer_output(pointer.as_ptr()) == 0
+                && nft_ctx_buffer_error(pointer.as_ptr()) == 0
+        };
+        unsafe {
+            nft_ctx_output_set_flags(pointer.as_ptr(), 16);
+            nft_ctx_clear_include_paths(pointer.as_ptr());
+        }
+        if !okay {
+            unsafe {
+                nft_ctx_free(pointer.as_ptr());
+            }
+            return Err(io::Error::other(
+                "Cannot buffer native firewall diagnostics",
+            ));
+        }
+        drop(guard);
+        Ok(Self(pointer))
+    }
+    fn run(&mut self, command: String) -> io::Result<()> {
+        let bytes = command.into_bytes();
+        if bytes.len() > 256 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Native firewall request exceeds resource bound",
+            ));
+        }
+        let command = CString::new(bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        let _guard = nativeLock
+            .lock()
+            .map_err(|_| io::Error::other("Native firewall lock is poisoned"))?;
+        let status = unsafe { nft_run_cmd_from_buffer(self.0.as_ptr(), command.as_ptr()) };
+        let output = unsafe { nft_ctx_get_output_buffer(self.0.as_ptr()) };
+        let error = unsafe { nft_ctx_get_error_buffer(self.0.as_ptr()) };
+        let _ = output;
+        if status != 0 {
+            let message = if error.is_null() {
+                "Native firewall rejected the batch".to_owned()
+            } else {
+                let length = unsafe { libc::strnlen(error, 16384) };
+                if length == 0 {
+                    "Native firewall rejected the batch without a diagnostic".to_owned()
+                } else {
+                    String::from_utf8_lossy(unsafe {
+                        std::slice::from_raw_parts(error.cast::<u8>(), length)
+                    })
+                    .into_owned()
+                }
+            };
+            return Err(io::Error::other(message));
+        }
+        Ok(())
+    }
+}
+fn namespace() -> io::Result<(u64, u64)> {
+    let file = fs::File::open("/proc/thread-self/ns/net")?;
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    if unsafe { libc::fstatfs(file.as_raw_fd(), info.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { info.assume_init() }.f_type as u64 != 0x6e736673 {
+        // NSFS_MAGIC
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Network namespace identity is not from nsfs",
+        ));
+    }
+    let info = file.metadata()?;
+    Ok((info.dev(), info.ino()))
+}
+fn createCommands(table: &str) -> String {
+    // Text grammar rejects unsupported owner flags instead of ignoring an unknown JSON table field.
+    format!(
+        "create table inet {table} {{ flags owner; }}; create chain inet {table} output {{ type filter hook output priority 0; policy accept; }}"
+    )
+}
+fn replacement(table: &str, rules: &[endpointBlock]) -> Value {
+    let mut commands =
+        vec![json!({"flush":{"chain":{"family":"inet","table":table,"name":"output"}}})];
+    for rule in rules {
+        let ip = if rule.address.is_ipv4() { "ip" } else { "ip6" };
+        let protocol = if rule.protocol == socketProtocol::tcp {
+            "tcp"
+        } else {
+            "udp"
+        };
+        commands.push(json!({"add":{"rule":{"family":"inet","table":table,"chain":"output","expr":[
+            {"match":{"op":"==","left":{"meta":{"key":"l4proto"}},"right":protocol}},
+            {"match":{"op":"==","left":{"payload":{"protocol":ip,"field":"daddr"}},"right":rule.address.to_string()}},
+            {"match":{"op":"==","left":{"payload":{"protocol":protocol,"field":"dport"}},"right":rule.port}},
+            {"drop":null}
+        ]}}}));
+    }
+    json!({"nftables":commands})
+}
+pub(crate) struct nativeBlocker {
+    context: Option<nativeContext>,
+    table: String,
+    namespace: (u64, u64),
+}
+impl nativeBlocker {
+    pub(crate) fn create() -> io::Result<Self> {
+        let identity = namespace()?;
+        let mut random = [0u8; 16];
+        fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+        let table = format!(
+            "unifinet{}",
+            random
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        let mut context = nativeContext::create()?;
+        context.run(createCommands(&table))?;
+        if namespace()? != identity {
+            return Err(io::Error::other(
+                "Network namespace changed during firewall creation",
+            ));
+        }
+        Ok(Self {
+            context: Some(context),
+            table,
+            namespace: identity,
+        })
+    }
+    pub(crate) fn replace(&mut self, rules: &[endpointBlock]) -> io::Result<()> {
+        if namespace()? != self.namespace {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Firewall context belongs to another network namespace",
+            ));
+        }
+        let context = self.context.as_mut().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Transient firewall controller was closed after a native failure",
+            )
+        })?;
+        let result = context.run(replacement(&self.table, rules).to_string());
+        if result.is_err() {
+            self.context.take();
+        }
+        result
+    }
+}
+#[cfg(test)]
+mod checks {
+    use super::*;
+    #[test]
+    fn commandsCannotTargetUnrelatedRules() {
+        let create = createCommands("unifinetTest");
+        assert!(create.contains("flags owner;"));
+        assert!(!create.contains("persist"));
+        let rule = endpointBlock {
+            address: "::1".parse().unwrap(),
+            port: 443,
+            protocol: socketProtocol::tcp,
+        };
+        let replace = replacement("unifinetTest", &[rule]);
+        assert!(replace["nftables"][0]["flush"].get("ruleset").is_none());
+        assert_eq!(
+            replace["nftables"][1]["add"]["rule"]["expr"][1]["match"]["right"],
+            "::1"
+        );
+        assert!(replace.to_string().contains("unifinetTest"));
+    }
+}

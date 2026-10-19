@@ -1,16 +1,12 @@
 //! Read-only socket-table snapshots, distinct from packet capture and traffic accounting.
 #![allow(non_snake_case, non_camel_case_types)]
 pub use super::addressFamily;
+pub use super::socketProtocol;
 use std::{
     io,
     net::IpAddr,
     time::{Duration, Instant},
 };
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum socketProtocol {
-    tcp,
-    udp,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum tcpState {
