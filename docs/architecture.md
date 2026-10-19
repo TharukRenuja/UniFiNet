@@ -98,8 +98,10 @@ The optional counterInfo feature exports cumulative interface counters with expl
 Optional protocols/tls.rs supplies a system-verifying Rustls configuration and numeric Tokio TCP/TLS client handshake. It reuses the existing crypto/async libraries, exposes their native advanced APIs, and leaves application framing, stream I/O deadlines and protocol clients separate. No new cryptography, background runtime or service is introduced.
 
 
-The optional control::firewall module validates unified endpoint drops; platform/linux/firewall owns the libnftables FFI context, strict owner-table creation, namespace identity and atomic replacements. The native socket lifetime owns transient rules. Windows/macOS return Unsupported. socketProtocol lives in system, with its existing system::sockets re-export preserved. Default features gain no native dependency.
+The optional control::firewall module validates unified endpoint drops; platform/linux/firewall owns the libnftables FFI context, strict owner-table creation, namespace identity and atomic replacements. The native socket lifetime owns transient rules. Windows has a WFP dynamic-session ALE authorization adapter (compile/link verified, native proof pending); macOS returns Unsupported. socketProtocol lives in system, with its existing system::sockets re-export preserved. Default features gain no native dependency.
 
 The tls feature also exports acceptTls for bounded server handshakes on caller-accepted Tokio TCP streams. Caller ServerConfig owns certificates, ALPN and client verification; no server runtime or authentication policy is installed by unifinet.
 
 Counter comparison stays in system::counters as shared pure arithmetic. Native adapters still return raw cumulative snapshots. compareInterfaceCounters requires caller-confirmed epoch continuity and exposes exact deltas, missing/decreased states and query-timed rate estimates; it supplies no sampler, epoch detector or interface lifecycle tracker.
+
+Windows firewall keeps its engine handle and filter IDs private and thread-bound. WFP native transactions replace only owned IDs. Typed FWP selectors preserve host-order IPv4/port values and IPv6 octets. Thread impersonation is rejected; callers still own broker authorization and elevation UX. Dynamic object lifetime is BFE-managed, not a persistence guarantee.

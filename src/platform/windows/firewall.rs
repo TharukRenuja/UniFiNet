@@ -1,0 +1,297 @@
+//! Local WFP dynamic-session endpoint blocks. No persistent objects, elevation or policy enumeration.
+#![allow(non_snake_case, non_camel_case_types)]
+use crate::{control::firewall::endpointBlock, system::socketProtocol};
+use std::{
+    ffi::c_void,
+    io,
+    net::IpAddr,
+    ptr::{self, NonNull},
+};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, ERROR_NO_TOKEN},
+    NetworkManagement::WindowsFilteringPlatform::*,
+    Security::TOKEN_QUERY,
+    System::{
+        Rpc::RPC_C_AUTHN_WINNT,
+        Threading::{GetCurrentThread, OpenThreadToken},
+    },
+};
+fn check(status: u32) -> io::Result<()> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(status as i32))
+    }
+}
+fn requireNonImpersonated() -> io::Result<()> {
+    let mut token = ptr::null_mut();
+    if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } != 0 {
+        unsafe {
+            CloseHandle(token);
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "WFP controller must not run under thread impersonation",
+        ));
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_NO_TOKEN as i32) {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+struct engine(NonNull<c_void>);
+impl Drop for engine {
+    fn drop(&mut self) {
+        // RPC rundown also closes the dynamic session if explicit closure cannot communicate with BFE.
+        unsafe {
+            FwpmEngineClose0(self.0.as_ptr());
+        }
+    }
+}
+fn withFilter(
+    rule: &endpointBlock,
+    action: impl FnOnce(&FWPM_FILTER0) -> io::Result<u64>,
+) -> io::Result<u64> {
+    let mut address6 = FWP_BYTE_ARRAY16::default();
+    let address = match rule.address {
+        IpAddr::V4(address) => FWP_CONDITION_VALUE0 {
+            r#type: FWP_UINT32,
+            Anonymous: FWP_CONDITION_VALUE0_0 {
+                uint32: u32::from_be_bytes(address.octets()),
+            },
+        },
+        IpAddr::V6(address) => {
+            address6.byteArray16 = address.octets();
+            FWP_CONDITION_VALUE0 {
+                r#type: FWP_BYTE_ARRAY16_TYPE,
+                Anonymous: FWP_CONDITION_VALUE0_0 {
+                    byteArray16: &mut address6,
+                },
+            }
+        }
+    };
+    let mut conditions = [
+        FWPM_FILTER_CONDITION0 {
+            fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+            matchType: FWP_MATCH_EQUAL,
+            conditionValue: address,
+        },
+        FWPM_FILTER_CONDITION0 {
+            fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
+            matchType: FWP_MATCH_EQUAL,
+            conditionValue: FWP_CONDITION_VALUE0 {
+                r#type: FWP_UINT16,
+                Anonymous: FWP_CONDITION_VALUE0_0 { uint16: rule.port },
+            },
+        },
+        FWPM_FILTER_CONDITION0 {
+            fieldKey: FWPM_CONDITION_IP_PROTOCOL,
+            matchType: FWP_MATCH_EQUAL,
+            conditionValue: FWP_CONDITION_VALUE0 {
+                r#type: FWP_UINT8,
+                Anonymous: FWP_CONDITION_VALUE0_0 {
+                    uint8: match rule.protocol {
+                        socketProtocol::tcp => 6,
+                        socketProtocol::udp => 17,
+                    },
+                },
+            },
+        },
+    ];
+    let mut name: Vec<u16> = "unifinet temporary endpoint block"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let mut filter = FWPM_FILTER0::default();
+    filter.displayData.name = name.as_mut_ptr();
+    filter.layerKey = if rule.address.is_ipv4() {
+        FWPM_LAYER_ALE_AUTH_CONNECT_V4
+    } else {
+        FWPM_LAYER_ALE_AUTH_CONNECT_V6
+    };
+    filter.subLayerKey = FWPM_SUBLAYER_UNIVERSAL;
+    filter.weight.r#type = FWP_EMPTY;
+    filter.numFilterConditions = conditions.len() as u32;
+    filter.filterCondition = conditions.as_mut_ptr();
+    filter.action.r#type = FWP_ACTION_BLOCK;
+    // Zero filterKey requests a fresh BFE-generated GUID; no foreign filter is adopted.
+    action(&filter)
+}
+pub(crate) struct nativeBlocker {
+    engine: Option<engine>,
+    filters: Vec<u64>,
+}
+impl nativeBlocker {
+    pub(crate) fn create() -> io::Result<Self> {
+        requireNonImpersonated()?;
+        let session = FWPM_SESSION0 {
+            flags: FWPM_SESSION_FLAG_DYNAMIC,
+            txnWaitTimeoutInMSec: 1000,
+            ..Default::default()
+        };
+        let mut handle = ptr::null_mut();
+        check(unsafe {
+            FwpmEngineOpen0(
+                ptr::null(),
+                RPC_C_AUTHN_WINNT,
+                ptr::null(),
+                &session,
+                &mut handle,
+            )
+        })?;
+        let handle =
+            NonNull::new(handle).ok_or_else(|| io::Error::other("WFP returned a null session"))?;
+        Ok(Self {
+            engine: Some(engine(handle)),
+            filters: Vec::new(),
+        })
+    }
+    pub(crate) fn replace(&mut self, rules: &[endpointBlock]) -> io::Result<()> {
+        requireNonImpersonated()?;
+        let handle = self
+            .engine
+            .as_ref()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "Transient firewall controller was closed after a native failure",
+                )
+            })?
+            .0
+            .as_ptr();
+        let result = (|| {
+            check(unsafe { FwpmTransactionBegin0(handle, 0) })?;
+            for id in &self.filters {
+                check(unsafe { FwpmFilterDeleteById0(handle, *id) })?;
+            }
+            let mut filters = Vec::with_capacity(rules.len());
+            for rule in rules {
+                filters.push(withFilter(rule, |filter| {
+                    let mut id = 0;
+                    check(unsafe { FwpmFilterAdd0(handle, filter, ptr::null_mut(), &mut id) })?;
+                    Ok(id)
+                })?);
+            }
+            check(unsafe { FwpmTransactionCommit0(handle) })?;
+            self.filters = filters;
+            Ok(())
+        })();
+        if result.is_err() {
+            unsafe {
+                FwpmTransactionAbort0(handle);
+            }
+            self.engine.take();
+            self.filters.clear();
+        }
+        result
+    }
+}
+#[cfg(test)]
+mod checks {
+    use super::*;
+    trait guidNumber {
+        fn number(self) -> u128;
+    }
+    impl guidNumber for windows_sys::core::GUID {
+        fn number(self) -> u128 {
+            ((self.data1 as u128) << 96)
+                | ((self.data2 as u128) << 80)
+                | ((self.data3 as u128) << 64)
+                | u64::from_be_bytes(self.data4) as u128
+        }
+    }
+    #[test]
+    fn nativeSelectorsHaveExactTypesAndNoPersistentFlags() {
+        for (address, protocol) in [
+            ("127.0.0.2", socketProtocol::tcp),
+            ("2001:db8::1234", socketProtocol::udp),
+        ] {
+            let rule = endpointBlock {
+                address: address.parse().unwrap(),
+                port: 443,
+                protocol,
+            };
+            withFilter(&rule, |filter| {
+                assert_eq!(filter.flags, 0);
+                assert_eq!(filter.filterKey.number(), 0);
+                assert_eq!(
+                    filter.subLayerKey.number(),
+                    FWPM_SUBLAYER_UNIVERSAL.number()
+                );
+                assert_eq!(
+                    filter.layerKey.number(),
+                    if rule.address.is_ipv4() {
+                        FWPM_LAYER_ALE_AUTH_CONNECT_V4
+                    } else {
+                        FWPM_LAYER_ALE_AUTH_CONNECT_V6
+                    }
+                    .number()
+                );
+                assert_eq!(filter.action.r#type, FWP_ACTION_BLOCK);
+                assert_eq!(filter.weight.r#type, FWP_EMPTY);
+                assert!(filter.providerKey.is_null());
+                assert_eq!(filter.numFilterConditions, 3);
+                let conditions = unsafe { std::slice::from_raw_parts(filter.filterCondition, 3) };
+                for value in conditions {
+                    assert_eq!(value.matchType, FWP_MATCH_EQUAL);
+                }
+                assert_eq!(
+                    conditions[0].fieldKey.number(),
+                    FWPM_CONDITION_IP_REMOTE_ADDRESS.number()
+                );
+                assert_eq!(
+                    conditions[1].fieldKey.number(),
+                    FWPM_CONDITION_IP_REMOTE_PORT.number()
+                );
+                assert_eq!(
+                    conditions[2].fieldKey.number(),
+                    FWPM_CONDITION_IP_PROTOCOL.number()
+                );
+                assert_eq!(conditions[1].conditionValue.r#type, FWP_UINT16);
+                assert_eq!(
+                    unsafe { conditions[1].conditionValue.Anonymous.uint16 },
+                    443
+                );
+                assert_eq!(conditions[2].conditionValue.r#type, FWP_UINT8);
+                assert_eq!(
+                    unsafe { conditions[2].conditionValue.Anonymous.uint8 },
+                    if protocol == socketProtocol::tcp {
+                        6
+                    } else {
+                        17
+                    }
+                );
+                match rule.address {
+                    IpAddr::V4(_) => {
+                        assert_eq!(conditions[0].conditionValue.r#type, FWP_UINT32);
+                        assert_eq!(
+                            unsafe { conditions[0].conditionValue.Anonymous.uint32 },
+                            0x7f000002
+                        );
+                    }
+                    IpAddr::V6(address) => {
+                        assert_eq!(conditions[0].conditionValue.r#type, FWP_BYTE_ARRAY16_TYPE);
+                        assert_eq!(
+                            unsafe {
+                                (*conditions[0].conditionValue.Anonymous.byteArray16).byteArray16
+                            },
+                            address.octets()
+                        );
+                    }
+                }
+                Ok(0)
+            })
+            .unwrap();
+        }
+    }
+    #[test]
+    fn nativeErrorCodeIsRetained() {
+        check(0).unwrap();
+        assert_eq!(
+            check(0x80320009).unwrap_err().raw_os_error(),
+            Some(0x80320009u32 as i32)
+        );
+    }
+}

@@ -1,6 +1,6 @@
 #![cfg(feature = "firewall")]
 #![allow(non_snake_case)]
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 #[test]
 fn unsupportedBackendIsExplicit() {
     assert_eq!(
@@ -311,5 +311,104 @@ mod native {
         io::stdout().flush().unwrap();
         std::thread::sleep(Duration::from_secs(20));
         drop(controller);
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windowsNative {
+    use std::{
+        io,
+        net::{TcpListener, TcpStream, UdpSocket},
+        time::Duration,
+    };
+    use unifinet::{
+        control::firewall::{createTransientBlocker, endpointBlock},
+        system::socketProtocol,
+    };
+    fn probe(sender: &UdpSocket, receiver: &UdpSocket, blocked: bool) {
+        let sent = sender.send_to(b"proof", receiver.local_addr().unwrap());
+        let mut bytes = [0; 16];
+        let read = receiver.recv_from(&mut bytes);
+        if blocked {
+            if let Err(error) = sent {
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            }
+            let error = read.unwrap_err();
+            assert!(
+                [
+                    io::ErrorKind::WouldBlock,
+                    io::ErrorKind::TimedOut,
+                    io::ErrorKind::PermissionDenied
+                ]
+                .contains(&error.kind()),
+                "{error}"
+            );
+        } else {
+            assert_eq!(sent.unwrap(), 5);
+            assert_eq!(read.unwrap().0, 5);
+        }
+    }
+    #[test]
+    #[ignore = "Requires administrator in a disposable Windows VM; explicitly changes temporary loopback filters"]
+    fn temporaryEndpointLifecycle() {
+        assert_eq!(
+            std::env::var("unifinetFirewallProof").as_deref(),
+            Ok("disposableWindows")
+        );
+        for host in ["127.0.0.1", "::1"] {
+            let ip: std::net::IpAddr = host.parse().unwrap();
+            let receiver = UdpSocket::bind((ip, 0)).unwrap();
+            receiver
+                .set_read_timeout(Some(Duration::from_millis(150)))
+                .unwrap();
+            let sender = UdpSocket::bind((ip, 0)).unwrap();
+            let other = UdpSocket::bind((ip, 0)).unwrap();
+            other
+                .set_read_timeout(Some(Duration::from_millis(150)))
+                .unwrap();
+            let address = receiver.local_addr().unwrap();
+            let listener = TcpListener::bind(address).unwrap();
+            probe(&sender, &receiver, false);
+            let rule = endpointBlock {
+                address: ip,
+                port: address.port(),
+                protocol: socketProtocol::udp,
+            };
+            let mut controller = createTransientBlocker().unwrap();
+            let mut second = createTransientBlocker().unwrap();
+            controller.replace(&[rule.clone()]).unwrap();
+            probe(&sender, &receiver, true);
+            probe(&sender, &other, false);
+            let connection = TcpStream::connect_timeout(&address, Duration::from_secs(1)).unwrap();
+            drop((connection, listener.accept().unwrap()));
+            let mut invalid = rule.clone();
+            invalid.port = 0;
+            assert_eq!(
+                controller.replace(&[invalid]).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            probe(&sender, &receiver, true);
+            second.replace(&[rule.clone()]).unwrap();
+            controller.replace(&[]).unwrap();
+            probe(&sender, &receiver, true);
+            drop(second);
+            probe(&sender, &receiver, false);
+            controller
+                .replace(&[endpointBlock {
+                    protocol: socketProtocol::tcp,
+                    ..rule.clone()
+                }])
+                .unwrap();
+            let error =
+                TcpStream::connect_timeout(&address, Duration::from_millis(250)).unwrap_err();
+            assert!(
+                [io::ErrorKind::PermissionDenied, io::ErrorKind::TimedOut].contains(&error.kind()),
+                "{error}"
+            );
+            probe(&sender, &receiver, false);
+            drop(controller);
+            let connection = TcpStream::connect_timeout(&address, Duration::from_secs(1)).unwrap();
+            drop((connection, listener.accept().unwrap()));
+        }
     }
 }

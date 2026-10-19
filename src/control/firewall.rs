@@ -19,14 +19,18 @@ pub fn validateEndpointBlocks(rules: &[endpointBlock]) -> io::Result<()> {
     Ok(())
 }
 /// Opaque, thread-bound native control context. No raw privileged handle is exported.
-/// Closing/dropping the context releases kernel-owned transient policy; persistent mode is not used.
+/// Closing/dropping the context requests native transient-policy cleanup; persistent mode is not used.
+/// Windows cleanup follows BFE session/rundown semantics; immediate cleanup is not runtime verified.
 #[must_use]
 pub struct endpointBlocker {
     #[cfg(target_os = "linux")]
     native: crate::platform::linux::firewall::nativeBlocker,
+    #[cfg(target_os = "windows")]
+    native: crate::platform::windows::firewall::nativeBlocker,
 }
-/// Creates a separate transient controller in the calling thread's network namespace.
-/// Requires native control privilege, libnftables and owner-table support on Linux.
+/// Creates a separate transient native controller (Linux: calling network namespace).
+/// Linux requires control privilege, libnftables and owner-table support.
+/// Windows uses a privileged non-impersonated local WFP dynamic session (native proof pending).
 /// Does not elevate, request UI approval, install a service or adopt an existing table.
 pub fn createTransientBlocker() -> io::Result<endpointBlocker> {
     #[cfg(target_os = "linux")]
@@ -35,7 +39,13 @@ pub fn createTransientBlocker() -> io::Result<endpointBlocker> {
             native: crate::platform::linux::firewall::nativeBlocker::create()?,
         })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        Ok(endpointBlocker {
+            native: crate::platform::windows::firewall::nativeBlocker::create()?,
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -44,17 +54,19 @@ pub fn createTransientBlocker() -> io::Result<endpointBlocker> {
     }
 }
 impl endpointBlocker {
-    /// Atomically replaces only this context's outbound IP/protocol/destination-port drops.
-    /// Scope is all processes in the context's namespace, not the originating app.
+    /// Atomically replaces only this context's outbound IP/protocol/destination-port blocks.
+    /// Linux scope is all processes in the creating network namespace. Windows uses native
+    /// ALE outbound connection authorization, not a per-packet or per-app filter.
+    /// Native reauthorization/compartment coverage differs; do not assume identical OS semantics.
     /// Native batch failure closes this controller and releases its blocks; create a fresh controller.
     /// Validation errors leave existing blocks intact. No global allow verdict is supplied.
     pub fn replace(&mut self, rules: &[endpointBlock]) -> io::Result<()> {
         validateEndpointBlocks(rules)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             self.native.replace(rules)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
