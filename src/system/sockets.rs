@@ -4,7 +4,6 @@ pub use super::addressFamily;
 pub use super::socketProtocol;
 use std::{
     io,
-    net::IpAddr,
     time::{Duration, Instant},
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,13 +23,7 @@ pub enum tcpState {
     closing,
     deleteTcb,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct socketEndpoint {
-    pub address: IpAddr,
-    pub port: u16,
-    /// None means native per-endpoint scope was not reported.
-    pub scopeId: Option<u32>,
-}
+pub use super::socketEndpoint;
 /// A reported PID is an observation-time association, not a process-instance identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]

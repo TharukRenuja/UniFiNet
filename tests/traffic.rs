@@ -59,6 +59,7 @@ fn dedicatedCgroupObservation() {
     let session = unifinet::observe::traffic::openObservation(&scope).unwrap();
     assert!(session.readCounters(0, 0).is_err());
     assert!(session.readCounters(0, 16385).is_err());
+    let mut peers = Vec::new();
     for address in ["127.0.0.1:0", "[::1]:0"] {
         let listener = TcpListener::bind(address).unwrap();
         let target = listener.local_addr().unwrap();
@@ -77,6 +78,7 @@ fn dedicatedCgroupObservation() {
             .unwrap();
         sender.write_all(&[42; 512]).unwrap();
         sender.read_exact(&mut [0; 64]).unwrap();
+        peers.push((sender.local_addr().unwrap(), target));
         drop(sender);
         receiver.join().unwrap();
     }
@@ -95,6 +97,15 @@ fn dedicatedCgroupObservation() {
     );
     assert_eq!(snapshot.losses.missedCounterUpdates, 0);
     assert_eq!(snapshot.losses.missedOwners, 0);
+    let flows = session.readFlows(1, 16384).unwrap();
+    assert!(!flows.truncated);
+    assert!(session.readFlows(1, 0).is_err());
+    for (local, remote) in peers {
+        assert!(flows.records.iter().any(|record|record.localEndpoint.address==local.ip() && record.localEndpoint.port==local.port()
+            && record.remoteEndpoint.address==remote.ip() && record.remoteEndpoint.port==remote.port()
+            && record.sentBytes>0 && record.receivedBytes>0
+            && matches!(record.identity,unifinet::observe::traffic::trafficIdentity::operation {processId,..} if processId==std::process::id())));
+    }
     drop(session);
     assert_eq!(descriptorCount(), before);
 }

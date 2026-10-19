@@ -40,3 +40,12 @@ pub enum socketProtocol {
     tcp,
     udp,
 }
+
+#[allow(non_camel_case_types, non_snake_case)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct socketEndpoint {
+    pub address: std::net::IpAddr,
+    pub port: u16,
+    /// None means native per-endpoint scope was not reported.
+    pub scopeId: Option<u32>,
+}

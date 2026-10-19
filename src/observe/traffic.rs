@@ -17,6 +17,35 @@ pub struct trafficSnapshot {
     pub losses: observationLosses,
     pub truncated: bool,
 }
+/// Synchronous socket-operation evidence, not lifetime or exclusive ownership.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum trafficIdentity {
+    unknown,
+    shared,
+    operation { processId: u32, processStart: u64 },
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct flowSample {
+    pub sampleIndex: u64,
+    /// Provider-scoped evidence; future providers may not supply a socket cookie.
+    pub nativeSocketCookie: Option<u64>,
+    pub family: crate::system::addressFamily,
+    pub protocol: crate::system::socketProtocol,
+    pub localEndpoint: crate::system::socketEndpoint,
+    pub remoteEndpoint: crate::system::socketEndpoint,
+    pub sentBytes: u64,
+    pub receivedBytes: u64,
+    /// processStart uses context.processTimeBasis; no implicit nanosecond conversion.
+    pub identity: trafficIdentity,
+}
+#[derive(Clone)]
+pub struct flowSnapshot {
+    pub context: measurementContext,
+    pub records: Vec<flowSample>,
+    pub losses: observationLosses,
+    pub truncated: bool,
+}
+
 pub struct trafficSession {
     #[cfg(target_os = "linux")]
     native: crate::platform::linux::observe::session,
@@ -58,6 +87,27 @@ impl trafficSession {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Native observation sampling is unavailable",
+            ))
+        }
+    }
+    /// Per-tuple cumulative counts, distinct from socket totals; no established-state proof.
+    pub fn readFlows(&self, sampleIndex: u64, limit: usize) -> io::Result<flowSnapshot> {
+        if limit == 0 || limit > 16384 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Flow query requires 1..=16384 records",
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.native.readFlows(sampleIndex, limit)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = sampleIndex;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Native flow sampling is unavailable",
             ))
         }
     }

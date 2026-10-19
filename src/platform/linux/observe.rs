@@ -2,7 +2,7 @@
 #![allow(non_snake_case, non_camel_case_types)]
 use crate::observe::{
     accounting::{counterSample, measurementContext},
-    traffic::{observationLosses, trafficSnapshot},
+    traffic::{flowSample, flowSnapshot, observationLosses, trafficIdentity, trafficSnapshot},
 };
 use libbpf_rs::{Link, MapCore, MapFlags, MapType, Object, ObjectBuilder};
 use std::{
@@ -162,25 +162,14 @@ fn sample(
         return Err(invalid("Native observation value length mismatch"));
     }
     let counterPid = u32::from_ne_bytes(counts[16..20].try_into().unwrap());
-    let mut pid = 0;
-    let mut started = 0;
-    let mut identity = "unknown";
-    if let Some(owner) = owner {
-        let ownerPid = u32::from_ne_bytes(owner[8..12].try_into().unwrap());
-        let shared = u32::from_ne_bytes(owner[12..16].try_into().unwrap());
-        if shared > 1 {
-            return Err(invalid("Native observation sharing flag invalid"));
-        }
-        if shared != 0 || counterPid == u32::MAX || (counterPid != 0 && counterPid != ownerPid) {
-            identity = "shared";
-        } else if ownerPid != 0 && number(&owner[..8])? != 0 {
-            pid = ownerPid;
-            started = number(&owner[..8])?;
-            identity = "observed";
-        }
-    } else if counterPid == u32::MAX {
-        identity = "shared";
-    }
+    let (pid, started, identity) = match identity(Some(counterPid), owner)? {
+        trafficIdentity::unknown => (0, 0, "unknown"),
+        trafficIdentity::shared => (0, 0, "shared"),
+        trafficIdentity::operation {
+            processId,
+            processStart,
+        } => (processId, processStart, "observed"),
+    };
     let result = counterSample {
         sampleIndex: index,
         socketCookie: cookie,
@@ -197,8 +186,118 @@ fn sample(
         .map_err(|_| invalid("Native observation sample invalid"))?;
     Ok(result)
 }
-fn nextKey(fd: i32, previous: Option<&[u8; 8]>) -> io::Result<Option<[u8; 8]>> {
-    let mut next = [0; 8];
+fn identity(counterPid: Option<u32>, owner: Option<&[u8]>) -> io::Result<trafficIdentity> {
+    let Some(owner) = owner else {
+        return Ok(if counterPid == Some(u32::MAX) {
+            trafficIdentity::shared
+        } else {
+            trafficIdentity::unknown
+        });
+    };
+    if owner.len() != 16 {
+        return Err(invalid("Native owner evidence length mismatch"));
+    }
+    let pid = u32::from_ne_bytes(owner[8..12].try_into().unwrap());
+    let shared = u32::from_ne_bytes(owner[12..16].try_into().unwrap());
+    if shared > 1 {
+        return Err(invalid("Native sharing flag invalid"));
+    }
+    if shared != 0
+        || counterPid == Some(u32::MAX)
+        || counterPid.is_some_and(|value| value != 0 && value != pid)
+    {
+        return Ok(trafficIdentity::shared);
+    }
+    let started = number(&owner[..8])?;
+    if counterPid.is_none() || pid == 0 || started == 0 {
+        return Ok(trafficIdentity::unknown);
+    }
+    Ok(trafficIdentity::operation {
+        processId: pid,
+        processStart: started,
+    })
+}
+fn flow(
+    index: u64,
+    key: &[u8],
+    counts: &[u8],
+    socket: Option<&[u8]>,
+    owner: Option<&[u8]>,
+) -> io::Result<flowSample> {
+    use crate::system::{addressFamily, socketEndpoint, socketProtocol};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    if key.len() != 56
+        || counts.len() != 16
+        || socket.is_some_and(|value| value.len() != 24)
+        || owner.is_some_and(|value| value.len() != 16)
+    {
+        return Err(invalid("Native flow key/value length mismatch"));
+    }
+    let cookie = number(&key[..8])?;
+    if cookie == 0 || key[52..56] != [0; 4] {
+        return Err(invalid("Native flow cookie/padding invalid"));
+    }
+    let (family, local, remote) = match u32::from_ne_bytes(key[40..44].try_into().unwrap()) {
+        2 => {
+            if key[12..24] != [0; 12] || key[28..40] != [0; 12] {
+                return Err(invalid("Native IPv4 flow has nonzero address padding"));
+            }
+            (
+                addressFamily::ipv4,
+                IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&key[8..12]).unwrap())),
+                IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&key[24..28]).unwrap())),
+            )
+        }
+        10 => (
+            addressFamily::ipv6,
+            IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&key[8..24]).unwrap())),
+            IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&key[24..40]).unwrap())),
+        ),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Native flow family is unsupported",
+            ));
+        }
+    };
+    let protocol = match u32::from_ne_bytes(key[44..48].try_into().unwrap()) {
+        6 => socketProtocol::tcp,
+        17 => socketProtocol::udp,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Native flow protocol is unsupported",
+            ));
+        }
+    };
+    let counterPid = socket.map(|value| u32::from_ne_bytes(value[16..20].try_into().unwrap()));
+    Ok(flowSample {
+        sampleIndex: index,
+        nativeSocketCookie: Some(cookie),
+        family,
+        protocol,
+        localEndpoint: socketEndpoint {
+            address: local,
+            port: u16::from_be_bytes(key[48..50].try_into().unwrap()),
+            scopeId: None,
+        },
+        remoteEndpoint: socketEndpoint {
+            address: remote,
+            port: u16::from_be_bytes(key[50..52].try_into().unwrap()),
+            scopeId: None,
+        },
+        sentBytes: number(&counts[..8])?,
+        receivedBytes: number(&counts[8..])?,
+        identity: identity(counterPid, owner)?,
+    })
+}
+
+#[allow(non_upper_case_globals)]
+fn nextKey<const keySize: usize>(
+    fd: i32,
+    previous: Option<&[u8; keySize]>,
+) -> io::Result<Option<[u8; keySize]>> {
+    let mut next = [0; keySize];
     // The high-level key iterator hides native errors as end-of-map.
     let status = unsafe {
         libbpf_rs::libbpf_sys::bpf_map_get_next_key(
@@ -232,6 +331,59 @@ impl session {
             .map_err(nativeError)?
             .ok_or_else(|| invalid("Observation loss counter missing"))?;
         number(&value)
+    }
+    fn losses(&self) -> io::Result<observationLosses> {
+        Ok(observationLosses {
+            missedCounterUpdates: self.loss("missedUpdates", 0)?,
+            missedOwners: self.loss("missedUpdates", 1)?,
+            missedPeers: self.loss("missedPeers", 0)?,
+            unsupportedTuples: self.loss("tupleLoss", 0)?,
+            missedTuples: self.loss("tupleLoss", 1)?,
+        })
+    }
+    pub(crate) fn readFlows(&self, index: u64, limit: usize) -> io::Result<flowSnapshot> {
+        let tuples = self.map("observedTuples")?;
+        let sockets = self.map("socketCounts")?;
+        let owners = self.map("socketOwners")?;
+        let mut previous: Option<[u8; 56]> = None;
+        let mut records = Vec::new();
+        let mut truncated = false;
+        for _ in 0..=limit {
+            let Some(key) = nextKey(tuples.as_fd().as_raw_fd(), previous.as_ref())? else {
+                break;
+            };
+            if records.len() == limit {
+                truncated = true;
+                break;
+            }
+            let counts = tuples
+                .lookup(&key, MapFlags::ANY)
+                .map_err(nativeError)?
+                .ok_or_else(|| invalid("Native flow counter disappeared"))?;
+            let socket = sockets
+                .lookup(&key[..8], MapFlags::ANY)
+                .map_err(nativeError)?;
+            let owner = owners
+                .lookup(&key[..8], MapFlags::ANY)
+                .map_err(nativeError)?;
+            records.push(flow(
+                index,
+                &key,
+                &counts,
+                socket.as_deref(),
+                owner.as_deref(),
+            )?);
+            previous = Some(key);
+        }
+        Ok(flowSnapshot {
+            context: measurementContext {
+                byteBasis: "linuxCgroupSkbLengthV1".into(),
+                processTimeBasis: "linuxBootTimeNs".into(),
+            },
+            records,
+            losses: self.losses()?,
+            truncated,
+        })
     }
     pub(crate) fn readCounters(&self, index: u64, limit: usize) -> io::Result<trafficSnapshot> {
         let map = self.map("socketCounts")?;
@@ -268,13 +420,7 @@ impl session {
             },
             records,
             truncated,
-            losses: observationLosses {
-                missedCounterUpdates: self.loss("missedUpdates", 0)?,
-                missedOwners: self.loss("missedUpdates", 1)?,
-                missedPeers: self.loss("missedPeers", 0)?,
-                unsupportedTuples: self.loss("tupleLoss", 0)?,
-                missedTuples: self.loss("tupleLoss", 1)?,
-            },
+            losses: self.losses()?,
         })
     }
 }
@@ -343,8 +489,89 @@ mod checks {
     #[test]
     fn nativeIterationFailureIsNotAnEmptyMap() {
         let file = File::open("/dev/null").unwrap();
-        let result = nextKey(file.as_raw_fd(), None);
+        let result = nextKey::<8>(file.as_raw_fd(), None);
         assert!(result.is_err());
         assert!(result.unwrap_err().raw_os_error().is_some());
+    }
+    #[test]
+    fn nativeFlowEndpointsUseNetworkByteOrderAndKeepPeersSeparate() {
+        use crate::system::{addressFamily, socketProtocol};
+        for family in [2u32, 10] {
+            let mut key = [0u8; 56];
+            key[..8].copy_from_slice(&7u64.to_ne_bytes());
+            if family == 2 {
+                key[8..12].copy_from_slice(&[127, 0, 0, 1]);
+                key[24..28].copy_from_slice(&[127, 0, 0, 2]);
+            } else {
+                key[23] = 1;
+                key[39] = 2;
+            }
+            key[40..44].copy_from_slice(&family.to_ne_bytes());
+            key[44..48].copy_from_slice(&17u32.to_ne_bytes());
+            key[48..50].copy_from_slice(&0x1234u16.to_be_bytes());
+            key[50..52].copy_from_slice(&53u16.to_be_bytes());
+            let mut counts = [0u8; 16];
+            counts[..8].copy_from_slice(&512u64.to_ne_bytes());
+            counts[8..].copy_from_slice(&64u64.to_ne_bytes());
+            let first = flow(3, &key, &counts, None, None).unwrap();
+            assert_eq!(first.nativeSocketCookie, Some(7));
+            assert_eq!(
+                first.family,
+                if family == 2 {
+                    addressFamily::ipv4
+                } else {
+                    addressFamily::ipv6
+                }
+            );
+            assert_eq!(first.protocol, socketProtocol::udp);
+            assert_eq!(first.localEndpoint.port, 0x1234);
+            assert_eq!(first.remoteEndpoint.port, 53);
+            assert_eq!(first.localEndpoint.scopeId, None);
+            assert_eq!((first.sentBytes, first.receivedBytes), (512, 64));
+            assert_eq!(first.identity, trafficIdentity::unknown);
+            key[50..52].copy_from_slice(&443u16.to_be_bytes());
+            let second = flow(3, &key, &counts, None, None).unwrap();
+            assert_ne!(first.remoteEndpoint, second.remoteEndpoint);
+            assert_eq!(first.nativeSocketCookie, second.nativeSocketCookie);
+            assert!(flow(3, &key[..55], &counts, None, None).is_err());
+            assert!(flow(3, &key, &counts[..15], None, None).is_err());
+            key[52] = 1;
+            assert!(flow(3, &key, &counts, None, None).is_err());
+            key[52] = 0;
+            if family == 2 {
+                key[12] = 1;
+                assert!(flow(3, &key, &counts, None, None).is_err());
+                key[12] = 0;
+            }
+            key[44..48].copy_from_slice(&1u32.to_ne_bytes());
+            assert_eq!(
+                flow(3, &key, &counts, None, None).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
+    }
+    #[test]
+    fn identityNeverPromotesMissingCorrelationOrMalformedSharing() {
+        let mut owner = [0u8; 16];
+        owner[..8].copy_from_slice(&100u64.to_ne_bytes());
+        owner[8..12].copy_from_slice(&42u32.to_ne_bytes());
+        assert_eq!(
+            identity(None, Some(&owner)).unwrap(),
+            trafficIdentity::unknown
+        );
+        assert_eq!(
+            identity(Some(0), Some(&owner)).unwrap(),
+            trafficIdentity::operation {
+                processId: 42,
+                processStart: 100
+            }
+        );
+        owner[12..].copy_from_slice(&1u32.to_ne_bytes());
+        assert_eq!(
+            identity(None, Some(&owner)).unwrap(),
+            trafficIdentity::shared
+        );
+        owner[12..].copy_from_slice(&2u32.to_ne_bytes());
+        assert!(identity(Some(u32::MAX), Some(&owner)).is_err());
     }
 }
