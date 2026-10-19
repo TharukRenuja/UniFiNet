@@ -98,3 +98,9 @@ mod macosScope;
 #[cfg(all(test, feature = "routeInfo", not(target_os = "macos")))]
 #[path = "macos/routes.rs"]
 mod macosRouteModel;
+
+#[cfg(all(
+    feature = "capture",
+    any(target_os = "linux", target_os = "windows", target_os = "macos")
+))]
+pub(crate) mod capture;

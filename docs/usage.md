@@ -1,6 +1,6 @@
 # Use unifinet
 
-`unifinet` is the working name for a reusable Rust networking foundation. Its first version contains Aura's existing bounded observation accounting engine. It has no Aura, GUI, SQLite, D-Bus or OS-service dependency. It does not install services, capture packets or modify firewall rules.
+`unifinet` is the working name for a reusable Rust networking foundation. Its first version contains Aura's existing bounded observation accounting engine. It has no Aura, GUI, SQLite, D-Bus or OS-service dependency. It does not install services. Packet capture and transient firewall operations require explicit optional features and calls.
 
 From another Rust application, add a path dependency pointing to the `unifinet` directory:
 
@@ -352,3 +352,20 @@ AF_LINK gateways contribute an interface, without turning their bytes into an IP
 IPv6 uses the same checked scope decoder as Mac sockets/neighbors and brackets the read with stable native scope-mode checks, including for scoped cross-family IP gateways. No route changes, name resolution or probes occur. Output limits and cooperative deadlines match other route adapters; native calls may return late. Windows/Linux routes retain their existing behavior.
 
 The actual Mac production manifest and native source/tests compile; Linux route/neighbor/counter/socket fixtures pass. Actual Mac SDK/native route behavior remains pending. Run the `tests/macos.c` SDK gate on a Mac, then ordinary-account `cargo test --features routeInfo,neighborInfo,counterInfo,socketInfo --lib --test routes --test neighbors --test counters --test socket --offline`. Preserve unsupported/malformed/permission errors; do not change routes to manufacture a passing test.
+
+
+## Local packet capture
+
+Enable `capture` for `observe::capture::{listCaptureDevices, openCapture}`. Linux/macOS require the native libpcap link library and runtime; Windows requires a compatible Npcap SDK import library and installed runtime. The crate does not install or redistribute a driver. Default builds do not enable capture.
+
+Select a device returned by `listCaptureDevices(limit)` (1–4096), then pass `captureOptions` with an explicit device, nonempty native BPF filter, `snapshotLength` (1–65535 bytes) and requested `bufferBytes` (64 KiB–16 MiB). Only local network interfaces are accepted, plus Linux's aggregate `any` device; remote and auxiliary sources such as NFQUEUE are excluded. The native library enumerates its full device list before the output limit is applied.
+
+`openCapture` requests non-promiscuous capture. Authorize access in the caller/broker before opening. Native permission errors remain errors; Windows Npcap installed with admin-only access may launch its own UAC helper. Opening, enumeration and filtering are synchronous and can wait on native behavior, so use a worker rather than the UI thread. No portable setup deadline is promised.
+
+`pollPacket` returns one borrowed packet or `None` when none is ready. Its data remains valid only while that borrow is held. Dropping the session closes the native handle. No savefile, injection, automatic logging or retry is exposed. Packet debug output omits data, but callers can still read or copy sensitive payloads. A short snapshot can still include credentials or private content.
+
+The filter is installed after native activation: the native buffer may briefly receive unfiltered traffic, although no packets are returned before filter installation succeeds. Filtering is not an authorization boundary. Buffer sizes are requests, not hard total-memory limits; the binding does not expose setter acknowledgements. Activation warnings are treated as errors by the binding.
+
+Lengths and `linkType` describe native capture records, including possible link/pseudoheaders and offload effects; they do not establish physical-wire, application or process byte totals. Timestamps preserve native seconds/microseconds without a monotonic-clock or accuracy guarantee. Statistics preserve raw native counters; availability and filter semantics vary, and zero does not prove no loss. Capture alone does not identify an owning process.
+
+The Linux proof runs only in a fresh user/network namespace and checks its own loopback UDP traffic, decoy filtering, snapshot truncation, nonblocking reads, statistics and repeated/failed-open handle cleanup. An isolated run timed out waiting for a selected packet and a rerun passed; native delivery timing remains under investigation. Windows/macOS source compilation has passed; native capture runtime, Windows linking and provider approval behavior remain unverified. `cargo test --all-features --offline` also needs the native capture link library installed.
