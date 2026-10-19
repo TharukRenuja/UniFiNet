@@ -32,4 +32,4 @@ pub(crate) use neighbors::listNeighbors;
 #[cfg(feature = "routeInfo")]
 mod routes;
 #[cfg(feature = "routeInfo")]
-pub(crate) use routes::listRoutes;
+pub(crate) use routes::{listRoutes, lookupRoute};

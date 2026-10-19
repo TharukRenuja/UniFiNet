@@ -245,9 +245,248 @@ pub(crate) fn listRoutes(
         truncated,
     })
 }
+fn lookupRequest(destination: IpAddr, pid: i32, sequence: i32) -> Vec<u8> {
+    let mut bytes = vec![0; 92];
+    bytes[2] = 5;
+    bytes[3] = 4;
+    bytes[8..12].copy_from_slice(&5u32.to_ne_bytes());
+    bytes[12..16].copy_from_slice(&17u32.to_ne_bytes());
+    bytes[16..20].copy_from_slice(&pid.to_ne_bytes());
+    bytes[20..24].copy_from_slice(&sequence.to_ne_bytes());
+    match destination {
+        IpAddr::V4(value) => {
+            bytes.extend([16, 2, 0, 0]);
+            bytes.extend(value.octets());
+            bytes.extend([0; 8]);
+        }
+        IpAddr::V6(value) => {
+            bytes.extend([28, 30, 0, 0, 0, 0, 0, 0]);
+            bytes.extend(value.octets());
+            bytes.extend([0; 4]);
+        }
+    }
+    bytes.extend([20, 18]);
+    bytes.extend([0; 18]);
+    let length = bytes.len() as u16;
+    bytes[..2].copy_from_slice(&length.to_ne_bytes());
+    bytes
+}
+fn lookupReply(
+    bytes: &[u8],
+    pid: i32,
+    sequence: i32,
+    family: addressFamily,
+    scopeMode: Option<bool>,
+) -> io::Result<Option<routeRecord>> {
+    let (length, kind) = crate::platform::macosRouting::messageHeader(bytes)?;
+    if length != bytes.len() {
+        return Err(invalid(
+            "Native route lookup has inconsistent message framing",
+        ));
+    }
+    if kind != 4 {
+        return Ok(None);
+    }
+    if length < 92 {
+        return Err(invalid("Truncated native route lookup header"));
+    }
+    if i32::from_ne_bytes(bytes[16..20].try_into().unwrap()) != pid
+        || i32::from_ne_bytes(bytes[20..24].try_into().unwrap()) != sequence
+    {
+        return Ok(None);
+    }
+    let error = i32::from_ne_bytes(bytes[24..28].try_into().unwrap());
+    if error < 0 {
+        return Err(invalid("Invalid native route lookup error"));
+    }
+    if error != 0 {
+        return Err(io::Error::from_raw_os_error(error));
+    }
+    translate(
+        &bytes[92..],
+        u32::from_ne_bytes(bytes[12..16].try_into().unwrap()),
+        u16::from_ne_bytes(bytes[4..6].try_into().unwrap()) as u32,
+        u32::from_ne_bytes(bytes[8..12].try_into().unwrap()),
+        family,
+        scopeMode,
+    )
+    .map(Some)
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn lookupRoute(
+    destination: IpAddr,
+    deadline: std::time::Instant,
+) -> io::Result<crate::system::routes::routeLookup> {
+    use crate::{platform::macosScope::scopeMode, system::timeout::remaining};
+    use std::{
+        os::fd::{AsRawFd, FromRawFd, OwnedFd},
+        sync::atomic::{AtomicU32, Ordering},
+    };
+    #[allow(non_upper_case_globals)]
+    static nextSequence: AtomicU32 = AtomicU32::new(1);
+    remaining(deadline)?;
+    let before = scopeMode()?;
+    let raw = unsafe { libc::socket(libc::PF_ROUTE, libc::SOCK_RAW, 0) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let socket = unsafe { OwnedFd::from_raw_fd(raw) };
+    let fd = socket.as_raw_fd();
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0
+        || unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let pid = unsafe { libc::getpid() };
+    let sequence = nextSequence.fetch_add(1, Ordering::Relaxed) as i32;
+    let request = lookupRequest(destination, pid, sequence);
+    remaining(deadline)?;
+    let written = unsafe { libc::write(fd, request.as_ptr().cast(), request.len()) };
+    if written < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if written as usize != request.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "Incomplete native route lookup write",
+        ));
+    }
+    let family = if destination.is_ipv4() {
+        addressFamily::ipv4
+    } else {
+        addressFamily::ipv6
+    };
+    let mut bytes = vec![0u8; 65536];
+    for _ in 0..64 {
+        loop {
+            let timeout = remaining(deadline)?
+                .as_millis()
+                .saturating_add(1)
+                .min(i32::MAX as u128) as i32;
+            let mut descriptor = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let status = unsafe { libc::poll(&mut descriptor, 1, timeout) };
+            if status < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            if status == 0 {
+                continue;
+            }
+            if descriptor.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                return Err(io::Error::other("Native route lookup socket failed"));
+            }
+            break;
+        }
+        let count = unsafe { libc::recv(fd, bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+        if count < 0 {
+            let error = io::Error::last_os_error();
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+            ) {
+                continue;
+            }
+            return Err(error);
+        }
+        if let Some(route) = lookupReply(
+            &bytes[..count as usize],
+            pid,
+            sequence,
+            family,
+            Some(before),
+        )? {
+            if scopeMode()? != before {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Native scope mode changed during route lookup",
+                ));
+            }
+            remaining(deadline)?;
+            return Ok(crate::system::routes::routeLookup {
+                provider: "macosRoutingSocketLookup",
+                destination,
+                selectedSource: None,
+                route,
+            });
+        }
+    }
+    Err(io::Error::other(
+        "Native route lookup exceeded unrelated-message bound",
+    ))
+}
+
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn lookupFramesPreserveIdentityErrorsAndFamilies() {
+        for destination in [
+            "192.0.2.1".parse::<IpAddr>().unwrap(),
+            "2001:db8::1".parse().unwrap(),
+        ] {
+            let family = if destination.is_ipv4() {
+                addressFamily::ipv4
+            } else {
+                addressFamily::ipv6
+            };
+            let mut bytes = lookupRequest(destination, 42, 7);
+            bytes[4..6].copy_from_slice(&9u16.to_ne_bytes());
+            let result = lookupReply(&bytes, 42, 7, family, Some(false))
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.destination.address, destination);
+            assert_eq!(
+                result.destination.prefixLength,
+                if destination.is_ipv4() { 32 } else { 128 }
+            );
+            assert_eq!(result.directNextHop.unwrap().interfaceIndex, Some(9));
+            assert!(
+                lookupReply(&bytes, 41, 7, family, Some(false))
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                lookupReply(&bytes, 42, 8, family, Some(false))
+                    .unwrap()
+                    .is_none()
+            );
+            let wrongFamily = if destination.is_ipv4() {
+                addressFamily::ipv6
+            } else {
+                addressFamily::ipv4
+            };
+            assert!(lookupReply(&bytes, 42, 7, wrongFamily, Some(false)).is_err());
+            for length in 0..bytes.len() {
+                assert!(lookupReply(&bytes[..length], 42, 7, family, Some(false)).is_err());
+            }
+            bytes.extend([0; 4]);
+            assert!(lookupReply(&bytes, 42, 7, family, Some(false)).is_err());
+            bytes.truncate(bytes.len() - 4);
+            bytes[24..28].copy_from_slice(&51i32.to_ne_bytes());
+            assert_eq!(
+                lookupReply(&bytes, 42, 7, family, Some(false))
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(51)
+            );
+            bytes[24..28].copy_from_slice(&(-1i32).to_ne_bytes());
+            assert!(lookupReply(&bytes, 42, 7, family, Some(false)).is_err());
+            bytes[3] = 14;
+            assert!(
+                lookupReply(&bytes, 42, 7, family, Some(false))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
     fn fixture(host: bool) -> (Vec<u8>, u32, u32) {
         let mut destination = vec![16, 2, 0, 0, 192, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         let mut gateway = vec![8, 18, 0, 0, 6, 0, 0, 0];

@@ -22,4 +22,11 @@ _Static_assert(offsetof(struct sockaddr_dl, sdl_data) == 8, "link sockaddr ABI c
 _Static_assert(offsetof(struct sockaddr_in, sin_addr) == 4, "IPv4 sockaddr layout changed");
 _Static_assert(offsetof(struct sockaddr_in6, sin6_addr) == 8, "IPv6 sockaddr layout changed");
 _Static_assert(offsetof(struct sockaddr_in6, sin6_scope_id) == 24, "IPv6 scope layout changed");
+_Static_assert(offsetof(struct rt_msghdr, rtm_flags) == 8, "routing flags offset changed");
+_Static_assert(offsetof(struct rt_msghdr, rtm_addrs) == 12, "routing addresses offset changed");
+_Static_assert(offsetof(struct rt_msghdr, rtm_pid) == 16, "routing PID offset changed");
+_Static_assert(offsetof(struct rt_msghdr, rtm_seq) == 20, "routing sequence offset changed");
+_Static_assert(offsetof(struct rt_msghdr, rtm_errno) == 24, "routing error offset changed");
+_Static_assert(offsetof(struct rt_msghdr, rtm_index) == 4, "routing index offset changed");
+_Static_assert(sizeof(struct sockaddr_dl) == 20, "routing link request size changed");
 int main(void) { return 0; }

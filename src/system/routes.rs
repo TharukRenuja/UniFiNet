@@ -132,7 +132,11 @@ pub fn lookupRoute(destination: IpAddr, timeout: Duration) -> io::Result<routeLo
     {
         crate::platform::windows::lookupRoute(destination, deadline)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::lookupRoute(destination, deadline)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = destination;
         Err(io::Error::new(
