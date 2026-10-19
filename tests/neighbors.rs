@@ -18,7 +18,7 @@ fn invalidQueriesAreRejected() {
         );
     }
 }
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 #[test]
 fn nativeCacheCanBeReadWithoutDiscovery() {
     for family in [addressFamily::ipv4, addressFamily::ipv6] {
@@ -27,6 +27,10 @@ fn nativeCacheCanBeReadWithoutDiscovery() {
         assert!(result.records.len() <= 16384);
         for row in result.records {
             assert_ne!(row.interfaceIndex, 0);
+            #[cfg(target_os = "macos")]
+            assert_eq!(row.nativeState, None);
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            assert!(row.nativeState.is_some());
             assert_eq!(row.address.is_ipv4(), family == addressFamily::ipv4);
             if let Some(link) = row.linkAddress {
                 assert!(!link.is_empty());
@@ -37,7 +41,7 @@ fn nativeCacheCanBeReadWithoutDiscovery() {
         assert!(limited.records.len() <= 1);
     }
 }
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 #[test]
 fn unavailableBackendIsExplicit() {
     assert_eq!(

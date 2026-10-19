@@ -83,7 +83,7 @@ fn translate(message: NeighbourMessage, family: addressFamily) -> io::Result<nei
         scopeId: None,
         linkAddress,
         state,
-        nativeState: u32::from(nativeState),
+        nativeState: Some(u32::from(nativeState)),
         nativeFlags: u32::from(flags),
         isRouter: Some(flags & 128 != 0),
     })
@@ -257,7 +257,7 @@ mod checks {
             .attributes
             .push(NeighbourAttribute::LinkLayerAddress(vec![1; 8]));
         let record = translate(message.clone(), addressFamily::ipv4).unwrap();
-        assert_eq!(record.nativeState, 0x1234);
+        assert_eq!(record.nativeState, Some(0x1234));
         assert_eq!(record.state, neighborState::unknown);
         assert_eq!(record.linkAddress.unwrap().len(), 8);
         assert!(translate(message.clone(), addressFamily::ipv6).is_err());

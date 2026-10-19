@@ -31,7 +31,8 @@ pub struct neighborRecord {
     pub linkAddress: Option<Vec<u8>>,
     pub state: neighborState,
     /// Provider-specific state and flag values; do not compare codes across providers.
-    pub nativeState: u32,
+    /// None means the provider did not expose a native state code; Some(0) remains native zero.
+    pub nativeState: Option<u32>,
     pub nativeFlags: u32,
     pub isRouter: Option<bool>,
 }
@@ -71,7 +72,11 @@ pub fn listNeighbors(
     {
         crate::platform::windows::listNeighbors(family, deadline, maxRecords)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::listNeighbors(family, deadline, maxRecords)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = family;
         Err(io::Error::new(

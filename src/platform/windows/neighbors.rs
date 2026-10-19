@@ -32,7 +32,7 @@ fn translate(
         scopeId,
         linkAddress: (!link.is_empty()).then(|| link.to_vec()),
         state,
-        nativeState,
+        nativeState: Some(nativeState),
         nativeFlags: u32::from(flags),
         isRouter: Some(flags & 1 != 0),
     })
@@ -176,10 +176,11 @@ mod checks {
         let address = "192.0.2.1".parse().unwrap();
         let result = translate(address, None, 7, &[], 0, 1).unwrap();
         assert_eq!(result.state, neighborState::unreachable);
+        assert_eq!(result.nativeState, Some(0));
         assert_eq!(result.isRouter, Some(true));
         assert_eq!(result.linkAddress, None);
         let result = translate(address, None, 7, &[1; 8], 99, 0).unwrap();
-        assert_eq!(result.nativeState, 99);
+        assert_eq!(result.nativeState, Some(99));
         assert_eq!(result.state, neighborState::unknown);
         assert_eq!(result.linkAddress.unwrap().len(), 8);
         assert!(translate(address, None, 0, &[], 1, 0).is_err());

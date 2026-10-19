@@ -2,6 +2,8 @@
 #include <stddef.h>
 #include <sys/types.h>
 #include <sys/proc_info.h>
+#include <net/route.h>
+#include <net/if_dl.h>
 _Static_assert(sizeof(struct proc_fileinfo) == 24, "proc_fileinfo ABI changed");
 _Static_assert(sizeof(struct vinfo_stat) == 136, "vinfo_stat ABI changed");
 _Static_assert(sizeof(struct in_sockinfo) == 80, "in_sockinfo ABI changed");
@@ -14,4 +16,6 @@ _Static_assert(offsetof(struct socket_info, soi_family) == 160, "socket family l
 _Static_assert(offsetof(struct socket_info, soi_kind) == 232, "socket discriminator layout changed");
 _Static_assert(offsetof(struct socket_info, soi_proto) == 240, "socket union layout changed");
 _Static_assert(offsetof(struct in_sockinfo, insi_laddr) == 48, "IP address layout changed");
+_Static_assert(sizeof(struct rt_msghdr) == 92, "routing header ABI changed");
+_Static_assert(offsetof(struct sockaddr_dl, sdl_data) == 8, "link sockaddr ABI changed");
 int main(void) { return 0; }

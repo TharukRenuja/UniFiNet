@@ -171,10 +171,7 @@ fn state(value: u32) -> tcpState {
         _ => tcpState::unknown,
     }
 }
-fn scoped(bytes: &[u8; 16]) -> bool {
-    (bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80)
-        || (bytes[0] == 0xff && [1, 2].contains(&(bytes[1] & 0xf)))
-}
+use crate::platform::macosScope::scoped;
 fn needsScopeMode(native: &socketFdInfo) -> bool {
     if native.socket.family != 30 || ![1, 2].contains(&native.socket.infoKind) {
         return false;
@@ -308,26 +305,7 @@ fn readSocket(processId: u32, descriptor: u32) -> io::Result<socketFdInfo> {
     Ok(unsafe { info.assume_init() })
 }
 #[cfg(target_os = "macos")]
-fn scopeMode() -> io::Result<bool> {
-    let mut value = 0i32;
-    let mut size = std::mem::size_of::<i32>();
-    if unsafe {
-        libc::sysctlbyname(
-            c"net.inet6.ip6.in6_embedded_scope".as_ptr(),
-            (&mut value as *mut i32).cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    if size != std::mem::size_of::<i32>() || ![0, 1].contains(&value) {
-        return Err(invalid("Invalid native IPv6 scope mode"));
-    }
-    Ok(value == 1)
-}
+use crate::platform::macosScope::scopeMode;
 #[cfg(target_os = "macos")]
 pub(crate) fn getProcessSocket(
     processId: u32,

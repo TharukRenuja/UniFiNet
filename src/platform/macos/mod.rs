@@ -23,3 +23,8 @@ pub(crate) use processes::{openProcess, pinnedProcess};
 mod socket;
 #[cfg(feature = "socketInfo")]
 pub(crate) use socket::getProcessSocket;
+
+#[cfg(feature = "neighborInfo")]
+mod neighbors;
+#[cfg(feature = "neighborInfo")]
+pub(crate) use neighbors::listNeighbors;

@@ -17,7 +17,8 @@ pub(crate) mod linux;
         feature = "systemDns",
         feature = "socketInfo",
         feature = "counterInfo",
-        feature = "processInfo"
+        feature = "processInfo",
+        feature = "neighborInfo"
     ),
     target_os = "macos"
 ))]
@@ -68,3 +69,19 @@ mod macosProcessModel;
 #[cfg(all(test, feature = "socketInfo", not(target_os = "macos")))]
 #[path = "macos/socket.rs"]
 mod macosSocketModel;
+
+#[cfg(all(test, feature = "neighborInfo", not(target_os = "macos")))]
+#[path = "macos/neighbors.rs"]
+mod macosNeighborModel;
+#[cfg(all(
+    any(target_os = "macos", test),
+    any(feature = "counterInfo", feature = "neighborInfo")
+))]
+#[path = "macos/routing.rs"]
+mod macosRouting;
+#[cfg(all(
+    any(target_os = "macos", test),
+    any(feature = "socketInfo", feature = "neighborInfo")
+))]
+#[path = "macos/scope.rs"]
+mod macosScope;

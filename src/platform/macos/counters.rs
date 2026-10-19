@@ -1,19 +1,12 @@
 //! Public NET_RT_IFLIST2 interface data, with checked native message framing.
 #![allow(non_snake_case)]
+#[cfg(target_os = "macos")]
 use std::io;
+#[cfg(target_os = "macos")]
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
-fn messageHeader(bytes: &[u8]) -> io::Result<(usize, u8)> {
-    if bytes.len() < 4 {
-        return Err(invalid("Truncated native routing header"));
-    }
-    let length = usize::from(u16::from_ne_bytes([bytes[0], bytes[1]]));
-    if bytes[2] != 5 || length < 4 || length > bytes.len() {
-        return Err(invalid("Invalid native routing message"));
-    }
-    Ok((length, bytes[3]))
-}
+use crate::platform::macosRouting::messageHeader;
 #[cfg(target_os = "macos")]
 mod native {
     use super::*;
@@ -67,56 +60,12 @@ mod native {
         deadline: Instant,
         limit: usize,
     ) -> io::Result<(&'static str, Vec<interfaceCounters>, bool)> {
-        let mut mib = [libc::CTL_NET, libc::PF_ROUTE, 0, 0, libc::NET_RT_IFLIST2, 0];
-        for _ in 0..3 {
-            remaining(deadline)?;
-            let mut length = 0;
-            if unsafe {
-                libc::sysctl(
-                    mib.as_mut_ptr(),
-                    6,
-                    std::ptr::null_mut(),
-                    &mut length,
-                    std::ptr::null_mut(),
-                    0,
-                )
-            } != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            remaining(deadline)?;
-            if length > 16 * 1024 * 1024 {
-                return Err(invalid("Native interface buffer exceeds resource bound"));
-            }
-            if length == 0 {
-                return Ok(("macosRoutingCounters", Vec::new(), false));
-            }
-            let mut bytes = vec![0u8; length];
-            if unsafe {
-                libc::sysctl(
-                    mib.as_mut_ptr(),
-                    6,
-                    bytes.as_mut_ptr().cast(),
-                    &mut length,
-                    std::ptr::null_mut(),
-                    0,
-                )
-            } != 0
-            {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() == Some(libc::ENOMEM) {
-                    continue;
-                }
-                return Err(error);
-            }
-            remaining(deadline)?;
-            if length > bytes.len() {
-                return Err(invalid("Native interface buffer size mismatch"));
-            }
-            let (records, truncated) = decode(&bytes[..length], deadline, limit)?;
-            return Ok(("macosRoutingCounters", records, truncated));
-        }
-        Err(io::Error::from_raw_os_error(libc::ENOMEM))
+        let bytes = crate::platform::macosRouting::readRouting(
+            [libc::CTL_NET, libc::PF_ROUTE, 0, 0, libc::NET_RT_IFLIST2, 0],
+            deadline,
+        )?;
+        let (records, truncated) = decode(&bytes, deadline, limit)?;
+        Ok(("macosRoutingCounters", records, truncated))
     }
     #[cfg(test)]
     mod checks {
