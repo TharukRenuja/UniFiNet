@@ -49,7 +49,7 @@ This optional feature uses if-addrs, which calls getifaddrs on POSIX and GetAdap
 unifinet = { path = "/path/to/unifinet", features = ["interfaces"] }
 ```
 
-Call `unifinet::system::interfaces::listInterfaceAddresses()` to obtain one record per IP address, with interface name/index, address, loopback/point-to-point flags and backend link-state evidence. The function is read-only, needs no Aura daemon and makes no outgoing network request. Errors retain their native `std::io::Error` information.
+Call `unifinet::system::interfaces::listInterfaceAddresses()` to obtain one record per IP address, with interface name/index, address, subnet mask, optional consistent CIDR prefix, reported broadcast address, loopback/point-to-point flags and backend link-state evidence. The function is read-only, needs no Aura daemon and makes no outgoing network request. Errors retain their native `std::io::Error` information.
 
 ```sh
 cargo run --features interfaces --example interfaces --offline
@@ -430,3 +430,5 @@ Unsupported/loss counters count native observation attempts, not distinct missin
 `trafficSession.readRequestedPeers(sampleIndex, limit)` returns bounded requested destinations and cumulative native hook request counts, with truncation and losses. Linux preserves the native protocol number; only known TCP/UDP protocols receive interpreted destination ports. Unknown IPv6 zone information remains absent. These are connect attempts or send-request hook observations, including potentially failed requests, rather than established connections, per-destination bytes or every application send. No historical request actor is inferred from the current socket owner. Cookies permit provider-scoped correlation only. Zero loss counters do not establish complete hook coverage.
 
 Linux `missedCounterUpdates` includes packets whose native socket cookie is absent as well as failed counter-map updates. Such packets are excluded from socket totals; no zero-cookie record is emitted. Counts describe missed observations, not the number of missing bytes.
+
+Interface subnet metadata comes from the existing if-addrs backend. `prefixLength` is absent if the reported prefix conflicts with the mask, exceeds the family width or describes a noncontiguous mask. The raw `subnetMask` remains available. Broadcast addresses are retained only when reported; none are generated. On POSIX the backend can substitute a zero mask when a native mask is unavailable, so a reported `/0` cannot establish that the OS explicitly supplied a mask. IPv6 scope IDs remain unavailable. The extra public fields require callers constructing `interfaceAddress` literals to supply them; existing query callers retain the same function signature.
