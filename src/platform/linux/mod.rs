@@ -41,3 +41,6 @@ pub(crate) use counters::listInterfaceCounters;
 
 #[cfg(feature = "firewall")]
 pub(crate) mod firewall;
+
+#[cfg(feature = "trafficObserve")]
+pub(crate) mod observe;

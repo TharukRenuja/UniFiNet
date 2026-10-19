@@ -7,7 +7,8 @@
         feature = "neighborInfo",
         feature = "routeInfo",
         feature = "counterInfo",
-        feature = "firewall"
+        feature = "firewall",
+        feature = "trafficObserve"
     ),
     target_os = "linux"
 ))]

@@ -8,7 +8,7 @@ Build explicitly with a clang BPF backend and installed Linux/libbpf headers:
 clang -O2 -g -target bpf -Wall -Werror -c native/linux/observe.bpf.c -o /tmp/unifinet-observe.bpf.o
 ```
 
-This only builds an object; default Cargo builds do not load/attach programs, require root, or install anything. The reusable Rust loader and native map-to-record adapter are not implemented yet. Aura's ignored prototype retains a compatibility include, so its existing collector lifecycle/authorization proofs compile the same canonical source.
+This only builds an object; default Cargo builds do not load/attach programs, require root, or install anything. The optional `trafficObserve` feature now compiles/embeds this asset and provides the initial Rust loader and socket-counter adapter. Its privileged runtime proof remains pending. Aura's ignored prototype retains a compatibility include, so its existing collector lifecycle/authorization proofs compile the same canonical source.
 
 The asset provides eight hooks for cgroup traffic counts and synchronous operation-owner evidence, requested peers and observed tuples. Counters measure cgroup skb lengths, not application payload or physical-wire bytes. Owner evidence is not exclusive socket/process lifetime ownership. Fragmented IPv4 and IPv6 extension-header tuples are outside current coverage; native loss/unsupported counters must remain visible. Maps have finite 16384-entry bounds, no production eviction strategy and no complete-event history guarantee.
 

@@ -6,3 +6,6 @@ pub mod capture;
 
 #[cfg(feature = "packetInfo")]
 pub mod packet;
+
+#[cfg(feature = "trafficObserve")]
+pub mod traffic;
