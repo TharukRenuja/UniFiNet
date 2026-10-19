@@ -50,9 +50,8 @@ fn trustNameAndEncryptedExchange() {
             let accepted = trusted && name == "localhost";
             let server = tokio::spawn(async move {
                 let (socket, _) = listener.accept().await.unwrap();
-                let result = tokio_rustls::TlsAcceptor::from(Arc::new(serverConfig()))
-                    .accept(socket)
-                    .await;
+                let result =
+                    tls::acceptTls(socket, Arc::new(serverConfig()), Duration::from_secs(3)).await;
                 if !accepted {
                     assert!(result.is_err());
                     return;
@@ -167,5 +166,122 @@ fn nativeTcpFailureKeepsItsError() {
         let error = result.err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
         assert!(error.raw_os_error().is_some());
+    });
+}
+
+#[test]
+fn serverTimeoutAndInvalidInputCloseWithoutPlaintext() {
+    runtime().block_on(async {
+        for (timeout, expected) in [
+            (Duration::ZERO, io::ErrorKind::InvalidInput),
+            (Duration::MAX, io::ErrorKind::InvalidInput),
+            (Duration::from_millis(50), io::ErrorKind::TimedOut),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut peer = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let result = tls::acceptTls(socket, Arc::new(serverConfig()), timeout).await;
+            assert_eq!(result.err().unwrap().kind(), expected);
+            let mut bytes = Vec::new();
+            tokio::time::timeout(Duration::from_secs(2), peer.read_to_end(&mut bytes))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(bytes.is_empty());
+        }
+    });
+}
+#[test]
+fn serverRejectsPlaintextAndCancellationClosesSocket() {
+    runtime().block_on(async {
+        for cancel in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut peer = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let server = tokio::spawn(tls::acceptTls(
+                socket,
+                Arc::new(serverConfig()),
+                Duration::from_secs(3),
+            ));
+            if cancel {
+                tokio::task::yield_now().await;
+                server.abort();
+                assert!(server.await.unwrap_err().is_cancelled());
+            } else {
+                peer.write_all(b"GET / HTTP/1.0\r\n\r\n").await.unwrap();
+                let result = tokio::time::timeout(Duration::from_secs(2), server)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
+            }
+            let mut bytes = Vec::new();
+            tokio::time::timeout(Duration::from_secs(2), peer.read_to_end(&mut bytes))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!bytes.starts_with(b"HTTP/"));
+        }
+    });
+}
+
+#[test]
+fn serverRetainsRequiredClientCertificatePolicy() {
+    runtime().block_on(async {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_slice(include_bytes!("fixtures/ca.pem")).unwrap())
+            .unwrap();
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots),
+            provider.clone(),
+        )
+        .build()
+        .unwrap();
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                vec![
+                    CertificateDer::from_pem_slice(include_bytes!("fixtures/localhost.pem"))
+                        .unwrap(),
+                ],
+                PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/localhost-key.pem"))
+                    .unwrap(),
+            )
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            tls::acceptTls(socket, Arc::new(config), Duration::from_secs(2)).await
+        });
+        let result = tls::connectTls(
+            address,
+            "localhost",
+            Arc::new(clientConfig()),
+            Duration::from_secs(2),
+        )
+        .await;
+        if let Ok(mut stream) = result {
+            let mut byte = [0];
+            let read = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut byte))
+                .await
+                .unwrap();
+            assert!(read.is_err() || read.unwrap() == 0);
+        }
+        let error = tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     });
 }

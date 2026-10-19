@@ -1,4 +1,4 @@
-//! Explicit numeric TCP/TLS connections using the caller's Tokio runtime.
+//! Explicit TLS connections and server handshakes using the caller's Tokio runtime.
 #![allow(non_snake_case)]
 pub use rustls;
 use rustls::{ClientConfig, pki_types::ServerName};
@@ -65,6 +65,45 @@ pub async fn connectTls(
         let socket = TcpStream::connect(address).await?;
         TlsConnector::from(config).connect(name, socket).await
     })
+    .await
+    .map_err(|_| expired())??;
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    Ok(stream)
+}
+
+/// Completes a server handshake on an already accepted TCP connection.
+/// The caller supplies certificates, client-authentication policy and ALPN in ServerConfig.
+/// Does not bind, accept TCP connections, load keys or start background tasks.
+/// Takes ownership: invalid input, handshake failure, timeout or future cancellation closes the socket.
+/// The cooperative deadline covers the handshake only; synchronous crypto/callbacks can return late.
+/// Subsequent stream I/O and application authorization require their own limits and policy.
+pub async fn acceptTls(
+    socket: TcpStream,
+    config: Arc<rustls::ServerConfig>,
+    timeout: Duration,
+) -> io::Result<tokio_rustls::server::TlsStream<TcpStream>> {
+    let started = Instant::now();
+    if timeout.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "TLS timeout must be nonzero",
+        ));
+    }
+    let deadline = started.checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "TLS deadline is not representable",
+        )
+    })?;
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    let stream = tokio::time::timeout_at(
+        tokio::time::Instant::from_std(deadline),
+        tokio_rustls::TlsAcceptor::from(config).accept(socket),
+    )
     .await
     .map_err(|_| expired())??;
     if Instant::now() >= deadline {

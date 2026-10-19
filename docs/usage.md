@@ -272,3 +272,12 @@ Linux requires libnftables.so.1, CAP_NET_ADMIN in the calling network namespace,
 Keep the controller alive on its creating thread. Dropping it, process exit, or a native batch error closes its owner socket and releases its rules. After a native error the controller is unusable; create a new one. Validation and namespace-mismatch failures retain existing rules. This is transient availability behavior, not persistent or fail-closed protection. A broker must authenticate and authorize callers before invoking this API; the library does not elevate or display approval dialogs.
 
 Native libnftables calls are synchronous without a hard deadline. Requests and copied diagnostics are bounded, but native internal allocation occurs before library bounds. Use a worker thread. No app identity, inbound policy, CIDR rules, allow overrides, persistence, capture or service integration is supplied. Fragmentation, offload, NAT, and coexistence with a real host firewall manager are unverified.
+
+
+## Accept TLS on an existing connection
+
+With `tls`, call `protocols::tls::acceptTls(socket, config, timeout)` on an already accepted Tokio TCP stream. The caller provides an Arc<rustls::ServerConfig> with certificates, private keys, ALPN and client-certificate verification policy. No listener, key loader, certificate provisioning or background runtime is created. No authentication defaults are substituted. A configuration without client authentication does not identify the remote user; application authorization remains the caller's responsibility.
+
+The helper consumes the socket. Failure, cancellation, invalid timeout or deadline expiry drops it. The cooperative deadline starts at this call, excludes time waiting for TCP acceptance, and does not bound later application I/O. Synchronous crypto or custom callbacks may overrun it; late successful results are rejected. The returned native server TLS stream retains access to negotiated ALPN and peer certificates. TLS errors remain native I/O errors, with no plaintext fallback.
+
+Linux local fixtures verify trusted encrypted exchange, rejected untrusted server/wrong name, invalid input and silent-peer timeout with closure, plaintext rejection, cancellation closure, and required client-certificate rejection. Windows production/tests compile; native Windows/macOS execution remains pending.
