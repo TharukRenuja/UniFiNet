@@ -255,6 +255,47 @@ mod native {
         );
     }
     #[test]
+    #[ignore = "Explicit isolated user/network namespace only; never a host firewall test"]
+    fn isolatedControllersRemainIndependent() {
+        requireIsolated();
+        assert!(ownedTables().is_empty());
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let first = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let second = UdpSocket::bind("127.0.0.1:0").unwrap();
+        for receiver in [&first, &second] {
+            receiver
+                .set_read_timeout(Some(Duration::from_millis(100)))
+                .unwrap();
+            probe(&sender, receiver, false);
+        }
+        let rule = |receiver: &UdpSocket| endpointBlock {
+            address: receiver.local_addr().unwrap().ip(),
+            port: receiver.local_addr().unwrap().port(),
+            protocol: socketProtocol::udp,
+        };
+        let mut firstController = createTransientBlocker().unwrap();
+        let mut secondController = createTransientBlocker().unwrap();
+        assert_eq!(ownedTables().len(), 2);
+        firstController.replace(&[rule(&first)]).unwrap();
+        secondController.replace(&[rule(&second)]).unwrap();
+        probe(&sender, &first, true);
+        probe(&sender, &second, true);
+        firstController.replace(&[]).unwrap();
+        probe(&sender, &first, false);
+        probe(&sender, &second, true);
+        firstController.replace(&[rule(&second)]).unwrap();
+        secondController.replace(&[]).unwrap();
+        probe(&sender, &second, true);
+        secondController.replace(&[rule(&second)]).unwrap();
+        drop(firstController);
+        assert_eq!(ownedTables().len(), 1);
+        probe(&sender, &first, false);
+        probe(&sender, &second, true);
+        drop(secondController);
+        awaitCleanup();
+        probe(&sender, &second, false);
+    }
+    #[test]
     #[ignore = "Internal isolated crash fixture; parent kills the process"]
     fn crashFixture() {
         requireIsolated();
