@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 fn main() {
     println!("cargo:rerun-if-changed=native/linux/observe.bpf.c");
+    println!("cargo:rerun-if-changed=native/linux/counters.h");
     if std::env::var_os("CARGO_FEATURE_TRAFFICOBSERVE").is_none()
         || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
     {

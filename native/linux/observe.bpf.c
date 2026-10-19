@@ -47,22 +47,7 @@ struct {
     __type(value, __u64);
 } missedUpdates SEC(".maps");
 
-static __always_inline struct socketCounters *getCounters(__u64 socketCookie)
-{
-    struct socketCounters *counters = bpf_map_lookup_elem(&socketCounts, &socketCookie);
-    if (!counters) {
-        struct socketCounters initial = {};
-        bpf_map_update_elem(&socketCounts, &socketCookie, &initial, BPF_NOEXIST);
-        counters = bpf_map_lookup_elem(&socketCounts, &socketCookie);
-    }
-    if (!counters) {
-        __u32 zero = 0;
-        __u64 *missedCount = bpf_map_lookup_elem(&missedUpdates, &zero);
-        if (missedCount)
-            __sync_fetch_and_add(missedCount, 1);
-    }
-    return counters;
-}
+#include "counters.h"
 
 // Requested destinations are independent of socket counters: one UDP socket may have many peers.
 struct destinationKey {

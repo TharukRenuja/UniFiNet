@@ -7,6 +7,44 @@ fn publicObserverRejectsNonCgroupBeforeLoading() {
     let result = unifinet::observe::traffic::openObservation(&file);
     assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::InvalidInput));
 }
+#[cfg(target_os = "linux")]
+#[test]
+fn nativeCounterHelperRejectsMissingSocketAndReportsMapFailure() {
+    use std::os::unix::fs::DirBuilderExt;
+    let folder = std::env::temp_dir().join(format!(
+        "unifinet-counter-check-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&folder)
+        .unwrap();
+    let output = folder.join("check");
+    let compiled = std::process::Command::new("clang")
+        .args(["-O2", "-Wall", "-Wextra", "-Werror"])
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/counters.c"))
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let result = std::process::Command::new(&output).output();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let result = result.unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn unsupportedNativeCollectionIsExplicit() {
