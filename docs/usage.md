@@ -399,3 +399,8 @@ Enable both `capture,packetInfo` to call `capturedPacket::decodeMetadata()` dire
 Native raw IP uses DLT12 on supported hosts; savefile LINKTYPE101 is deliberately rejected here. NULL loopback family encoding is host-specific, including Npcap's documented IPv6 value24, rather than Winsock's value23. This method accepts records originating on the current supported host, not arbitrary imported pcap files. It returns the existing explicit `incompletePayload` result and retains no payload. Native captured/reported lengths remain separate evidence of truncation.
 
 The isolated Linux proof checks both `lo` and `any`, IPv4/IPv6, short and complete capture snapshots, decoy filtering and handle cleanup. Native Windows/macOS provider execution remains pending even though their mapping code compiles.
+
+
+## Linux process-observation kernel asset
+
+The Aura-owned BPF observation source is available at `native/linux/observe.bpf.c`; see `native/linux/readme.md` for its explicit build requirements and measurement limits. Default Cargo builds do not compile or load it. This is the first native asset extraction toward reusable process-attributed traffic observation, with no standalone Rust loader yet. The existing Aura prototype builds this same source through a compatibility include. An extraction check confirmed all eight program sections stayed byte-identical and the existing nonprivileged proof passed; kernel verification/attachment still requires a separate native runtime proof.
