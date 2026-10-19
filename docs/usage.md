@@ -383,3 +383,10 @@ Parsing is pure and uses the optional etherparse dependency without opening sock
 
 
 For deliberately short raw-IP snapshots, `decodeIpSnapshot(bytes)` permits missing payload and returns `ipSnapshot { metadata, incompletePayload }`. It still requires complete IP extension headers and TCP/UDP headers; malformed header lengths fail. Contradictory UDP/IP lengths are rejected rather than accepted through the parser's length fallback. `incompletePayload` compares available bytes with the declared IP length, not native capture completeness: retain native captured/reported lengths separately. Caller must correctly remove the link header; this function does not infer that offset. Fragmentation, scope, checksum and ownership limits are the same as the complete-record API. No additional payload retention or allocation is needed. The Linux live proof validates endpoints from 96-byte Ethernet snapshots for both IP versions.
+
+
+## Destination route lookup
+
+With `routeInfo`, `system::routes::lookupRoute(destination, timeout)` asks the OS for a destination-only outbound route decision, returning `routeLookup { provider, destination, route }`. Linux uses a single bounded RTM_GETROUTE reply, current network namespace and effective UID; it does not dump then approximate the best route. Native errors such as unreachable destinations are preserved. This sends no network probe and modifies no routing settings.
+
+A successful result describes the query context at that moment. It does not predict routing for an application's differently bound socket, source/interface selector, firewall mark, transport ports, cgroup policy, later policy changes or IPv6 zone selection. No implicit process attribution or guarantee of successful connectivity follows. Caller/broker context matters, especially if the caller runs as root. Scope selection and additional selectors are not supported yet. Windows/macOS lookup currently returns `Unsupported`; their existing native route snapshots remain available. The blocking native work may overrun the requested deadline, so use a worker thread.

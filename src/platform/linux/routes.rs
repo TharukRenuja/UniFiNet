@@ -249,9 +249,197 @@ pub(crate) fn listRoutes(
         }
     }
 }
+fn lookupReply(
+    bytes: &[u8],
+    identity: &dumpIdentity,
+    family: addressFamily,
+) -> io::Result<routeRecord> {
+    use netlink_packet_core::{NLM_F_DUMP_INTR, NLM_F_MULTIPART, NetlinkBuffer};
+    let buffer = NetlinkBuffer::new_checked(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let length = buffer.length() as usize;
+    if bytes.len() != length && bytes.len() != ((length + 3) & !3) {
+        return Err(invalid("Route lookup reply has extra or truncated frames"));
+    }
+    let packet = NetlinkMessage::<RouteNetlinkMessage>::deserialize(&bytes[..length])
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if packet.header.sequence_number != identity.sequence
+        || ![0, identity.port].contains(&packet.header.port_number)
+        || packet.header.flags & (NLM_F_MULTIPART | NLM_F_DUMP_INTR) != 0
+    {
+        return Err(invalid(
+            "Route lookup reply identity or single-reply framing mismatch",
+        ));
+    }
+    match packet.payload {
+        NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRoute(value)) => {
+            translate(value, family)
+        }
+        NetlinkPayload::Error(error) => {
+            let code = error
+                .raw_code()
+                .checked_neg()
+                .filter(|code| *code > 0)
+                .ok_or_else(|| invalid("Invalid route lookup error code"))?;
+            Err(io::Error::from_raw_os_error(code))
+        }
+        _ => Err(invalid("Unexpected route lookup reply")),
+    }
+}
+
+pub(crate) fn lookupRoute(
+    destination: IpAddr,
+    deadline: Instant,
+) -> io::Result<crate::system::routes::routeLookup> {
+    remaining(deadline)?;
+    let mut socket = Socket::new(NETLINK_ROUTE)?;
+    let port = socket.bind_auto()?.port_number();
+    socket.connect(&SocketAddr::new(0, 0))?;
+    socket.set_non_blocking(true)?;
+    let identity = dumpIdentity {
+        sequence: nextSequence.fetch_add(1, Ordering::Relaxed),
+        port,
+        deadline,
+    };
+    let mut request = RouteMessage::default();
+    let family = match destination {
+        IpAddr::V4(value) => {
+            request.header.address_family = AddressFamily::Inet;
+            request.header.destination_prefix_length = 32;
+            request
+                .attributes
+                .push(RouteAttribute::Destination(value.into()));
+            addressFamily::ipv4
+        }
+        IpAddr::V6(value) => {
+            request.header.address_family = AddressFamily::Inet6;
+            request.header.destination_prefix_length = 128;
+            request
+                .attributes
+                .push(RouteAttribute::Destination(value.into()));
+            addressFamily::ipv6
+        }
+    };
+    request
+        .attributes
+        .push(RouteAttribute::Uid(unsafe { libc::geteuid() }));
+    let mut header = NetlinkHeader::default();
+    header.flags = NLM_F_REQUEST;
+    header.sequence_number = identity.sequence;
+    header.port_number = port;
+    let mut packet = NetlinkMessage::new(
+        header,
+        NetlinkPayload::InnerMessage(RouteNetlinkMessage::GetRoute(request)),
+    );
+    packet.finalize();
+    let mut bytes = vec![0; packet.buffer_len()];
+    packet.serialize(&mut bytes);
+    remaining(deadline)?;
+    if socket.send(&bytes, 0)? != bytes.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "Incomplete native route lookup request",
+        ));
+    }
+    let bytes = receive(&socket, deadline)?;
+    let route = lookupReply(&bytes, &identity, family)?;
+    remaining(deadline)?;
+    Ok(crate::system::routes::routeLookup {
+        provider: "linuxRtnetlinkRouteLookup",
+        destination,
+        route,
+    })
+}
+
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn lookupFramesRejectWrongIdentityAndPreserveNativeErrors() {
+        use netlink_packet_core::{ErrorMessage, NLM_F_MULTIPART};
+        let identity = dumpIdentity {
+            sequence: 7,
+            port: 11,
+            deadline: Instant::now() + std::time::Duration::from_secs(2),
+        };
+        let mut header = NetlinkHeader::default();
+        header.sequence_number = 7;
+        header.port_number = 11;
+        fn serialize(
+            header: NetlinkHeader,
+            payload: NetlinkPayload<RouteNetlinkMessage>,
+        ) -> Vec<u8> {
+            let mut packet = NetlinkMessage::new(header, payload);
+            packet.finalize();
+            let mut bytes = vec![0; packet.buffer_len()];
+            packet.serialize(&mut bytes);
+            bytes
+        }
+        let data = serialize(
+            header.clone(),
+            NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRoute(row())),
+        );
+        assert!(lookupReply(&data, &identity, addressFamily::ipv4).is_ok());
+        assert!(lookupReply(&data, &identity, addressFamily::ipv6).is_err());
+        assert!(
+            lookupReply(
+                &[data.clone(), data.clone()].concat(),
+                &identity,
+                addressFamily::ipv4
+            )
+            .is_err()
+        );
+        for length in 0..data.len() {
+            assert!(lookupReply(&data[..length], &identity, addressFamily::ipv4).is_err());
+        }
+        header.sequence_number = 8;
+        assert!(
+            lookupReply(
+                &serialize(
+                    header.clone(),
+                    NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRoute(row()))
+                ),
+                &identity,
+                addressFamily::ipv4
+            )
+            .is_err()
+        );
+        header.sequence_number = 7;
+        header.flags = NLM_F_MULTIPART;
+        assert!(
+            lookupReply(
+                &serialize(
+                    header.clone(),
+                    NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRoute(row()))
+                ),
+                &identity,
+                addressFamily::ipv4
+            )
+            .is_err()
+        );
+        header.flags = 0;
+        let mut error = ErrorMessage::default();
+        error.code = std::num::NonZeroI32::new(-libc::ENETUNREACH);
+        assert_eq!(
+            lookupReply(
+                &serialize(header.clone(), NetlinkPayload::Error(error)),
+                &identity,
+                addressFamily::ipv4
+            )
+            .unwrap_err()
+            .raw_os_error(),
+            Some(libc::ENETUNREACH)
+        );
+        assert!(
+            lookupReply(
+                &serialize(header, NetlinkPayload::Error(ErrorMessage::default())),
+                &identity,
+                addressFamily::ipv4
+            )
+            .is_err()
+        );
+    }
+
     fn row() -> RouteMessage {
         let mut value = RouteMessage::default();
         value.header.address_family = AddressFamily::Inet;

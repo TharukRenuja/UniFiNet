@@ -98,6 +98,44 @@ pub fn listRoutes(
         ))
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct routeLookup {
+    pub provider: &'static str,
+    pub destination: IpAddr,
+    pub route: routeRecord,
+}
+
+/// Asks the native OS for a destination-only outbound route decision in the caller's context.
+/// No packets are sent. Not a guarantee for sockets with marks, binding, ports or other selectors.
+/// Native work can overrun the requested deadline; use a worker thread.
+pub fn lookupRoute(destination: IpAddr, timeout: Duration) -> io::Result<routeLookup> {
+    if timeout.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Route lookup needs a nonzero timeout",
+        ));
+    }
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Route lookup deadline is not representable",
+        )
+    })?;
+    remaining(deadline)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::lookupRoute(destination, deadline)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = destination;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native route lookup backend is unavailable for this OS",
+        ))
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) fn checkPrefix(address: IpAddr, prefixLength: u8) -> io::Result<routePrefix> {
     if prefixLength > if address.is_ipv4() { 32 } else { 128 } {

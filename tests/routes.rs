@@ -61,3 +61,29 @@ fn unavailableBackendIsExplicit() {
         io::ErrorKind::Unsupported
     );
 }
+
+#[test]
+fn lookupRejectsInvalidDeadlines() {
+    use unifinet::system::routes::lookupRoute;
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            lookupRoute("127.0.0.1".parse().unwrap(), timeout)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn kernelLookupFindsNativeLoopbackPaths() {
+    use unifinet::system::routes::lookupRoute;
+    for address in ["127.0.0.1", "::1"] {
+        let destination = address.parse().unwrap();
+        let result = lookupRoute(destination, Duration::from_secs(3)).unwrap();
+        assert_eq!(result.destination, destination);
+        assert_eq!(result.route.destination.address, destination);
+        assert_eq!(result.route.nativeKind, Some(2));
+        assert!(result.route.directNextHop.unwrap().interfaceIndex.unwrap() > 0);
+    }
+}
