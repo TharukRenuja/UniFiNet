@@ -46,6 +46,34 @@ pub struct flowSnapshot {
     pub truncated: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum peerOperation {
+    connectAttempt,
+    sendRequest,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct requestedPeerSample {
+    pub sampleIndex: u64,
+    pub nativeSocketCookie: Option<u64>,
+    pub family: crate::system::addressFamily,
+    pub protocol: Option<crate::system::socketProtocol>,
+    pub nativeProtocol: Option<u32>,
+    pub destinationAddress: std::net::IpAddr,
+    /// Only interpreted as a transport port for known TCP/UDP protocol numbers.
+    pub destinationPort: Option<u16>,
+    pub scopeId: Option<u32>,
+    pub operation: peerOperation,
+    /// Hook observations, not successful connections or a complete application send count.
+    pub requestCount: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct requestedPeerSnapshot {
+    pub provider: &'static str,
+    pub records: Vec<requestedPeerSample>,
+    pub losses: observationLosses,
+    pub truncated: bool,
+}
+
 pub struct trafficSession {
     #[cfg(target_os = "linux")]
     native: crate::platform::linux::observe::session,
@@ -108,6 +136,31 @@ impl trafficSession {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Native flow sampling is unavailable",
+            ))
+        }
+    }
+    /// Requested destinations only; does not establish success, byte transfer or per-request actor.
+    pub fn readRequestedPeers(
+        &self,
+        sampleIndex: u64,
+        limit: usize,
+    ) -> io::Result<requestedPeerSnapshot> {
+        if limit == 0 || limit > 16384 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Requested-peer query requires 1..=16384 records",
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.native.readRequestedPeers(sampleIndex, limit)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = sampleIndex;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Native requested-peer sampling is unavailable",
             ))
         }
     }

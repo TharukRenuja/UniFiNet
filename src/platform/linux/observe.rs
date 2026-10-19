@@ -1,5 +1,6 @@
 //! Owned libbpf host for the embedded, build-time-compiled kernel asset.
 #![allow(non_snake_case, non_camel_case_types)]
+use crate::observe::traffic::{peerOperation, requestedPeerSample, requestedPeerSnapshot};
 use crate::observe::{
     accounting::{counterSample, measurementContext},
     traffic::{flowSample, flowSnapshot, observationLosses, trafficIdentity, trafficSnapshot},
@@ -217,6 +218,80 @@ fn identity(counterPid: Option<u32>, owner: Option<&[u8]>) -> io::Result<traffic
         processStart: started,
     })
 }
+fn nativeAddress(
+    family: u32,
+    bytes: &[u8],
+) -> io::Result<(crate::system::addressFamily, std::net::IpAddr)> {
+    use crate::system::addressFamily;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    if bytes.len() != 16 {
+        return Err(invalid("Native observation address length mismatch"));
+    }
+    match family {
+        2 => {
+            if bytes[4..] != [0; 12] {
+                return Err(invalid("Native IPv4 address padding is nonzero"));
+            }
+            Ok((
+                addressFamily::ipv4,
+                IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&bytes[..4]).unwrap())),
+            ))
+        }
+        10 => Ok((
+            addressFamily::ipv6,
+            IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(bytes).unwrap())),
+        )),
+        _ => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native observation family is unsupported",
+        )),
+    }
+}
+fn requestedPeer(index: u64, key: &[u8], value: &[u8]) -> io::Result<requestedPeerSample> {
+    use crate::system::socketProtocol;
+    if key.len() != 40 || value.len() != 8 {
+        return Err(invalid("Native requested-peer key/value length mismatch"));
+    }
+    let cookie = number(&key[..8])?;
+    if cookie == 0 {
+        return Err(invalid("Native requested-peer cookie is zero"));
+    }
+    let (family, address) = nativeAddress(
+        u32::from_ne_bytes(key[24..28].try_into().unwrap()),
+        &key[8..24],
+    )?;
+    let protocolNumber = u32::from_ne_bytes(key[28..32].try_into().unwrap());
+    let protocol = match protocolNumber {
+        6 => Some(socketProtocol::tcp),
+        17 => Some(socketProtocol::udp),
+        _ => None,
+    };
+    let nativePort = u16::try_from(u32::from_ne_bytes(key[32..36].try_into().unwrap()))
+        .map_err(|_| invalid("Native requested port exceeds 16-bit representation"))?;
+    let operation = match u32::from_ne_bytes(key[36..40].try_into().unwrap()) {
+        1 => peerOperation::connectAttempt,
+        2 => peerOperation::sendRequest,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Native request operation is unsupported",
+            ));
+        }
+    };
+    Ok(requestedPeerSample {
+        sampleIndex: index,
+        nativeSocketCookie: Some(cookie),
+        family,
+        protocol,
+        nativeProtocol: Some(protocolNumber),
+        destinationAddress: address,
+        destinationPort: protocol.map(|_| u16::from_be(nativePort)),
+        scopeId: None,
+        operation,
+        requestCount: number(value)?,
+    })
+}
+
 fn flow(
     index: u64,
     key: &[u8],
@@ -224,8 +299,7 @@ fn flow(
     socket: Option<&[u8]>,
     owner: Option<&[u8]>,
 ) -> io::Result<flowSample> {
-    use crate::system::{addressFamily, socketEndpoint, socketProtocol};
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use crate::system::{socketEndpoint, socketProtocol};
     if key.len() != 56
         || counts.len() != 16
         || socket.is_some_and(|value| value.len() != 24)
@@ -237,29 +311,9 @@ fn flow(
     if cookie == 0 || key[52..56] != [0; 4] {
         return Err(invalid("Native flow cookie/padding invalid"));
     }
-    let (family, local, remote) = match u32::from_ne_bytes(key[40..44].try_into().unwrap()) {
-        2 => {
-            if key[12..24] != [0; 12] || key[28..40] != [0; 12] {
-                return Err(invalid("Native IPv4 flow has nonzero address padding"));
-            }
-            (
-                addressFamily::ipv4,
-                IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&key[8..12]).unwrap())),
-                IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&key[24..28]).unwrap())),
-            )
-        }
-        10 => (
-            addressFamily::ipv6,
-            IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&key[8..24]).unwrap())),
-            IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&key[24..40]).unwrap())),
-        ),
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Native flow family is unsupported",
-            ));
-        }
-    };
+    let nativeFamily = u32::from_ne_bytes(key[40..44].try_into().unwrap());
+    let (family, local) = nativeAddress(nativeFamily, &key[8..24])?;
+    let (_, remote) = nativeAddress(nativeFamily, &key[24..40])?;
     let protocol = match u32::from_ne_bytes(key[44..48].try_into().unwrap()) {
         6 => socketProtocol::tcp,
         17 => socketProtocol::udp,
@@ -339,6 +393,37 @@ impl session {
             missedPeers: self.loss("missedPeers", 0)?,
             unsupportedTuples: self.loss("tupleLoss", 0)?,
             missedTuples: self.loss("tupleLoss", 1)?,
+        })
+    }
+    pub(crate) fn readRequestedPeers(
+        &self,
+        index: u64,
+        limit: usize,
+    ) -> io::Result<requestedPeerSnapshot> {
+        let peers = self.map("requestedPeers")?;
+        let mut previous: Option<[u8; 40]> = None;
+        let mut records = Vec::new();
+        let mut truncated = false;
+        for _ in 0..=limit {
+            let Some(key) = nextKey(peers.as_fd().as_raw_fd(), previous.as_ref())? else {
+                break;
+            };
+            if records.len() == limit {
+                truncated = true;
+                break;
+            }
+            let value = peers
+                .lookup(&key, MapFlags::ANY)
+                .map_err(nativeError)?
+                .ok_or_else(|| invalid("Native request counter disappeared"))?;
+            records.push(requestedPeer(index, &key, &value)?);
+            previous = Some(key);
+        }
+        Ok(requestedPeerSnapshot {
+            provider: "linuxCgroupRequestedPeers",
+            records,
+            losses: self.losses()?,
+            truncated,
         })
     }
     pub(crate) fn readFlows(&self, index: u64, limit: usize) -> io::Result<flowSnapshot> {
@@ -548,6 +633,72 @@ mod checks {
                 flow(3, &key, &counts, None, None).unwrap_err().kind(),
                 io::ErrorKind::Unsupported
             );
+        }
+    }
+    #[test]
+    fn requestedPeersPreserveNativeRequestsAndRejectMalformedKeys() {
+        use crate::system::{addressFamily, socketProtocol};
+        for family in [2u32, 10] {
+            let mut key = [0u8; 40];
+            key[..8].copy_from_slice(&7u64.to_ne_bytes());
+            if family == 2 {
+                key[8..12].copy_from_slice(&[127, 0, 0, 1]);
+            } else {
+                key[23] = 1;
+            }
+            key[24..28].copy_from_slice(&family.to_ne_bytes());
+            key[32..36].copy_from_slice(&u32::from(0x1234u16.to_be()).to_ne_bytes());
+            for (protocol, expected) in [
+                (6u32, Some(socketProtocol::tcp)),
+                (17, Some(socketProtocol::udp)),
+                (262, None),
+            ] {
+                key[28..32].copy_from_slice(&protocol.to_ne_bytes());
+                for (operation, expectedOperation) in [
+                    (1u32, peerOperation::connectAttempt),
+                    (2, peerOperation::sendRequest),
+                ] {
+                    key[36..40].copy_from_slice(&operation.to_ne_bytes());
+                    let result = requestedPeer(9, &key, &u64::MAX.to_ne_bytes()).unwrap();
+                    assert_eq!(result.sampleIndex, 9);
+                    assert_eq!(result.nativeSocketCookie, Some(7));
+                    assert_eq!(
+                        result.family,
+                        if family == 2 {
+                            addressFamily::ipv4
+                        } else {
+                            addressFamily::ipv6
+                        }
+                    );
+                    assert_eq!(result.protocol, expected);
+                    assert_eq!(result.nativeProtocol, Some(protocol));
+                    assert_eq!(result.destinationPort, expected.map(|_| 0x1234));
+                    assert_eq!(result.operation, expectedOperation);
+                    assert_eq!(result.requestCount, u64::MAX);
+                    assert_eq!(result.scopeId, None);
+                }
+            }
+            let value = 0u64.to_ne_bytes();
+            assert!(requestedPeer(0, &key[..39], &value).is_err());
+            assert!(requestedPeer(0, &key, &value[..7]).is_err());
+            let valid = key;
+            for (offset, bytes) in [
+                (24, 99u32.to_ne_bytes()),
+                (32, 65536u32.to_ne_bytes()),
+                (36, 3u32.to_ne_bytes()),
+            ] {
+                key = valid;
+                key[offset..offset + 4].copy_from_slice(&bytes);
+                assert!(requestedPeer(0, &key, &value).is_err());
+            }
+            key = valid;
+            key[..8].fill(0);
+            assert!(requestedPeer(0, &key, &value).is_err());
+            if family == 2 {
+                key = valid;
+                key[12] = 1;
+                assert!(requestedPeer(0, &key, &value).is_err());
+            }
         }
     }
     #[test]

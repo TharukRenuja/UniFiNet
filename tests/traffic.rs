@@ -100,6 +100,23 @@ fn dedicatedCgroupObservation() {
     let flows = session.readFlows(1, 16384).unwrap();
     assert!(!flows.truncated);
     assert!(session.readFlows(1, 0).is_err());
+    let requests = session.readRequestedPeers(1, 16384).unwrap();
+    assert!(!requests.truncated);
+    assert!(session.readRequestedPeers(1, 0).is_err());
+    assert!(session.readRequestedPeers(1, 16385).is_err());
+    for (_, remote) in &peers {
+        assert!(
+            requests
+                .records
+                .iter()
+                .any(|record| record.destinationAddress == remote.ip()
+                    && record.destinationPort == Some(remote.port())
+                    && record.protocol == Some(unifinet::system::socketProtocol::tcp)
+                    && record.operation
+                        == unifinet::observe::traffic::peerOperation::connectAttempt
+                    && record.requestCount > 0)
+        );
+    }
     for (local, remote) in peers {
         assert!(flows.records.iter().any(|record|record.localEndpoint.address==local.ip() && record.localEndpoint.port==local.port()
             && record.remoteEndpoint.address==remote.ip() && record.remoteEndpoint.port==remote.port()
