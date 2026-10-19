@@ -29,11 +29,7 @@ fn inode(bytes: &[u8]) -> io::Result<Option<u64>> {
     }
     Ok(Some(value))
 }
-pub(crate) fn listSocketDescriptors(
-    processId: u32,
-    deadline: Instant,
-    maxRecords: usize,
-) -> io::Result<socketDescriptors> {
+fn openDirectory(processId: u32) -> io::Result<fs::File> {
     let namespacePid = fs::read_link("/proc/self")?;
     let namespacePid = namespacePid
         .to_str()
@@ -51,6 +47,14 @@ pub(crate) fn listSocketDescriptors(
     if unsafe { info.assume_init() }.f_type != libc::PROC_SUPER_MAGIC {
         return Err(invalid("Descriptor metadata is not from procfs"));
     }
+    Ok(directory)
+}
+pub(crate) fn listSocketDescriptors(
+    processId: u32,
+    deadline: Instant,
+    maxRecords: usize,
+) -> io::Result<socketDescriptors> {
+    let directory = openDirectory(processId)?;
     // Keep lookups anchored to the opened directory even if the numeric PID is reused.
     let entries = fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))?;
     let mut records = Vec::new();
@@ -109,5 +113,140 @@ mod checks {
         ] {
             assert!(inode(value).is_err());
         }
+    }
+}
+
+fn readInode(directory: &fs::File, descriptor: u32) -> io::Result<u64> {
+    let link = fs::read_link(format!(
+        "/proc/self/fd/{}/{descriptor}",
+        directory.as_raw_fd()
+    ))?;
+    inode(link.as_os_str().as_bytes())?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Descriptor is not a procfs socket link",
+        )
+    })
+}
+fn selectSocket(
+    snapshot: crate::system::sockets::socketSnapshot,
+    wantedInode: u64,
+    processId: u32,
+    descriptor: u32,
+) -> io::Result<Option<crate::system::sockets::processSocketDetails>> {
+    use crate::system::sockets::{
+        addressFamily, associationBasis, processAssociation, processSocketDetails,
+    };
+    if snapshot.truncated {
+        return Err(io::Error::other(
+            "Socket table truncated; descriptor association is unavailable",
+        ));
+    }
+    let mut found = None;
+    for mut record in snapshot.records {
+        if record.nativeInode != Some(wantedInode) {
+            continue;
+        }
+        if found.is_some() {
+            return Err(invalid("Ambiguous socket inode match"));
+        }
+        record.processAssociations = Some(vec![processAssociation {
+            processId,
+            basis: associationBasis::nativeDescriptorInodeMatch,
+        }]);
+        found = Some(processSocketDetails {
+            provider: "linuxProcInetDiag",
+            processId,
+            descriptor,
+            family: snapshot.family,
+            protocol: snapshot.protocol,
+            nativeFamily: match snapshot.family {
+                addressFamily::ipv4 => libc::AF_INET as u32,
+                addressFamily::ipv6 => libc::AF_INET6 as u32,
+            },
+            record,
+        });
+    }
+    Ok(found)
+}
+pub(crate) fn getProcessSocket(
+    processId: u32,
+    descriptor: u32,
+    deadline: Instant,
+) -> io::Result<crate::system::sockets::processSocketDetails> {
+    use crate::system::sockets::{addressFamily, socketProtocol};
+    remaining(deadline)?;
+    let directory = openDirectory(processId)?;
+    let before = readInode(&directory, descriptor)?;
+    for family in [addressFamily::ipv4, addressFamily::ipv6] {
+        for protocol in [socketProtocol::tcp, socketProtocol::udp] {
+            remaining(deadline)?;
+            let snapshot = super::sockets::listSockets(family, protocol, deadline, 16384)?;
+            let result = selectSocket(snapshot, before, processId, descriptor)?;
+            if let Some(result) = result {
+                if readInode(&directory, descriptor)? != before {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "Descriptor inode changed during socket query",
+                    ));
+                }
+                remaining(deadline)?;
+                return Ok(result);
+            }
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "Socket absent from supported named TCP/UDP tables in the calling network namespace",
+    ))
+}
+
+#[cfg(test)]
+mod detailChecks {
+    use super::*;
+    use crate::system::sockets::{
+        addressFamily, associationBasis, socketEndpoint, socketProtocol, socketRecord,
+        socketSnapshot,
+    };
+    fn snapshot() -> socketSnapshot {
+        socketSnapshot {
+            provider: "fixture",
+            family: addressFamily::ipv4,
+            protocol: socketProtocol::tcp,
+            truncated: false,
+            records: vec![socketRecord {
+                processAssociations: None,
+                localEndpoint: socketEndpoint {
+                    address: "127.0.0.1".parse().unwrap(),
+                    port: 1234,
+                    scopeId: None,
+                },
+                remoteEndpoint: None,
+                tcpState: None,
+                nativeState: None,
+                interfaceIndex: None,
+                nativeCookie: Some(456),
+                nativeInode: Some(123),
+                nativeUid: Some(1000),
+            }],
+        }
+    }
+    #[test]
+    fn onlyCompleteUniqueMatchesCreateDescriptorAssociation() {
+        assert!(selectSocket(snapshot(), 999, 42, 7).unwrap().is_none());
+        let result = selectSocket(snapshot(), 123, 42, 7).unwrap().unwrap();
+        assert_eq!(result.record.nativeCookie, Some(456));
+        assert_eq!(result.record.nativeInode, Some(123));
+        assert_eq!(result.record.nativeUid, Some(1000));
+        assert_eq!(
+            result.record.processAssociations.unwrap()[0].basis,
+            associationBasis::nativeDescriptorInodeMatch
+        );
+        let mut duplicate = snapshot();
+        duplicate.records.push(duplicate.records[0].clone());
+        assert!(selectSocket(duplicate, 123, 42, 7).is_err());
+        let mut partial = snapshot();
+        partial.truncated = true;
+        assert!(selectSocket(partial, 123, 42, 7).is_err());
     }
 }

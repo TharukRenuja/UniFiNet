@@ -37,6 +37,7 @@ pub struct socketEndpoint {
 pub enum associationBasis {
     nativeTablePid,
     nativeProcessDescriptor,
+    nativeDescriptorInodeMatch,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct processAssociation {
@@ -182,7 +183,7 @@ pub struct processSocketDetails {
     pub nativeFamily: u32,
     pub record: socketRecord,
 }
-/// Inspects one visible socket descriptor. Currently implemented on macOS using public libproc.
+/// Inspects one visible socket descriptor: macOS libproc or Linux procfs/INET_DIAG association.
 /// PID/descriptor reuse may race; this does not bind the result to a processHandle or earlier row.
 /// Native opaque handles, packet contents, buffer contents and process names are not exported.
 /// Deadline checks bound cooperative work; a synchronous native call may return late.
@@ -212,7 +213,11 @@ pub fn getProcessSocket(
     {
         crate::platform::macos::getProcessSocket(processId, descriptor, deadline)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::getProcessSocket(processId, descriptor, deadline)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = deadline;
         Err(io::Error::new(

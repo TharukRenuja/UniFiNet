@@ -14,7 +14,7 @@ pub(crate) use processes::{openProcess, pinnedProcess};
 #[cfg(feature = "socketInfo")]
 mod descriptors;
 #[cfg(feature = "socketInfo")]
-pub(crate) use descriptors::listSocketDescriptors;
+pub(crate) use descriptors::{getProcessSocket, listSocketDescriptors};
 
 #[cfg(any(
     feature = "socketInfo",

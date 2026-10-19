@@ -19,7 +19,7 @@ fn invalidDetailsFailBeforeNativeQuery() {
         );
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn unavailableDetailsRemainExplicit() {
     assert_eq!(
@@ -29,7 +29,7 @@ fn unavailableDetailsRemainExplicit() {
         io::ErrorKind::Unsupported
     );
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native {
     use super::*;
     use std::{
@@ -86,10 +86,16 @@ mod native {
                 let peer = result.record.remoteEndpoint.unwrap();
                 assert_eq!(peer.address, socket.peer_addr().unwrap().ip());
                 assert_eq!(peer.port, socket.peer_addr().unwrap().port());
-                assert_eq!(
-                    result.record.processAssociations.unwrap()[0].basis,
-                    associationBasis::nativeProcessDescriptor
-                );
+                assert_eq!(result.record.processAssociations.unwrap()[0].basis, {
+                    #[cfg(target_os = "macos")]
+                    {
+                        associationBasis::nativeProcessDescriptor
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        associationBasis::nativeDescriptorInodeMatch
+                    }
+                });
             }
             let receiver = UdpSocket::bind((ip, 0)).unwrap();
             let sender = UdpSocket::bind((ip, 0)).unwrap();
@@ -105,14 +111,23 @@ mod native {
         }
     }
     #[test]
-    fn nonIpSocketIsUnsupportedAndClosedDescriptorKeepsNativeError() {
+    fn unsupportedKindsAndClosedDescriptorsAreExplicit() {
         let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
         let descriptor = socket.as_raw_fd() as u32;
         assert_eq!(
             getProcessSocket(std::process::id(), descriptor, Duration::from_secs(2))
                 .unwrap_err()
                 .kind(),
-            io::ErrorKind::Unsupported
+            {
+                #[cfg(target_os = "macos")]
+                {
+                    io::ErrorKind::Unsupported
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    io::ErrorKind::NotFound
+                }
+            }
         );
         drop(socket);
         assert!(getProcessSocket(std::process::id(), descriptor, Duration::from_secs(2)).is_err());
