@@ -1,0 +1,74 @@
+//! Explicit numeric TCP/TLS connections using the caller's Tokio runtime.
+#![allow(non_snake_case)]
+pub use rustls;
+use rustls::{ClientConfig, pki_types::ServerName};
+use rustls_platform_verifier::BuilderVerifierExt;
+use std::{
+    io,
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::net::TcpStream;
+pub use tokio_rustls;
+use tokio_rustls::TlsConnector;
+pub use tokio_rustls::client::TlsStream;
+
+/// Builds system-verifying TLS defaults with an explicit crypto provider and no client certificate.
+/// Trust initialization is synchronous and separate from the connect/handshake deadline.
+/// The returned native config permits ALPN or explicit private-root configuration by the caller.
+pub fn createTlsConfig() -> io::Result<ClientConfig> {
+    Ok(
+        ClientConfig::builder_with_provider(
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
+        .with_platform_verifier()
+        .map_err(io::Error::other)?
+        .with_no_client_auth(),
+    )
+}
+fn expired() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "TLS connection deadline expired")
+}
+/// Connects to a numeric address and authenticates the separately supplied TLS server identity.
+/// No target DNS lookup, retries, plaintext fallback or application data is sent by this function.
+/// Platform certificate verification may perform its own native network/cache operations.
+/// The cooperative deadline spans TCP setup and TLS handshake, not subsequent stream I/O.
+/// Synchronous crypto/OS verification or a stalled runtime can delay return beyond the deadline.
+pub async fn connectTls(
+    address: SocketAddr,
+    serverName: &str,
+    config: Arc<ClientConfig>,
+    timeout: Duration,
+) -> io::Result<TlsStream<TcpStream>> {
+    let started = Instant::now();
+    if timeout.is_zero() || serverName.is_empty() || serverName.len() > 255 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "TLS needs a nonzero timeout and bounded server identity",
+        ));
+    }
+    let deadline = started.checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "TLS deadline is not representable",
+        )
+    })?;
+    let name = ServerName::try_from(serverName.to_owned())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    let stream = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
+        let socket = TcpStream::connect(address).await?;
+        TlsConnector::from(config).connect(name, socket).await
+    })
+    .await
+    .map_err(|_| expired())??;
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    Ok(stream)
+}

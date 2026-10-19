@@ -29,6 +29,7 @@ unifinet/
       udp.rs
       http.rs
       websocket.rs
+      tls.rs
       dns.rs
     diagnostics/
       mod.rs
@@ -93,3 +94,5 @@ The optional neighborInfo feature exposes passive IP neighbor-cache snapshots un
 The optional routeInfo feature reads richer native routes under system/routes.rs using Linux rtnetlink and Windows IP Helper. Its records preserve native selectors, provider-specific metadata and separate direct/multipath evidence; simplified getifs route summaries remain compatible and independent. Neither API computes policy-rule or forwarding decisions.
 
 The optional counterInfo feature exports cumulative interface counters with explicit source/width and a monotonic query envelope. Linux reads checked link statistics attributes; Windows uses IP Helper and macOS uses the public routing sysctl interface. Interface IDs remain transient; these samples are not automatically fed into process accounting or combined into a host total.
+
+Optional protocols/tls.rs supplies a system-verifying Rustls configuration and numeric Tokio TCP/TLS client handshake. It reuses the existing crypto/async libraries, exposes their native advanced APIs, and leaves application framing, stream I/O deadlines and protocol clients separate. No new cryptography, background runtime or service is introduced.

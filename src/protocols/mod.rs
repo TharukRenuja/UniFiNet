@@ -7,3 +7,6 @@ pub mod tcp;
 pub mod udp;
 #[cfg(feature = "websocket")]
 pub mod websocket;
+
+#[cfg(feature = "tls")]
+pub mod tls;

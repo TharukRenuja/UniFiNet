@@ -2337,6 +2337,7 @@ dependencies = [
  "netlink-sys",
  "reqwest",
  "rustls",
+ "rustls-platform-verifier",
  "serde_json",
  "system-configuration",
  "tokio",
