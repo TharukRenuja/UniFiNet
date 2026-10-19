@@ -1,0 +1,202 @@
+//! Pure metadata extraction from complete capture records; no payload is retained.
+#![allow(non_snake_case, non_camel_case_types)]
+use etherparse::{NetSlice, SlicedPacket, TransportSlice};
+use std::{io, net::IpAddr};
+
+/// Select the actual byte layout; native DLT numbers and savefile LINKTYPE numbers can differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum packetFormat {
+    ethernet,
+    rawIp,
+    linuxSll,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct packetMetadata {
+    pub sourceAddress: IpAddr,
+    pub destinationAddress: IpAddr,
+    /// Final parsed IP protocol after supported extension headers, not an application protocol.
+    pub ipProtocol: u8,
+    pub sourcePort: Option<u16>,
+    pub destinationPort: Option<u16>,
+    pub fragmented: bool,
+}
+
+/// Decodes explicitly selected Ethernet, raw IP or Linux cooked v1 byte layouts.
+/// Requires complete declared IP/transport lengths; no checksum validation or reassembly.
+/// Unsupported links/non-IP records are errors, including cooked v2 and native loopback headers.
+pub fn decodePacket(format: packetFormat, data: &[u8]) -> io::Result<packetMetadata> {
+    if data.len() > 65599 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Packet exceeds supported non-jumbo record size",
+        ));
+    }
+    let parsed = match format {
+        packetFormat::ethernet => SlicedPacket::from_ethernet(data),
+        packetFormat::linuxSll => SlicedPacket::from_linux_sll(data),
+        packetFormat::rawIp => SlicedPacket::from_ip(data),
+    }
+    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let net = parsed.net.as_ref().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Packet has no supported IP header",
+        )
+    })?;
+    let (sourceAddress, destinationAddress) = match net {
+        NetSlice::Ipv4(ip) => (
+            IpAddr::V4(ip.header().source_addr()),
+            IpAddr::V4(ip.header().destination_addr()),
+        ),
+        NetSlice::Ipv6(ip) => (
+            IpAddr::V6(ip.header().source_addr()),
+            IpAddr::V6(ip.header().destination_addr()),
+        ),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Packet is not IP",
+            ));
+        }
+    };
+    let payload = net
+        .ip_payload_ref()
+        .expect("IP variants have payload descriptors");
+    let ports = if payload.fragmented {
+        None
+    } else {
+        match parsed.transport.as_ref() {
+            Some(TransportSlice::Tcp(tcp)) => Some((tcp.source_port(), tcp.destination_port())),
+            Some(TransportSlice::Udp(udp)) => Some((udp.source_port(), udp.destination_port())),
+            _ => None,
+        }
+    };
+    Ok(packetMetadata {
+        sourceAddress,
+        destinationAddress,
+        ipProtocol: payload.ip_number.0,
+        sourcePort: ports.map(|ports| ports.0),
+        destinationPort: ports.map(|ports| ports.1),
+        fragmented: payload.fragmented,
+    })
+}
+
+#[cfg(test)]
+mod checks {
+    use super::*;
+    use etherparse::PacketBuilder;
+    #[test]
+    fn ethernetAndRawIpPreserveEndpointsWithoutPayload() {
+        for ipv6 in [false, true] {
+            let link = PacketBuilder::ethernet2([1; 6], [2; 6]);
+            let builder = if ipv6 {
+                link.ipv6([1; 16], [2; 16], 64).udp(123, 456)
+            } else {
+                link.ipv4([127, 0, 0, 1], [127, 0, 0, 2], 64).udp(123, 456)
+            };
+            let mut bytes = Vec::new();
+            builder.write(&mut bytes, b"sensitivePayload").unwrap();
+            let metadata = decodePacket(packetFormat::ethernet, &bytes).unwrap();
+            assert_eq!(metadata.sourcePort, Some(123));
+            assert_eq!(metadata.destinationPort, Some(456));
+            assert_eq!(metadata.ipProtocol, 17);
+            assert!(!metadata.fragmented);
+            assert_eq!(metadata.sourceAddress.is_ipv6(), ipv6);
+            assert!(!format!("{metadata:?}").contains("sensitivePayload"));
+            assert_eq!(
+                decodePacket(packetFormat::rawIp, &bytes[14..]).unwrap(),
+                metadata
+            );
+            for length in 0..bytes.len() {
+                assert!(decodePacket(packetFormat::ethernet, &bytes[..length]).is_err());
+            }
+        }
+    }
+    #[test]
+    fn fragmentsDoNotInventPorts() {
+        let builder = PacketBuilder::ipv4([127, 0, 0, 1], [127, 0, 0, 2], 64).udp(123, 456);
+        let mut bytes = Vec::new();
+        builder.write(&mut bytes, b"fragment").unwrap();
+        bytes[6] = 0x20;
+        let metadata = decodePacket(packetFormat::rawIp, &bytes).unwrap();
+        assert!(metadata.fragmented);
+        assert_eq!(metadata.sourcePort, None);
+        assert_eq!(metadata.destinationPort, None);
+    }
+    #[test]
+    fn tcpAndOversizeRecordsAreExplicit() {
+        let mut bytes = Vec::new();
+        PacketBuilder::ipv6([1; 16], [2; 16], 64)
+            .tcp(5, 6, 42, 1024)
+            .write(&mut bytes, &[])
+            .unwrap();
+        let metadata = decodePacket(packetFormat::rawIp, &bytes).unwrap();
+        assert_eq!(
+            (
+                metadata.ipProtocol,
+                metadata.sourcePort,
+                metadata.destinationPort
+            ),
+            (6, Some(5), Some(6))
+        );
+        assert_eq!(
+            decodePacket(packetFormat::rawIp, &vec![0; 65600])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+    #[test]
+    fn cookedAndVlanLayoutsPreserveTheSameIpEndpoints() {
+        let mut ethernet = Vec::new();
+        PacketBuilder::ethernet2([1; 6], [2; 6])
+            .ipv4([1, 2, 3, 4], [5, 6, 7, 8], 64)
+            .udp(123, 456)
+            .write(&mut ethernet, b"data")
+            .unwrap();
+        let expected = decodePacket(packetFormat::ethernet, &ethernet).unwrap();
+        let mut cooked = vec![0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0];
+        cooked.extend_from_slice(&ethernet[14..]);
+        assert_eq!(
+            decodePacket(packetFormat::linuxSll, &cooked).unwrap(),
+            expected
+        );
+        for length in 0..cooked.len() {
+            assert!(decodePacket(packetFormat::linuxSll, &cooked[..length]).is_err());
+        }
+        let mut vlan = ethernet[..12].to_vec();
+        vlan.extend_from_slice(&[0x81, 0, 0, 1]);
+        vlan.extend_from_slice(&ethernet[12..]);
+        assert_eq!(
+            decodePacket(packetFormat::ethernet, &vlan).unwrap(),
+            expected
+        );
+        ethernet[12..14].copy_from_slice(&[0x88, 0xb5]);
+        assert_eq!(
+            decodePacket(packetFormat::ethernet, &ethernet)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+    #[test]
+    fn ipv6FragmentHeadersKeepPortsUnknown() {
+        let mut bytes = Vec::new();
+        PacketBuilder::ipv6([1; 16], [2; 16], 64)
+            .udp(123, 456)
+            .write(&mut bytes, b"fragment")
+            .unwrap();
+        let length = u16::from_be_bytes([bytes[4], bytes[5]]) + 8;
+        bytes[4..6].copy_from_slice(&length.to_be_bytes());
+        bytes[6] = 44;
+        bytes.splice(40..40, [17, 0, 0, 1, 0, 0, 0, 1]);
+        let metadata = decodePacket(packetFormat::rawIp, &bytes).unwrap();
+        assert!(metadata.fragmented);
+        assert_eq!(metadata.ipProtocol, 17);
+        assert_eq!(
+            (metadata.sourcePort, metadata.destinationPort),
+            (None, None)
+        );
+    }
+}

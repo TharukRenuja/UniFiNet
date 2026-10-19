@@ -3,3 +3,6 @@ pub mod accounting;
 
 #[cfg(feature = "capture")]
 pub mod capture;
+
+#[cfg(feature = "packetInfo")]
+pub mod packet;

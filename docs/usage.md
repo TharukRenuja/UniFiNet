@@ -369,3 +369,14 @@ The filter is installed after native activation: the native buffer may briefly r
 Lengths and `linkType` describe native capture records, including possible link/pseudoheaders and offload effects; they do not establish physical-wire, application or process byte totals. Timestamps preserve native seconds/microseconds without a monotonic-clock or accuracy guarantee. Statistics preserve raw native counters; availability and filter semantics vary, and zero does not prove no loss. Capture alone does not identify an owning process.
 
 The Linux proof runs only in a fresh user/network namespace and checks its own IPv4/IPv6 loopback UDP traffic, decoy filtering, snapshot truncation, nonblocking reads, statistics and repeated/failed-open handle cleanup. An isolated run timed out waiting for a selected packet and a rerun passed; native delivery timing remains under investigation. Windows/macOS source compilation has passed; native capture runtime, Windows linking and provider approval behavior remain unverified. `cargo test --all-features --offline` also needs the native capture link library installed.
+
+
+## Packet metadata
+
+Enable `packetInfo` and call `observe::packet::decodePacket(packetFormat, bytes)`. Select the actual `packetFormat::ethernet`, `rawIp`, or `linuxSll` (cooked v1) layout. Native capture DLT values and savefile LINKTYPE values are different namespaces: do not blindly cast either into a layout. Cooked v2, native loopback headers and other layouts need a separate adapter; no automatic guessing is performed.
+
+The result contains source/destination IPs, final parsed IP protocol, optional TCP/UDP ports, and a fragmentation flag. No payload, MAC address, hostname, process identity, local/remote direction or traffic history is returned. IPs and ports remain sensitive metadata. IPv6 scope/interface identity is not encoded in these packet addresses; retain capture-interface context separately. This is packet evidence, not an established connection or authenticated remote identity.
+
+The parser requires complete declared IP/transport lengths, so short capture snapshots may fail even when some headers are present. Errors do not mean no traffic. Fragmented payloads have no ports; there is no reassembly, checksum verification, decryption or application-protocol inference. Unknown IP protocols can retain their numeric protocol with absent ports. Records above 65599 bytes are unsupported; jumbo/offload coverage is not promised. Trailing link padding is allowed by the maintained parser.
+
+Parsing is pure and uses the optional etherparse dependency without opening sockets or starting capture. Unit fixtures cover Ethernet/raw IP/cooked v1/VLAN, TCP/UDP, both IP versions, truncation and fragments. The isolated Linux capture proof also checks exact IPv4/IPv6 UDP endpoints when both `capture,packetInfo` are enabled.

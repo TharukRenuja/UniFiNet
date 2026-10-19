@@ -102,6 +102,49 @@ fn isolatedLoopbackCapture() {
             drop(capture);
             assert_eq!(fdCount(), before);
         }
+        #[cfg(feature = "packetInfo")]
+        {
+            use unifinet::observe::packet::{decodePacket, packetFormat};
+            let mut complete = options.clone();
+            complete.snapshotLength = 65535;
+            let mut capture = openCapture(&complete).unwrap();
+            sender
+                .send_to(&[42; 512], receiver.local_addr().unwrap())
+                .unwrap();
+            receiver.recv_from(&mut [0; 1024]).unwrap();
+            let started = Instant::now();
+            loop {
+                if let Some(packet) = capture.pollPacket().unwrap() {
+                    assert_eq!(
+                        packet.linkType, 1,
+                        "Proof expects this Linux loopback's Ethernet layout"
+                    );
+                    let metadata = decodePacket(packetFormat::ethernet, packet.data).unwrap();
+                    assert_eq!(metadata.sourceAddress, sender.local_addr().unwrap().ip());
+                    assert_eq!(
+                        metadata.destinationAddress,
+                        receiver.local_addr().unwrap().ip()
+                    );
+                    assert_eq!(
+                        metadata.sourcePort,
+                        Some(sender.local_addr().unwrap().port())
+                    );
+                    assert_eq!(
+                        metadata.destinationPort,
+                        Some(receiver.local_addr().unwrap().port())
+                    );
+                    assert_eq!(metadata.ipProtocol, 17);
+                    break;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(2),
+                    "Metadata packet was not delivered"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            drop(capture);
+            assert_eq!(fdCount(), before);
+        }
         let mut invalid = options.clone();
         invalid.filter = "invalid capture expression !@#$".into();
         assert!(openCapture(&invalid).is_err());

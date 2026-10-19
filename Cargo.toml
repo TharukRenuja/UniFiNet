@@ -22,6 +22,7 @@ tls = ["dep:rustls", "dep:rustls-platform-verifier", "dep:tokio-rustls", "dep:to
 dns = ["dep:hickory-resolver", "dep:tokio"]
 dnsTls = ["dns", "hickory-resolver/tls-aws-lc-rs", "hickory-resolver/rustls-platform-verifier"]
 dnsHttps = ["dnsTls", "hickory-resolver/https-aws-lc-rs"]
+packetInfo = ["dep:etherparse"]
 
 [dependencies]
 rustls = { version = "=0.23.40", optional = true, default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
@@ -32,6 +33,7 @@ tokio = { version = "=1.53.3", optional = true, features = ["rt", "net", "time"]
 serde_json = "=1.0.150"
 reqwest = { version = "=0.13.5", optional = true, features = ["blocking", "json"] }
 tungstenite = { version = "=0.30.0", optional = true, features = ["rustls-tls-native-roots"] }
+etherparse = { version = "=0.21.0", default-features = false, features = ["std"], optional = true }
 
 [[example]]
 name = "interfaces"
