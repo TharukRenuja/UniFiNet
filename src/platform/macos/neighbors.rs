@@ -1,46 +1,20 @@
 //! Passive NET_RT_FLAGS/RTF_LLINFO cache entries, not neighbor discovery or reachability probes.
 #![allow(non_snake_case)]
 use crate::{
-    platform::macosScope::scoped,
+    platform::macosScope::ipv6Address,
     system::{
         addressFamily,
         neighbors::{neighborRecord, neighborState},
     },
 };
+#[cfg(test)]
+use std::net::Ipv6Addr;
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr},
 };
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
-}
-fn addresses(mut bytes: &[u8], mask: u32) -> io::Result<(Option<&[u8]>, Option<&[u8]>)> {
-    let (mut destination, mut gateway) = (None, None);
-    for index in 0..32 {
-        if mask & (1 << index) == 0 {
-            continue;
-        }
-        let size = *bytes
-            .first()
-            .ok_or_else(|| invalid("Missing native sockaddr"))? as usize;
-        if size == 1 {
-            return Err(invalid("Invalid native sockaddr length"));
-        }
-        let padded = if size == 0 { 4 } else { (size + 3) & !3 };
-        if padded > bytes.len() {
-            return Err(invalid("Truncated native sockaddr"));
-        }
-        match index {
-            0 => destination = Some(&bytes[..size]),
-            1 => gateway = Some(&bytes[..size]),
-            _ => {}
-        }
-        bytes = &bytes[padded..];
-    }
-    if !bytes.is_empty() {
-        return Err(invalid("Unaccounted native routing payload"));
-    }
-    Ok((destination, gateway))
 }
 fn translate(
     payload: &[u8],
@@ -50,7 +24,8 @@ fn translate(
     family: addressFamily,
     embeddedScope: Option<bool>,
 ) -> io::Result<Option<neighborRecord>> {
-    let (destination, gateway) = addresses(payload, mask)?;
+    let fields = crate::platform::macosRouting::addresses(payload, mask)?;
+    let (destination, gateway) = (fields[0], fields[1]);
     if flags & 0x400 == 0 {
         return Ok(None);
     }
@@ -100,30 +75,12 @@ fn translate(
             if destination.len() < 28 || destination[1] != 30 {
                 return Err(invalid("Native IPv6 neighbor address mismatch"));
             }
-            let mut bytes: [u8; 16] = destination[8..24].try_into().unwrap();
-            let mut scope = u32::from_ne_bytes(destination[24..28].try_into().unwrap());
-            if scoped(&bytes)
-                && embeddedScope.ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "Native IPv6 scope mode unavailable",
-                    )
-                })?
-            {
-                let embedded = u16::from_be_bytes([bytes[2], bytes[3]]) as u32;
-                if scope != 0 && embedded != 0 && scope != embedded {
-                    return Err(invalid("Conflicting native IPv6 neighbor scopes"));
-                }
-                if scope == 0 {
-                    scope = embedded;
-                }
-                bytes[2] = 0;
-                bytes[3] = 0;
-            }
-            (
-                IpAddr::V6(Ipv6Addr::from(bytes)),
-                (scope != 0).then_some(scope),
-            )
+            let (address, scope) = ipv6Address(
+                destination[8..24].try_into().unwrap(),
+                u32::from_ne_bytes(destination[24..28].try_into().unwrap()),
+                embeddedScope,
+            )?;
+            (IpAddr::V6(address), scope)
         }
     };
     Ok(Some(neighborRecord {

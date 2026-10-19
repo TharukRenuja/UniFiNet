@@ -85,7 +85,11 @@ pub fn listRoutes(
     {
         crate::platform::windows::listRoutes(family, deadline, maxRecords)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::listRoutes(family, deadline, maxRecords)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = family;
         Err(io::Error::new(

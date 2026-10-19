@@ -6,7 +6,7 @@ use crate::system::sockets::{
 };
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr},
 };
 // These C-layout mirrors retain the full union size through its largest (Unix socket) member.
 // No pointer-sized kernel handles or union padding are exposed in the public result.
@@ -141,6 +141,8 @@ struct socketFdInfo {
     file: fileInfo,
     socket: socketInfo,
 }
+#[cfg(test)]
+use std::net::Ipv6Addr;
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -219,28 +221,17 @@ fn translate(
         return Err(invalid("IPv6 socket lacks a native IP address flag"));
     };
     let endpoint = |value: ipAddress, rawPort: i32| -> io::Result<socketEndpoint> {
-        let mut bytes = unsafe { value.bytes };
+        let bytes = unsafe { value.bytes };
         let mut scopeId = None;
         let address = match family {
             addressFamily::ipv4 => {
                 IpAddr::V4(Ipv4Addr::new(bytes[12], bytes[13], bytes[14], bytes[15]))
             }
             addressFamily::ipv6 => {
-                if scoped(&bytes) {
-                    let embedded = embeddedScopes.ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::Unsupported,
-                            "Native IPv6 scope representation is unknown",
-                        )
-                    })?;
-                    if embedded {
-                        let zone = u16::from_be_bytes([bytes[2], bytes[3]]);
-                        bytes[2] = 0;
-                        bytes[3] = 0;
-                        scopeId = (zone != 0).then_some(u32::from(zone));
-                    }
-                }
-                IpAddr::V6(Ipv6Addr::from(bytes))
+                let (address, nativeScope) =
+                    crate::platform::macosScope::ipv6Address(bytes, 0, embeddedScopes)?;
+                scopeId = nativeScope;
+                IpAddr::V6(address)
             }
         };
         Ok(socketEndpoint {

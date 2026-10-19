@@ -28,3 +28,8 @@ pub(crate) use socket::getProcessSocket;
 mod neighbors;
 #[cfg(feature = "neighborInfo")]
 pub(crate) use neighbors::listNeighbors;
+
+#[cfg(feature = "routeInfo")]
+mod routes;
+#[cfg(feature = "routeInfo")]
+pub(crate) use routes::listRoutes;

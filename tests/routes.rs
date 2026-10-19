@@ -18,7 +18,7 @@ fn invalidQueriesAreRejected() {
         );
     }
 }
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 #[test]
 fn nativeRoutesAndRecordLimit() {
     for family in [addressFamily::ipv4, addressFamily::ipv6] {
@@ -51,7 +51,7 @@ fn nativeRoutesAndRecordLimit() {
         assert!(limited.records.len() <= 1);
     }
 }
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 #[test]
 fn unavailableBackendIsExplicit() {
     assert_eq!(

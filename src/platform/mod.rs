@@ -18,7 +18,8 @@ pub(crate) mod linux;
         feature = "socketInfo",
         feature = "counterInfo",
         feature = "processInfo",
-        feature = "neighborInfo"
+        feature = "neighborInfo",
+        feature = "routeInfo"
     ),
     target_os = "macos"
 ))]
@@ -75,13 +76,25 @@ mod macosSocketModel;
 mod macosNeighborModel;
 #[cfg(all(
     any(target_os = "macos", test),
-    any(feature = "counterInfo", feature = "neighborInfo")
+    any(
+        feature = "counterInfo",
+        feature = "neighborInfo",
+        feature = "routeInfo"
+    )
 ))]
 #[path = "macos/routing.rs"]
 mod macosRouting;
 #[cfg(all(
     any(target_os = "macos", test),
-    any(feature = "socketInfo", feature = "neighborInfo")
+    any(
+        feature = "socketInfo",
+        feature = "neighborInfo",
+        feature = "routeInfo"
+    )
 ))]
 #[path = "macos/scope.rs"]
 mod macosScope;
+
+#[cfg(all(test, feature = "routeInfo", not(target_os = "macos")))]
+#[path = "macos/routes.rs"]
+mod macosRouteModel;

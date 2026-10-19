@@ -4,6 +4,7 @@
 #include <sys/proc_info.h>
 #include <net/route.h>
 #include <net/if_dl.h>
+#include <netinet/in.h>
 _Static_assert(sizeof(struct proc_fileinfo) == 24, "proc_fileinfo ABI changed");
 _Static_assert(sizeof(struct vinfo_stat) == 136, "vinfo_stat ABI changed");
 _Static_assert(sizeof(struct in_sockinfo) == 80, "in_sockinfo ABI changed");
@@ -18,4 +19,7 @@ _Static_assert(offsetof(struct socket_info, soi_proto) == 240, "socket union lay
 _Static_assert(offsetof(struct in_sockinfo, insi_laddr) == 48, "IP address layout changed");
 _Static_assert(sizeof(struct rt_msghdr) == 92, "routing header ABI changed");
 _Static_assert(offsetof(struct sockaddr_dl, sdl_data) == 8, "link sockaddr ABI changed");
+_Static_assert(offsetof(struct sockaddr_in, sin_addr) == 4, "IPv4 sockaddr layout changed");
+_Static_assert(offsetof(struct sockaddr_in6, sin6_addr) == 8, "IPv6 sockaddr layout changed");
+_Static_assert(offsetof(struct sockaddr_in6, sin6_scope_id) == 24, "IPv6 scope layout changed");
 int main(void) { return 0; }
