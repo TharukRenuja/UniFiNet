@@ -53,7 +53,8 @@ mod native {
     };
     use windows_sys::Win32::{
         NetworkManagement::IpHelper::{
-            FreeMibTable, GetIpForwardTable2, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2,
+            FreeMibTable, GetBestInterfaceEx, GetBestRoute2, GetIpForwardTable2,
+            MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2,
         },
         Networking::WinSock::{AF_INET, AF_INET6, SOCKADDR_INET},
     };
@@ -95,6 +96,91 @@ mod native {
             row.Metric,
             row.Protocol as u32,
         )
+    }
+
+    fn nativeDestination(destination: IpAddr) -> SOCKADDR_INET {
+        let mut value = SOCKADDR_INET::default();
+        match destination {
+            IpAddr::V4(address) => {
+                value.Ipv4.sin_family = AF_INET;
+                value.Ipv4.sin_addr.S_un.S_addr = u32::from_ne_bytes(address.octets());
+            }
+            IpAddr::V6(address) => {
+                value.Ipv6.sin6_family = AF_INET6;
+                value.Ipv6.sin6_addr.u.Byte = address.octets();
+            }
+        }
+        value
+    }
+    fn lookupResult(
+        destination: IpAddr,
+        index: u32,
+        row: &MIB_IPFORWARD_ROW2,
+        source: &SOCKADDR_INET,
+    ) -> io::Result<crate::system::routes::routeLookup> {
+        if index == 0 || row.InterfaceIndex != index {
+            return Err(invalid(
+                "Native best route conflicts with selected interface",
+            ));
+        }
+        let family = if destination.is_ipv4() {
+            addressFamily::ipv4
+        } else {
+            addressFamily::ipv6
+        };
+        let route = translate(row, family)?;
+        let (sourceAddress, scopeId) = address(source, family)?;
+        if sourceAddress.is_unspecified() {
+            return Err(invalid("Native best source is unspecified"));
+        }
+        Ok(crate::system::routes::routeLookup {
+            provider: "windowsIpHelperRouteLookup",
+            destination,
+            selectedSource: Some(routeGateway {
+                address: sourceAddress,
+                scopeId,
+            }),
+            route,
+        })
+    }
+    pub(crate) fn lookupRoute(
+        destination: IpAddr,
+        deadline: Instant,
+    ) -> io::Result<crate::system::routes::routeLookup> {
+        remaining(deadline)?;
+        let destinationAddress = nativeDestination(destination);
+        let mut index = 0;
+        let status = unsafe {
+            GetBestInterfaceEx(
+                (&destinationAddress as *const SOCKADDR_INET).cast(),
+                &mut index,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        if index == 0 {
+            return Err(invalid("Native best interface is zero"));
+        }
+        remaining(deadline)?;
+        let mut row = MIB_IPFORWARD_ROW2::default();
+        let mut source = SOCKADDR_INET::default();
+        let status = unsafe {
+            GetBestRoute2(
+                std::ptr::null(),
+                index,
+                std::ptr::null(),
+                &destinationAddress,
+                0,
+                &mut row,
+                &mut source,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        remaining(deadline)?;
+        lookupResult(destination, index, &row, &source)
     }
     pub(crate) fn listRoutes(
         family: addressFamily,
@@ -165,6 +251,65 @@ mod native {
     mod checks {
         use super::*;
         #[test]
+        fn lookupAddressAndSourceScopeValidation() {
+            for destination in [
+                "127.0.0.1".parse::<IpAddr>().unwrap(),
+                "fe80::1".parse().unwrap(),
+            ] {
+                let family = if destination.is_ipv4() {
+                    addressFamily::ipv4
+                } else {
+                    addressFamily::ipv6
+                };
+                let native = nativeDestination(destination);
+                assert_eq!(address(&native, family).unwrap().0, destination);
+                let mut row = MIB_IPFORWARD_ROW2::default();
+                row.InterfaceIndex = 7;
+                row.DestinationPrefix.Prefix = nativeDestination(destination);
+                row.DestinationPrefix.PrefixLength = if destination.is_ipv4() { 32 } else { 128 };
+                row.NextHop = nativeDestination(
+                    if destination.is_ipv4() {
+                        "0.0.0.0"
+                    } else {
+                        "::"
+                    }
+                    .parse()
+                    .unwrap(),
+                );
+                let mut source = nativeDestination(destination);
+                if destination.is_ipv6() {
+                    source.Ipv6.Anonymous.sin6_scope_id = 7;
+                }
+                let value = lookupResult(destination, 7, &row, &source).unwrap();
+                assert_eq!(
+                    value.selectedSource.unwrap().scopeId,
+                    if destination.is_ipv6() { Some(7) } else { None }
+                );
+                assert!(lookupResult(destination, 8, &row, &source).is_err());
+                let wrong = nativeDestination(
+                    if destination.is_ipv4() {
+                        "::1"
+                    } else {
+                        "127.0.0.1"
+                    }
+                    .parse()
+                    .unwrap(),
+                );
+                assert!(lookupResult(destination, 7, &row, &wrong).is_err());
+                let unspecified = nativeDestination(
+                    if destination.is_ipv4() {
+                        "0.0.0.0"
+                    } else {
+                        "::"
+                    }
+                    .parse()
+                    .unwrap(),
+                );
+                assert!(lookupResult(destination, 7, &row, &unspecified).is_err());
+            }
+        }
+
+        #[test]
         fn nativePrefixScopeAndOnLinkGateway() {
             let mut row = MIB_IPFORWARD_ROW2::default();
             row.InterfaceIndex = 7;
@@ -184,7 +329,7 @@ mod native {
     }
 }
 #[cfg(target_os = "windows")]
-pub(crate) use native::listRoutes;
+pub(crate) use native::{listRoutes, lookupRoute};
 #[cfg(test)]
 mod checks {
     use super::*;

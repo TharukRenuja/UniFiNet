@@ -87,3 +87,16 @@ fn kernelLookupFindsNativeLoopbackPaths() {
         assert!(result.route.directNextHop.unwrap().interfaceIndex.unwrap() > 0);
     }
 }
+
+#[cfg(target_os = "windows")]
+#[test]
+fn nativeWindowsLookupFindsLoopbackSourceAndInterface() {
+    use unifinet::system::routes::lookupRoute;
+    for address in ["127.0.0.1", "::1"] {
+        let destination = address.parse().unwrap();
+        let result = lookupRoute(destination, Duration::from_secs(3)).unwrap();
+        assert_eq!(result.destination, destination);
+        assert_eq!(result.selectedSource.unwrap().address, destination);
+        assert!(result.route.directNextHop.unwrap().interfaceIndex.unwrap() > 0);
+    }
+}

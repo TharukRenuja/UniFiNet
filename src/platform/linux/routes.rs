@@ -347,6 +347,10 @@ pub(crate) fn lookupRoute(
     Ok(crate::system::routes::routeLookup {
         provider: "linuxRtnetlinkRouteLookup",
         destination,
+        selectedSource: route.preferredSource.map(|address| routeGateway {
+            address,
+            scopeId: None,
+        }),
         route,
     })
 }

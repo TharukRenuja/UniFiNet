@@ -102,6 +102,8 @@ pub fn listRoutes(
 pub struct routeLookup {
     pub provider: &'static str,
     pub destination: IpAddr,
+    /// Native selected source and its reported scope, when supplied by the lookup.
+    pub selectedSource: Option<routeGateway>,
     pub route: routeRecord,
 }
 
@@ -126,7 +128,11 @@ pub fn lookupRoute(destination: IpAddr, timeout: Duration) -> io::Result<routeLo
     {
         crate::platform::linux::lookupRoute(destination, deadline)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::windows::lookupRoute(destination, deadline)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = destination;
         Err(io::Error::new(
