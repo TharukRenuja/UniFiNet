@@ -13,7 +13,12 @@
 ))]
 pub(crate) mod linux;
 #[cfg(all(
-    any(feature = "systemDns", feature = "socketInfo", feature = "counterInfo"),
+    any(
+        feature = "systemDns",
+        feature = "socketInfo",
+        feature = "counterInfo",
+        feature = "processInfo"
+    ),
     target_os = "macos"
 ))]
 pub(crate) mod macos;
@@ -55,3 +60,7 @@ mod macosCounterModel;
 #[cfg(all(test, feature = "counterInfo", not(target_os = "windows")))]
 #[path = "windows/counters.rs"]
 mod windowsCounterModel;
+
+#[cfg(all(test, feature = "processInfo", not(target_os = "macos")))]
+#[path = "macos/processes.rs"]
+mod macosProcessModel;

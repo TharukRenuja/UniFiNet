@@ -174,7 +174,7 @@ Windows table buffers are capped at 16 MiB and three allocation attempts, with c
 
 ## Retain a process lifetime
 
-Enable `processInfo` and use `system::processes::openProcess(processId)`. A successful result owns an opaque, non-inheritable native handle. `identity()` returns the captured PID and native start marker; `isRunning()` checks whether that retained process has exited, rather than looking up the PID again. It means alive, including stopped/suspended processes, not currently scheduled on a CPU. Dropping the handle releases it. No signal, termination, injection or memory-reading operation is exposed.
+Enable `processInfo` and use `system::processes::openProcess(processId)`. A successful result owns an opaque native handle or exit monitor; its descriptor/handle is configured to close on exec or be non-inheritable. `identity()` returns the captured PID and native start marker; `isRunning()` checks whether that retained process has exited, rather than looking up the PID again. It means alive, including stopped/suspended processes, not currently scheduled on a CPU. Dropping the handle releases it. No signal, termination, injection or memory-reading operation is exposed.
 
 Linux requires pidfd support and readable kernel procfs metadata. It checks procfs origin, the PID/start field and pidfd target namespace before accepting the marker. Process names are not returned or logged; parsing handles names with spaces, parentheses and non-UTF-8 bytes. The native start value uses linuxProcStartTicks and the reported clock frequency. It is coarse, time-namespace-relative data, not an exact nanosecond identity.
 
@@ -182,7 +182,7 @@ Windows opens a non-inheritable limited-query/synchronize handle, captures creat
 
 Opening a PID from a prior socket row does not prove it is still the process represented by that row: it may have exited and the PID may have been reused before openProcess. This API does not promote nativeTablePid into verified socket ownership, an operation actor or an exclusive owner. Native permission/unsupported errors are retained; it never requests elevation or falls back to PID-only identity. Reads are blocking worker-thread operations with bounded metadata size, not a whole-operation cancellation guarantee.
 
-The Linux current-process/controlled-child checks pass, including repeated exit checks, immutable captured marker and close-on-exec. Windows code and the common lifecycle test harness compile; Windows execution remains pending. macOS currently returns Unsupported for processInfo. `cargo run --features processInfo --example process --offline` reports only current-process liveness and basis.
+The Linux current-process/controlled-child checks pass, including repeated exit checks, immutable captured marker and close-on-exec. Windows code and the common lifecycle test harness compile; Windows execution remains pending. macOS now has the public libproc/kqueue adapter described below; native execution remains pending. `cargo run --features processInfo --example process --offline` reports only current-process liveness and basis.
 
 
 ## Check a TCP endpoint
@@ -299,3 +299,12 @@ The same `firewall` API now uses a local WFP dynamic session on Windows. It need
 Each rule selects exact remote IP, remote port and TCP/UDP protocol at ALE_AUTH_CONNECT_V4/V6, with block action, no persistent/boot flags and fresh BFE-generated filter keys. It uses the built-in universal sublayer and modifies only filter IDs created by its own session. Replacement deletes its previous IDs and adds new filters in one native transaction. A native error aborts and closes/invalidate the controller; validation/impersonation rejection leaves old policy intact. The native return code is retained. Transaction-start waiting is set to one second; native RPC operations have no hard overall deadline.
 
 This is outbound connection authorization and native reauthorization, distinct from Linux output packet drops. It does not promise to cut every already-established flow immediately or cover all compartments, forwarding, containers, IPsec/callouts or arbitration with other products. No allow rules or global flush are installed. Dynamic-session teardown/rundown is intended to remove these temporary objects, including process exit; immediate removal after RPC failure/crash is a native proof gate. Persistent/fail-closed protection and app identity remain separate work.
+
+
+## macOS process exit monitors
+
+`processInfo` uses public `proc_pidinfo(PROC_PIDTBSDINFO)` metadata and a private `kqueue` EVFILT_PROC/NOTE_EXIT registration. It reads start metadata before and after registration, rejects changed markers or already-exited targets, validates the registration receipt and retains the exit monitor. `isRunning()` polls that monitor without reopening the PID. Exit is latched under a lock so repeated or concurrent checks cannot consume an exit and later report the old process alive. No kill, debug/task port, process name, memory or image access is exposed.
+
+The marker basis is macosBsdStartMicroseconds, with 1,000,000 representation units per second. This is native BSD start-time metadata, not a boot-unique ID or proof of microsecond clock accuracy. No private unique-ID APIs are required. Registration and metadata are separate native calls, not an atomic generation query, and a later process open cannot establish ownership of an earlier socket. Permission, visibility, sandbox and process-exit races may return native errors. Calls are synchronous without a whole-operation deadline.
+
+The actual macOS production adapter, native unit checks and common current-process/child lifecycle tests compile. Timestamp validation fixtures execute on Linux; macOS lifecycle/descriptor behavior is unverified. On a Mac under an ordinary account run `cargo test --features processInfo --lib --test processes --offline`, then `cargo run --features processInfo --example process --offline`. The lifecycle test terminates only its own fixture child. Preserve failures rather than running with sudo to conceal permission restrictions.

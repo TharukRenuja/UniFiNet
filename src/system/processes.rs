@@ -12,25 +12,27 @@ pub struct processIdentity {
     pub processId: u32,
     pub start: processStart,
 }
-/// Retains a native lifetime handle; copying identity data does not retain that handle.
+/// Retains a native lifetime handle/exit monitor; copying identity data does not retain it.
 pub struct processHandle {
     identity: processIdentity,
     #[cfg(target_os = "linux")]
     native: crate::platform::linux::pinnedProcess,
     #[cfg(target_os = "windows")]
     native: crate::platform::windows::pinnedProcess,
+    #[cfg(target_os = "macos")]
+    native: crate::platform::macos::pinnedProcess,
 }
 impl processHandle {
     pub fn identity(&self) -> &processIdentity {
         &self.identity
     }
-    /// Checks the retained object, never reopens its numeric PID.
+    /// Checks the retained object/exit monitor, never reopens its numeric PID.
     pub fn isRunning(&self) -> io::Result<bool> {
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         {
             self.native.isRunning()
         }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Process lifetime backend is unavailable for this OS",
@@ -47,15 +49,17 @@ pub fn openProcess(processId: u32) -> io::Result<processHandle> {
             "Process ID must be nonzero",
         ));
     }
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     {
         #[cfg(target_os = "linux")]
         let (identity, native) = crate::platform::linux::openProcess(processId)?;
         #[cfg(target_os = "windows")]
         let (identity, native) = crate::platform::windows::openProcess(processId)?;
+        #[cfg(target_os = "macos")]
+        let (identity, native) = crate::platform::macos::openProcess(processId)?;
         Ok(processHandle { identity, native })
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "Process lifetime backend is unavailable for this OS",

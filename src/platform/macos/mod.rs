@@ -13,3 +13,8 @@ pub(crate) use descriptors::listSocketDescriptors;
 mod counters;
 #[cfg(feature = "counterInfo")]
 pub(crate) use counters::listInterfaceCounters;
+
+#[cfg(feature = "processInfo")]
+mod processes;
+#[cfg(feature = "processInfo")]
+pub(crate) use processes::{openProcess, pinnedProcess};

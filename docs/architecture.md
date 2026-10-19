@@ -105,3 +105,5 @@ The tls feature also exports acceptTls for bounded server handshakes on caller-a
 Counter comparison stays in system::counters as shared pure arithmetic. Native adapters still return raw cumulative snapshots. compareInterfaceCounters requires caller-confirmed epoch continuity and exposes exact deltas, missing/decreased states and query-timed rate estimates; it supplies no sampler, epoch detector or interface lifecycle tracker.
 
 Windows firewall keeps its engine handle and filter IDs private and thread-bound. WFP native transactions replace only owned IDs. Typed FWP selectors preserve host-order IPv4/port values and IPv6 octets. Thread impersonation is rejected; callers still own broker authorization and elevation UX. Dynamic object lifetime is BFE-managed, not a persistence guarantee.
+
+The macOS processInfo adapter uses public BSD start metadata bracketed around kqueue exit registration. A private owned descriptor and mutex-latched exit state retain the monitor; isRunning never reopens the PID. Native metadata units remain explicit, and socket ownership is not inferred. Production/native test source compiles; Mac execution remains a proof gate.

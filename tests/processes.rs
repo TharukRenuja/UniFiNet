@@ -9,7 +9,7 @@ fn zeroPidIsInvalid() {
         io::ErrorKind::InvalidInput
     );
 }
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod native {
     use super::*;
     use std::{
@@ -36,6 +36,8 @@ mod native {
         assert_eq!(process.identity().start.basis, "linuxProcStartTicks");
         #[cfg(target_os = "windows")]
         assert_eq!(process.identity().start.basis, "windowsFiletime100ns");
+        #[cfg(target_os = "macos")]
+        assert_eq!(process.identity().start.basis, "macosBsdStartMicroseconds");
     }
     #[test]
     fn retainedHandleTracksExitedChild() {
