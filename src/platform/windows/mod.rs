@@ -17,3 +17,8 @@ pub(crate) use processes::{openProcess, pinnedProcess};
 mod neighbors;
 #[cfg(feature = "neighborInfo")]
 pub(crate) use neighbors::listNeighbors;
+
+#[cfg(feature = "routeInfo")]
+mod routes;
+#[cfg(feature = "routeInfo")]
+pub(crate) use routes::listRoutes;

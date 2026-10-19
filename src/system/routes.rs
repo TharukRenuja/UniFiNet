@@ -1,0 +1,110 @@
+//! Native route snapshots, distinct from policy rules and forwarding decisions.
+#![allow(non_snake_case, non_camel_case_types)]
+use super::{addressFamily, timeout::remaining};
+use std::{
+    io,
+    net::IpAddr,
+    time::{Duration, Instant},
+};
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct routePrefix {
+    pub address: IpAddr,
+    pub prefixLength: u8,
+    pub scopeId: Option<u32>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct routeGateway {
+    pub address: IpAddr,
+    pub scopeId: Option<u32>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct routeNextHop {
+    pub interfaceIndex: Option<u32>,
+    pub gateway: Option<routeGateway>,
+    /// Native weighted multipath only; not inferred for direct routes.
+    pub weight: Option<u16>,
+    /// Raw Linux rtnh_hops; interpretation depends on route type (e.g. multicast threshold).
+    pub nativeHops: Option<u8>,
+    pub nativeFlags: Option<u32>,
+    pub unhandledAttributes: Vec<u16>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct routeRecord {
+    pub destination: routePrefix,
+    pub source: Option<routePrefix>,
+    pub preferredSource: Option<IpAddr>,
+    pub tableId: Option<u32>,
+    /// Linux priority or Windows route metric offset, excluding interface metric.
+    pub metric: Option<u32>,
+    pub nativeKind: Option<u32>,
+    pub nativeProtocol: Option<u32>,
+    pub nativeScope: Option<u32>,
+    pub nativeFlags: Option<u32>,
+    pub typeOfService: Option<u8>,
+    /// Native next-hop object/group reference; not automatically expanded.
+    pub nextHopId: Option<u32>,
+    pub directNextHop: Option<routeNextHop>,
+    /// Explicit native multipath entries, kept separate from any top-level path.
+    pub nextHops: Vec<routeNextHop>,
+    /// Native attribute IDs omitted from translation, not evidence of full semantic coverage.
+    pub unhandledAttributes: Vec<u16>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct routeSnapshot {
+    pub provider: &'static str,
+    pub family: addressFamily,
+    pub records: Vec<routeRecord>,
+    pub truncated: bool,
+}
+/// Reads one IP family in the native context visible to this process.
+/// Does not change routes, resolve policy rules or predict a forwarding decision.
+/// Native work is blocking and can finish after the requested deadline; use a worker thread.
+pub fn listRoutes(
+    family: addressFamily,
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<routeSnapshot> {
+    if timeout.is_zero() || maxRecords == 0 || maxRecords > 16384 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Route query needs a nonzero timeout and 1..=16384 record limit",
+        ));
+    }
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Route deadline is not representable",
+        )
+    })?;
+    remaining(deadline)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::listRoutes(family, deadline, maxRecords)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::windows::listRoutes(family, deadline, maxRecords)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = family;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native route snapshot backend is unavailable for this OS",
+        ))
+    }
+}
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(crate) fn checkPrefix(address: IpAddr, prefixLength: u8) -> io::Result<routePrefix> {
+    if prefixLength > if address.is_ipv4() { 32 } else { 128 } {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Native route prefix exceeds address width",
+        ));
+    }
+    Ok(routePrefix {
+        address,
+        prefixLength,
+        scopeId: None,
+    })
+}

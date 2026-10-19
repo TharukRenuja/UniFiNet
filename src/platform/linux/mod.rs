@@ -16,10 +16,19 @@ mod descriptors;
 #[cfg(feature = "socketInfo")]
 pub(crate) use descriptors::listSocketDescriptors;
 
-#[cfg(any(feature = "socketInfo", feature = "neighborInfo"))]
+#[cfg(any(
+    feature = "socketInfo",
+    feature = "neighborInfo",
+    feature = "routeInfo"
+))]
 mod netlink;
 
 #[cfg(feature = "neighborInfo")]
 mod neighbors;
 #[cfg(feature = "neighborInfo")]
 pub(crate) use neighbors::listNeighbors;
+
+#[cfg(feature = "routeInfo")]
+mod routes;
+#[cfg(feature = "routeInfo")]
+pub(crate) use routes::listRoutes;

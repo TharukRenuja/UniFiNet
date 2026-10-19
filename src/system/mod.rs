@@ -9,7 +9,11 @@ pub mod processes;
 #[cfg(feature = "socketInfo")]
 pub mod sockets;
 
-#[cfg(any(feature = "socketInfo", feature = "neighborInfo"))]
+#[cfg(any(
+    feature = "socketInfo",
+    feature = "neighborInfo",
+    feature = "routeInfo"
+))]
 pub(crate) mod timeout;
 
 /// IP family shared by native inspection queries.
@@ -21,3 +25,6 @@ pub enum addressFamily {
 }
 #[cfg(feature = "neighborInfo")]
 pub mod neighbors;
+
+#[cfg(feature = "routeInfo")]
+pub mod routes;

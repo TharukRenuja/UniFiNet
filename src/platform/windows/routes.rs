@@ -1,0 +1,206 @@
+//! IP Helper route table, with route metric offsets kept distinct from interface metrics.
+#![allow(non_snake_case)]
+use crate::system::routes::{routeGateway, routeNextHop, routePrefix, routeRecord};
+use std::io;
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+fn record(
+    destination: routePrefix,
+    interfaceIndex: u32,
+    gateway: Option<routeGateway>,
+    metric: u32,
+    protocol: u32,
+) -> io::Result<routeRecord> {
+    if interfaceIndex == 0 {
+        return Err(invalid("Zero native route interface"));
+    }
+    Ok(routeRecord {
+        destination,
+        source: None,
+        preferredSource: None,
+        tableId: None,
+        metric: Some(metric),
+        nativeKind: None,
+        nativeProtocol: Some(protocol),
+        nativeScope: None,
+        nativeFlags: None,
+        typeOfService: None,
+        nextHopId: None,
+        directNextHop: Some(routeNextHop {
+            interfaceIndex: Some(interfaceIndex),
+            gateway,
+            weight: None,
+            nativeHops: None,
+            nativeFlags: None,
+            unhandledAttributes: Vec::new(),
+        }),
+        nextHops: Vec::new(),
+        unhandledAttributes: Vec::new(),
+    })
+}
+#[cfg(target_os = "windows")]
+mod native {
+    use super::*;
+    use crate::system::{
+        addressFamily,
+        routes::{checkPrefix, routeSnapshot},
+        timeout::remaining,
+    };
+    use std::{
+        net::{IpAddr, Ipv4Addr, Ipv6Addr},
+        time::Instant,
+    };
+    use windows_sys::Win32::{
+        NetworkManagement::IpHelper::{
+            FreeMibTable, GetIpForwardTable2, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2,
+        },
+        Networking::WinSock::{AF_INET, AF_INET6, SOCKADDR_INET},
+    };
+    #[allow(non_camel_case_types)]
+    struct ownedTable(*mut MIB_IPFORWARD_TABLE2);
+    impl Drop for ownedTable {
+        fn drop(&mut self) {
+            unsafe {
+                FreeMibTable(self.0.cast());
+            }
+        }
+    }
+    fn address(value: &SOCKADDR_INET, family: addressFamily) -> io::Result<(IpAddr, Option<u32>)> {
+        match (family, unsafe { value.si_family }) {
+            (addressFamily::ipv4, AF_INET) => Ok((
+                Ipv4Addr::from(unsafe { value.Ipv4.sin_addr.S_un.S_addr }.to_ne_bytes()).into(),
+                None,
+            )),
+            (addressFamily::ipv6, AF_INET6) => Ok((
+                Ipv6Addr::from(unsafe { value.Ipv6.sin6_addr.u.Byte }).into(),
+                Some(unsafe { value.Ipv6.Anonymous.sin6_scope_id }),
+            )),
+            _ => Err(invalid("Native route address family mismatch")),
+        }
+    }
+    fn translate(row: &MIB_IPFORWARD_ROW2, family: addressFamily) -> io::Result<routeRecord> {
+        let (destination, scope) = address(&row.DestinationPrefix.Prefix, family)?;
+        let mut prefix = checkPrefix(destination, row.DestinationPrefix.PrefixLength)?;
+        prefix.scopeId = scope;
+        let (gateway, scopeId) = address(&row.NextHop, family)?;
+        let gateway = (!gateway.is_unspecified()).then_some(routeGateway {
+            address: gateway,
+            scopeId,
+        });
+        record(
+            prefix,
+            row.InterfaceIndex,
+            gateway,
+            row.Metric,
+            row.Protocol as u32,
+        )
+    }
+    pub(crate) fn listRoutes(
+        family: addressFamily,
+        deadline: Instant,
+        limit: usize,
+    ) -> io::Result<routeSnapshot> {
+        remaining(deadline)?;
+        let mut pointer = std::ptr::null_mut();
+        let status = unsafe {
+            GetIpForwardTable2(
+                if family == addressFamily::ipv4 {
+                    AF_INET
+                } else {
+                    AF_INET6
+                },
+                &mut pointer,
+            )
+        };
+        let mut result = routeSnapshot {
+            provider: "windowsIpHelperRoutes",
+            family,
+            records: Vec::new(),
+            truncated: false,
+        };
+        if status == 1168 {
+            remaining(deadline)?;
+            return Ok(result);
+        } // Documented ERROR_NOT_FOUND: no entries for this family.
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        if pointer.is_null() {
+            return Err(invalid("Native route table is null"));
+        }
+        let table = ownedTable(pointer);
+        remaining(deadline)?;
+        let count = unsafe { (*table.0).NumEntries } as usize;
+        if count > 1_048_576 {
+            return Err(invalid("Native route table exceeds scan bound"));
+        }
+        if count == 0 {
+            return Ok(result);
+        }
+        let offset = std::mem::offset_of!(MIB_IPFORWARD_TABLE2, Table);
+        count
+            .checked_mul(std::mem::size_of::<MIB_IPFORWARD_ROW2>())
+            .and_then(|bytes| bytes.checked_add(offset))
+            .filter(|bytes| *bytes <= isize::MAX as usize)
+            .ok_or_else(|| invalid("Native route table size overflow"))?;
+        let rows = unsafe {
+            table
+                .0
+                .cast::<u8>()
+                .add(offset)
+                .cast::<MIB_IPFORWARD_ROW2>()
+        };
+        result.truncated = count > limit;
+        for index in 0..count.min(limit) {
+            remaining(deadline)?;
+            result
+                .records
+                .push(translate(&unsafe { rows.add(index).read() }, family)?);
+        }
+        remaining(deadline)?;
+        Ok(result)
+    }
+    #[cfg(test)]
+    mod checks {
+        use super::*;
+        #[test]
+        fn nativePrefixScopeAndOnLinkGateway() {
+            let mut row = MIB_IPFORWARD_ROW2::default();
+            row.InterfaceIndex = 7;
+            row.DestinationPrefix.Prefix.Ipv6.sin6_family = AF_INET6;
+            row.DestinationPrefix.Prefix.Ipv6.sin6_addr.u.Byte =
+                "fe80::".parse::<Ipv6Addr>().unwrap().octets();
+            row.DestinationPrefix.Prefix.Ipv6.Anonymous.sin6_scope_id = 7;
+            row.DestinationPrefix.PrefixLength = 64;
+            row.NextHop.Ipv6.sin6_family = AF_INET6;
+            let result = translate(&row, addressFamily::ipv6).unwrap();
+            assert_eq!(result.destination.scopeId, Some(7));
+            assert_eq!(result.directNextHop.unwrap().gateway, None);
+            row.DestinationPrefix.PrefixLength = 129;
+            assert!(translate(&row, addressFamily::ipv6).is_err());
+            assert!(translate(&row, addressFamily::ipv4).is_err());
+        }
+    }
+}
+#[cfg(target_os = "windows")]
+pub(crate) use native::listRoutes;
+#[cfg(test)]
+mod checks {
+    use super::*;
+    #[test]
+    fn providerUnknownsAndMetricSentinelStayVisible() {
+        let prefix = routePrefix {
+            address: "0.0.0.0".parse().unwrap(),
+            prefixLength: 0,
+            scopeId: None,
+        };
+        let value = record(prefix.clone(), 7, None, u32::MAX, 999).unwrap();
+        assert_eq!(value.metric, Some(u32::MAX));
+        assert_eq!(value.nativeProtocol, Some(999));
+        assert_eq!(value.tableId, None);
+        assert_eq!(value.nativeKind, None);
+        assert_eq!(value.directNextHop.unwrap().weight, None);
+        assert!(record(prefix, 0, None, 0, 0).is_err());
+    }
+}

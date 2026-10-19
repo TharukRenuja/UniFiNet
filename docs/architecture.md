@@ -13,6 +13,7 @@ unifinet/
       interfaces.rs
       inventory.rs
       neighbors.rs
+      routes.rs
       timeout.rs
       sockets.rs
       processes.rs
@@ -38,6 +39,7 @@ unifinet/
         sockets.rs
         descriptors.rs
         neighbors.rs
+        routes.rs
         netlink.rs
         processes.rs
       windows/
@@ -45,6 +47,7 @@ unifinet/
         dns.rs
         sockets.rs
         neighbors.rs
+        routes.rs
         processes.rs
         model.rs
       macos/
@@ -83,3 +86,5 @@ Read-only lifetime handles live under system/processes.rs, with native ownership
 Explicit process socket-descriptor enumeration is separate from family/protocol socket tables. Its Linux procfs and macOS libproc backends live in descriptors.rs; it does not silently scan all processes or merge snapshots into ownership claims.
 
 The optional neighborInfo feature exposes passive IP neighbor-cache snapshots under system/neighbors.rs, with Linux rtnetlink and Windows IP Helper backends. Native Linux readers share netlink framing, sender/deadline validation and bounded datagram reads in platform/linux/netlink.rs. The common addressFamily lives in system and remains re-exported from system/sockets for compatibility. Neighbor cache state is independent of route summaries, active discovery and policy changes.
+
+The optional routeInfo feature reads richer native routes under system/routes.rs using Linux rtnetlink and Windows IP Helper. Its records preserve native selectors, provider-specific metadata and separate direct/multipath evidence; simplified getifs route summaries remain compatible and independent. Neither API computes policy-rule or forwarding decisions.

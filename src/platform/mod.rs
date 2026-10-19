@@ -4,7 +4,8 @@
         feature = "systemDns",
         feature = "socketInfo",
         feature = "processInfo",
-        feature = "neighborInfo"
+        feature = "neighborInfo",
+        feature = "routeInfo"
     ),
     target_os = "linux"
 ))]
@@ -22,7 +23,8 @@ mod macosDnsModel;
         feature = "systemDns",
         feature = "socketInfo",
         feature = "processInfo",
-        feature = "neighborInfo"
+        feature = "neighborInfo",
+        feature = "routeInfo"
     ),
     target_os = "windows"
 ))]
@@ -38,3 +40,7 @@ mod macosDescriptorModel;
 #[cfg(all(test, feature = "neighborInfo", not(target_os = "windows")))]
 #[path = "windows/neighbors.rs"]
 mod windowsNeighborModel;
+
+#[cfg(all(test, feature = "routeInfo", not(target_os = "windows")))]
+#[path = "windows/routes.rs"]
+mod windowsRouteModel;
