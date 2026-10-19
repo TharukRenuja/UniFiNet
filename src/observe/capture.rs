@@ -54,6 +54,26 @@ pub struct capturedPacket<'a> {
     pub linkType: i32,
     pub data: &'a [u8],
 }
+#[cfg(all(
+    feature = "packetInfo",
+    any(target_os = "linux", target_os = "windows", target_os = "macos")
+))]
+impl capturedPacket<'_> {
+    /// Decodes this host's native capture layout, not foreign savefile LINKTYPE numbers.
+    /// Keeps incomplete IP payload explicit; still requires complete transport headers.
+    pub fn decodeMetadata(&self) -> io::Result<super::packet::ipSnapshot> {
+        if self.data.len() != self.capturedLength as usize
+            || self.capturedLength > self.reportedLength
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Capture record length mismatch",
+            ));
+        }
+        crate::platform::capture::decodeMetadata(self.linkType, self.data)
+    }
+}
+
 impl fmt::Debug for capturedPacket<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -167,5 +187,32 @@ mod checks {
             }
             assert!(openCapture(&invalid).is_err());
         }
+    }
+    #[cfg(all(
+        feature = "packetInfo",
+        any(target_os = "linux", target_os = "windows", target_os = "macos")
+    ))]
+    #[test]
+    fn metadataRejectsInconsistentPublicRecordLengths() {
+        let mut packet = capturedPacket {
+            timestamp: captureTimestamp {
+                seconds: 0,
+                microseconds: 0,
+            },
+            reportedLength: 0,
+            capturedLength: 1,
+            linkType: 101,
+            data: &[0],
+        };
+        assert_eq!(
+            packet.decodeMetadata().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        packet.reportedLength = 1;
+        packet.capturedLength = 0;
+        assert_eq!(
+            packet.decodeMetadata().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 }

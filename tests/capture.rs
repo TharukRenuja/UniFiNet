@@ -44,140 +44,134 @@ fn isolatedLoopbackCapture() {
             .iter()
             .any(|device| device.name == "lo" && device.isLoopback)
     );
-    for address in ["127.0.0.1:0", "[::1]:0"] {
-        let receiver = UdpSocket::bind(address).unwrap();
-        let decoy = UdpSocket::bind(address).unwrap();
-        receiver
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .unwrap();
-        decoy
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .unwrap();
-        let sender = UdpSocket::bind(address).unwrap();
-        let options = captureOptions {
-            device: "lo".into(),
-            filter: format!("udp dst port {}", receiver.local_addr().unwrap().port()),
-            snapshotLength: 96,
-            bufferBytes: 65536,
-        };
-        let fdCount = || std::fs::read_dir("/proc/self/fd").unwrap().count();
-        let before = fdCount();
-        for _ in 0..3 {
-            let mut capture = openCapture(&options).unwrap();
-            assert!(capture.pollPacket().unwrap().is_none());
-            sender
-                .send_to(b"not-selected", decoy.local_addr().unwrap())
+    for device in ["lo", "any"] {
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            let receiver = UdpSocket::bind(address).unwrap();
+            let decoy = UdpSocket::bind(address).unwrap();
+            receiver
+                .set_read_timeout(Some(Duration::from_secs(1)))
                 .unwrap();
-            let mut received = [0; 1024];
-            decoy.recv_from(&mut received).unwrap();
-            let quiet = Instant::now();
-            while quiet.elapsed() < Duration::from_millis(40) {
+            decoy
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let sender = UdpSocket::bind(address).unwrap();
+            let options = captureOptions {
+                device: device.into(),
+                filter: format!("udp dst port {}", receiver.local_addr().unwrap().port()),
+                snapshotLength: 96,
+                bufferBytes: 65536,
+            };
+            let fdCount = || std::fs::read_dir("/proc/self/fd").unwrap().count();
+            let before = fdCount();
+            for _ in 0..3 {
+                let mut capture = openCapture(&options).unwrap();
                 assert!(capture.pollPacket().unwrap().is_none());
-                std::thread::sleep(Duration::from_millis(2));
+                sender
+                    .send_to(b"not-selected", decoy.local_addr().unwrap())
+                    .unwrap();
+                let mut received = [0; 1024];
+                decoy.recv_from(&mut received).unwrap();
+                let quiet = Instant::now();
+                while quiet.elapsed() < Duration::from_millis(40) {
+                    assert!(capture.pollPacket().unwrap().is_none());
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                sender
+                    .send_to(&[42; 512], receiver.local_addr().unwrap())
+                    .unwrap();
+                assert_eq!(receiver.recv_from(&mut received).unwrap().0, 512);
+                let started = Instant::now();
+                let mut seen = false;
+                while started.elapsed() < Duration::from_secs(2) {
+                    if let Some(packet) = capture.pollPacket().unwrap() {
+                        assert_eq!(packet.capturedLength, 96);
+                        assert!(packet.reportedLength >= 512);
+                        assert_eq!(packet.data.len(), 96);
+                        #[cfg(feature = "packetInfo")]
+                        {
+                            let snapshot = packet.decodeMetadata().unwrap();
+                            assert!(snapshot.incompletePayload);
+                            assert_eq!(
+                                snapshot.metadata.sourceAddress,
+                                sender.local_addr().unwrap().ip()
+                            );
+                            assert_eq!(
+                                snapshot.metadata.destinationAddress,
+                                receiver.local_addr().unwrap().ip()
+                            );
+                            assert_eq!(
+                                snapshot.metadata.sourcePort,
+                                Some(sender.local_addr().unwrap().port())
+                            );
+                            assert_eq!(
+                                snapshot.metadata.destinationPort,
+                                Some(receiver.local_addr().unwrap().port())
+                            );
+                        }
+
+                        assert!(packet.timestamp.microseconds < 1_000_000);
+                        assert!(packet.linkType >= 0);
+                        seen = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert!(
+                    seen,
+                    "No selected loopback packet observed: {:?}",
+                    capture.getStatistics()
+                );
+                capture.getStatistics().unwrap();
+                drop(capture);
+                assert_eq!(fdCount(), before);
             }
-            sender
-                .send_to(&[42; 512], receiver.local_addr().unwrap())
-                .unwrap();
-            assert_eq!(receiver.recv_from(&mut received).unwrap().0, 512);
-            let started = Instant::now();
-            let mut seen = false;
-            while started.elapsed() < Duration::from_secs(2) {
-                if let Some(packet) = capture.pollPacket().unwrap() {
-                    assert_eq!(packet.capturedLength, 96);
-                    assert!(packet.reportedLength >= 512);
-                    assert_eq!(packet.data.len(), 96);
-                    #[cfg(feature = "packetInfo")]
-                    {
-                        use unifinet::observe::packet::decodeIpSnapshot;
+            #[cfg(feature = "packetInfo")]
+            {
+                let mut complete = options.clone();
+                complete.snapshotLength = 65535;
+                let mut capture = openCapture(&complete).unwrap();
+                sender
+                    .send_to(&[42; 512], receiver.local_addr().unwrap())
+                    .unwrap();
+                receiver.recv_from(&mut [0; 1024]).unwrap();
+                let started = Instant::now();
+                loop {
+                    if let Some(packet) = capture.pollPacket().unwrap() {
+                        let snapshot = packet.decodeMetadata().unwrap();
+                        assert!(!snapshot.incompletePayload);
+                        let metadata = snapshot.metadata;
+                        assert_eq!(metadata.sourceAddress, sender.local_addr().unwrap().ip());
                         assert_eq!(
-                            packet.linkType, 1,
-                            "Proof expects this Linux loopback's Ethernet layout"
-                        );
-                        let snapshot = decodeIpSnapshot(&packet.data[14..]).unwrap();
-                        assert!(snapshot.incompletePayload);
-                        assert_eq!(
-                            snapshot.metadata.sourceAddress,
-                            sender.local_addr().unwrap().ip()
-                        );
-                        assert_eq!(
-                            snapshot.metadata.destinationAddress,
+                            metadata.destinationAddress,
                             receiver.local_addr().unwrap().ip()
                         );
                         assert_eq!(
-                            snapshot.metadata.sourcePort,
+                            metadata.sourcePort,
                             Some(sender.local_addr().unwrap().port())
                         );
                         assert_eq!(
-                            snapshot.metadata.destinationPort,
+                            metadata.destinationPort,
                             Some(receiver.local_addr().unwrap().port())
                         );
+                        assert_eq!(metadata.ipProtocol, 17);
+                        break;
                     }
-
-                    assert!(packet.timestamp.microseconds < 1_000_000);
-                    assert!(packet.linkType >= 0);
-                    seen = true;
-                    break;
+                    assert!(
+                        started.elapsed() < Duration::from_secs(2),
+                        "Metadata packet was not delivered"
+                    );
+                    std::thread::sleep(Duration::from_millis(2));
                 }
-                std::thread::sleep(Duration::from_millis(2));
+                drop(capture);
+                assert_eq!(fdCount(), before);
             }
-            assert!(
-                seen,
-                "No selected loopback packet observed: {:?}",
-                capture.getStatistics()
-            );
-            capture.getStatistics().unwrap();
-            drop(capture);
+            let mut invalid = options.clone();
+            invalid.filter = "invalid capture expression !@#$".into();
+            assert!(openCapture(&invalid).is_err());
             assert_eq!(fdCount(), before);
+            invalid.device = "nfqueue".into();
+            let error = openCapture(&invalid).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
         }
-        #[cfg(feature = "packetInfo")]
-        {
-            use unifinet::observe::packet::{decodePacket, packetFormat};
-            let mut complete = options.clone();
-            complete.snapshotLength = 65535;
-            let mut capture = openCapture(&complete).unwrap();
-            sender
-                .send_to(&[42; 512], receiver.local_addr().unwrap())
-                .unwrap();
-            receiver.recv_from(&mut [0; 1024]).unwrap();
-            let started = Instant::now();
-            loop {
-                if let Some(packet) = capture.pollPacket().unwrap() {
-                    assert_eq!(
-                        packet.linkType, 1,
-                        "Proof expects this Linux loopback's Ethernet layout"
-                    );
-                    let metadata = decodePacket(packetFormat::ethernet, packet.data).unwrap();
-                    assert_eq!(metadata.sourceAddress, sender.local_addr().unwrap().ip());
-                    assert_eq!(
-                        metadata.destinationAddress,
-                        receiver.local_addr().unwrap().ip()
-                    );
-                    assert_eq!(
-                        metadata.sourcePort,
-                        Some(sender.local_addr().unwrap().port())
-                    );
-                    assert_eq!(
-                        metadata.destinationPort,
-                        Some(receiver.local_addr().unwrap().port())
-                    );
-                    assert_eq!(metadata.ipProtocol, 17);
-                    break;
-                }
-                assert!(
-                    started.elapsed() < Duration::from_secs(2),
-                    "Metadata packet was not delivered"
-                );
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            drop(capture);
-            assert_eq!(fdCount(), before);
-        }
-        let mut invalid = options.clone();
-        invalid.filter = "invalid capture expression !@#$".into();
-        assert!(openCapture(&invalid).is_err());
-        assert_eq!(fdCount(), before);
-        invalid.device = "nfqueue".into();
-        let error = openCapture(&invalid).err().unwrap();
-        assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 }
