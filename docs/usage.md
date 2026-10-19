@@ -281,3 +281,12 @@ With `tls`, call `protocols::tls::acceptTls(socket, config, timeout)` on an alre
 The helper consumes the socket. Failure, cancellation, invalid timeout or deadline expiry drops it. The cooperative deadline starts at this call, excludes time waiting for TCP acceptance, and does not bound later application I/O. Synchronous crypto or custom callbacks may overrun it; late successful results are rejected. The returned native server TLS stream retains access to negotiated ALPN and peer certificates. TLS errors remain native I/O errors, with no plaintext fallback.
 
 Linux local fixtures verify trusted encrypted exchange, rejected untrusted server/wrong name, invalid input and silent-peer timeout with closure, plaintext rejection, cancellation closure, and required client-certificate rejection. Windows production/tests compile; native Windows/macOS execution remains pending.
+
+
+## Compare interface counter samples
+
+With `counterInfo`, call `system::counters::compareInterfaceCounters(&previous, &current, interfaceIndex, sameCounterEpoch)`. This is pure calculation; it starts no sampler and retains no history. Set sameCounterEpoch only when your collector knows both snapshots are from the same machine, network namespace, interface lifetime and uninterrupted counter epoch. A matching index or native ID alone is insufficient. Unknown continuity returns InvalidInput; the library does not establish continuity for you.
+
+Each byte/error/drop field becomes `counterChange::available { delta, perSecond }`, `unavailable`, or `decreased`. Missing values remain unavailable; true zero deltas remain available zero. Decreases can mean reset, wrap or discontinuity; no wrap amount is inferred. A reset that grows beyond the previous value is undetectable from these samples, which is why external continuity matters. Exact integer deltas are retained alongside floating-point rates.
+
+Rates divide by the difference between local query completion times. Both query durations are returned to expose sampling uncertainty. Native caching and scheduling mean this is an estimate, not an exact hardware rate or physical rate bound. Queries must have ordered, non-overlapping envelopes with positive completion-time separation. Different providers, native IDs (including changes in availability), measurement bases, widths, ambiguous rows or values exceeding a declared 32-bit width are rejected. An absent row returns NotFound even in a truncated result; this does not imply interface removal. No link rates are combined into total process traffic.

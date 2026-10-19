@@ -101,3 +101,5 @@ Optional protocols/tls.rs supplies a system-verifying Rustls configuration and n
 The optional control::firewall module validates unified endpoint drops; platform/linux/firewall owns the libnftables FFI context, strict owner-table creation, namespace identity and atomic replacements. The native socket lifetime owns transient rules. Windows/macOS return Unsupported. socketProtocol lives in system, with its existing system::sockets re-export preserved. Default features gain no native dependency.
 
 The tls feature also exports acceptTls for bounded server handshakes on caller-accepted Tokio TCP streams. Caller ServerConfig owns certificates, ALPN and client verification; no server runtime or authentication policy is installed by unifinet.
+
+Counter comparison stays in system::counters as shared pure arithmetic. Native adapters still return raw cumulative snapshots. compareInterfaceCounters requires caller-confirmed epoch continuity and exposes exact deltas, missing/decreased states and query-timed rate estimates; it supplies no sampler, epoch detector or interface lifecycle tracker.

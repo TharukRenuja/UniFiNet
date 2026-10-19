@@ -85,3 +85,132 @@ pub fn listInterfaceCounters(
         })
     }
 }
+
+/// Difference between two counters within a caller-confirmed interface/counter epoch.
+#[derive(Clone, Debug, PartialEq)]
+pub enum counterChange {
+    unavailable,
+    /// Could be reset, wrap or discontinuity. No modulo arithmetic is inferred.
+    decreased,
+    available {
+        delta: u64,
+        perSecond: f64,
+    },
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct interfaceCounterChange {
+    pub interfaceIndex: u32,
+    /// Difference between query completion times, not native hardware sample timestamps.
+    pub elapsed: Duration,
+    pub previousQueryDuration: Duration,
+    pub currentQueryDuration: Duration,
+    pub receivedBytes: counterChange,
+    pub sentBytes: counterChange,
+    pub receivedErrors: counterChange,
+    pub sentErrors: counterChange,
+    pub receivedDrops: counterChange,
+    pub sentDrops: counterChange,
+}
+/// Calculates query-timed rates for one interface; performs no native I/O or background work.
+/// The caller must confirm the same machine, namespace, interface lifetime and counter epoch.
+/// An index or native ID match alone cannot prove that continuity. Unknown continuity is rejected.
+/// Native caching, scheduling and query duration make perSecond an estimate, not a hardware bound.
+/// Missing rows return NotFound, including truncated snapshots; absence does not prove removal.
+/// Decreases stay explicit, while an undetected reset to a higher value cannot be identified here.
+pub fn compareInterfaceCounters(
+    previous: &interfaceCounterSnapshot,
+    current: &interfaceCounterSnapshot,
+    interfaceIndex: u32,
+    sameCounterEpoch: bool,
+) -> io::Result<interfaceCounterChange> {
+    if !sameCounterEpoch
+        || previous.queryStarted > previous.queryFinished
+        || current.queryStarted > current.queryFinished
+        || current.queryStarted < previous.queryFinished
+        || current.queryFinished <= previous.queryFinished
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Counter comparison requires confirmed continuity and ordered non-overlapping query envelopes",
+        ));
+    }
+    fn find(snapshot: &interfaceCounterSnapshot, index: u32) -> io::Result<&interfaceCounters> {
+        if snapshot.records.len() > 16384 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Counter snapshot exceeds record bound",
+            ));
+        }
+        let mut matches = snapshot
+            .records
+            .iter()
+            .filter(|row| row.interfaceIndex == index);
+        let row = matches.next().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Interface absent from snapshot; truncation or removal is not inferred",
+            )
+        })?;
+        if matches.next().is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Ambiguous interface counter rows",
+            ));
+        }
+        Ok(row)
+    }
+    let before = find(previous, interfaceIndex)?;
+    let after = find(current, interfaceIndex)?;
+    if previous.provider != current.provider
+        || before.measurementBasis != after.measurementBasis
+        || before.counterBits != after.counterBits
+        || before.nativeInterfaceId != after.nativeInterfaceId
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Interface counter source or identity changed",
+        ));
+    }
+    if ![None, Some(32), Some(64)].contains(&before.counterBits) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Unsupported native counter width",
+        ));
+    }
+    let elapsed = current.queryFinished.duration_since(previous.queryFinished);
+    let counterBits = before.counterBits;
+    let change = |before: Option<u64>, after: Option<u64>| -> io::Result<counterChange> {
+        if before
+            .into_iter()
+            .chain(after)
+            .any(|value| counterBits == Some(32) && value > u32::MAX as u64)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Counter exceeds native width",
+            ));
+        }
+        Ok(match (before, after) {
+            (Some(before), Some(after)) => match after.checked_sub(before) {
+                Some(delta) => counterChange::available {
+                    delta,
+                    perSecond: delta as f64 / elapsed.as_secs_f64(),
+                },
+                None => counterChange::decreased,
+            },
+            _ => counterChange::unavailable,
+        })
+    };
+    Ok(interfaceCounterChange {
+        interfaceIndex,
+        elapsed,
+        previousQueryDuration: previous.queryFinished.duration_since(previous.queryStarted),
+        currentQueryDuration: current.queryFinished.duration_since(current.queryStarted),
+        receivedBytes: change(before.receivedBytes, after.receivedBytes)?,
+        sentBytes: change(before.sentBytes, after.sentBytes)?,
+        receivedErrors: change(before.receivedErrors, after.receivedErrors)?,
+        sentErrors: change(before.sentErrors, after.sentErrors)?,
+        receivedDrops: change(before.receivedDrops, after.receivedDrops)?,
+        sentDrops: change(before.sentDrops, after.sentDrops)?,
+    })
+}
