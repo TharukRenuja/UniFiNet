@@ -18,3 +18,8 @@ pub(crate) use counters::listInterfaceCounters;
 mod processes;
 #[cfg(feature = "processInfo")]
 pub(crate) use processes::{openProcess, pinnedProcess};
+
+#[cfg(feature = "socketInfo")]
+mod socket;
+#[cfg(feature = "socketInfo")]
+pub(crate) use socket::getProcessSocket;

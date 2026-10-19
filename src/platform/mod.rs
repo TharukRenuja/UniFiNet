@@ -64,3 +64,7 @@ mod windowsCounterModel;
 #[cfg(all(test, feature = "processInfo", not(target_os = "macos")))]
 #[path = "macos/processes.rs"]
 mod macosProcessModel;
+
+#[cfg(all(test, feature = "socketInfo", not(target_os = "macos")))]
+#[path = "macos/socket.rs"]
+mod macosSocketModel;

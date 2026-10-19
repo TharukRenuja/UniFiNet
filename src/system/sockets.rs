@@ -36,6 +36,7 @@ pub struct socketEndpoint {
 #[non_exhaustive]
 pub enum associationBasis {
     nativeTablePid,
+    nativeProcessDescriptor,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct processAssociation {
@@ -166,6 +167,57 @@ pub fn listSocketDescriptors(
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Process socket-descriptor enumeration is unavailable for this OS",
+        ))
+    }
+}
+
+/// One native process/descriptor query, not a retained descriptor or historical ownership proof.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct processSocketDetails {
+    pub provider: &'static str,
+    pub processId: u32,
+    pub descriptor: u32,
+    pub family: addressFamily,
+    pub protocol: socketProtocol,
+    pub nativeFamily: u32,
+    pub record: socketRecord,
+}
+/// Inspects one visible socket descriptor. Currently implemented on macOS using public libproc.
+/// PID/descriptor reuse may race; this does not bind the result to a processHandle or earlier row.
+/// Native opaque handles, packet contents, buffer contents and process names are not exported.
+/// Deadline checks bound cooperative work; a synchronous native call may return late.
+pub fn getProcessSocket(
+    processId: u32,
+    descriptor: u32,
+    timeout: Duration,
+) -> io::Result<processSocketDetails> {
+    if processId == 0
+        || processId > i32::MAX as u32
+        || descriptor > i32::MAX as u32
+        || timeout.is_zero()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Socket detail query needs a native PID/descriptor and nonzero deadline",
+        ));
+    }
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Socket detail deadline is not representable",
+        )
+    })?;
+    remaining(deadline)?;
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::getProcessSocket(processId, descriptor, deadline)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Per-descriptor socket details are unavailable for this OS",
         ))
     }
 }

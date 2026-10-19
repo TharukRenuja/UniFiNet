@@ -1,0 +1,17 @@
+/* Compile/run on macOS with its real SDK before accepting the libproc socket ABI. */
+#include <stddef.h>
+#include <sys/types.h>
+#include <sys/proc_info.h>
+_Static_assert(sizeof(struct proc_fileinfo) == 24, "proc_fileinfo ABI changed");
+_Static_assert(sizeof(struct vinfo_stat) == 136, "vinfo_stat ABI changed");
+_Static_assert(sizeof(struct in_sockinfo) == 80, "in_sockinfo ABI changed");
+_Static_assert(sizeof(struct tcp_sockinfo) == 120, "tcp_sockinfo ABI changed");
+_Static_assert(sizeof(struct un_sockinfo) == 528, "un_sockinfo ABI changed");
+_Static_assert(sizeof(struct socket_info) == 768, "socket_info ABI changed");
+_Static_assert(sizeof(struct socket_fdinfo) == 792, "socket_fdinfo ABI changed");
+_Static_assert(offsetof(struct socket_fdinfo, psi) == 24, "socket_fdinfo layout changed");
+_Static_assert(offsetof(struct socket_info, soi_family) == 160, "socket family layout changed");
+_Static_assert(offsetof(struct socket_info, soi_kind) == 232, "socket discriminator layout changed");
+_Static_assert(offsetof(struct socket_info, soi_proto) == 240, "socket union layout changed");
+_Static_assert(offsetof(struct in_sockinfo, insi_laddr) == 48, "IP address layout changed");
+int main(void) { return 0; }
