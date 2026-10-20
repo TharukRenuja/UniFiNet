@@ -32,11 +32,27 @@ fn nativeScopedAddressSnapshotIsBoundedAndPreservesLoopback() {
     assert_eq!(limited.records.len(), 1);
     assert_eq!(limited.truncated, snapshot.records.len() > 1);
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 #[test]
 fn missingScopedProviderIsExplicit() {
     assert_eq!(
         listScopedInterfaceAddresses(1).unwrap_err().kind(),
         std::io::ErrorKind::Unsupported
     );
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn nativeWindowsScopedAddressesRetainFamilyAndLimits() {
+    let result = listScopedInterfaceAddresses(16384).unwrap();
+    assert_eq!(result.provider, "windowsAdaptersUnicast");
+    assert!(!result.truncated);
+    assert!(
+        result
+            .records
+            .iter()
+            .all(|row| !row.name.is_empty() && row.address.is_ipv6() == row.scopeId.is_some())
+    );
+    let limited = listScopedInterfaceAddresses(1).unwrap();
+    assert!(limited.records.len() <= 1);
 }

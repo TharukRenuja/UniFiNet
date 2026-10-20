@@ -30,3 +30,8 @@ pub(crate) use counters::listInterfaceCounters;
 
 #[cfg(feature = "firewall")]
 pub(crate) mod firewall;
+
+#[cfg(any(feature = "systemDns", feature = "interfaces"))]
+mod adapters;
+#[cfg(feature = "interfaces")]
+pub(crate) mod addresses;

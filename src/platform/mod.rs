@@ -31,6 +31,7 @@ pub(crate) mod macos;
 mod macosDnsModel;
 #[cfg(all(
     any(
+        feature = "interfaces",
         feature = "systemDns",
         feature = "socketInfo",
         feature = "processInfo",

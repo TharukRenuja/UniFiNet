@@ -192,7 +192,7 @@ mod checks {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct scopedInterfaceAddress {
     pub name: String,
-    /// A separate native name-to-index lookup; not an atomic or persistent identity.
+    /// Native family-specific interface index; Linux uses a separate, potentially racy lookup.
     pub index: Option<u32>,
     pub address: IpAddr,
     /// Native IPv6 scope, including reported zero. None for IPv4 or unavailable data.
@@ -218,7 +218,11 @@ pub fn listScopedInterfaceAddresses(maxRecords: usize) -> io::Result<scopedInter
     {
         crate::platform::linux::addresses::listAddresses(maxRecords)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::windows::addresses::listAddresses(maxRecords)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
