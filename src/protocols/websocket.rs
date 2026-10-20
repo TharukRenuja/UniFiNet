@@ -12,6 +12,75 @@ pub fn boundedConfig() -> protocol::WebSocketConfig {
         .max_write_buffer_size(4 * 1024 * 1024)
 }
 
+/// Performs a blocking TLS/WebSocket upgrade on an already connected TCP socket.
+/// Requires a wss request and caller-created TLS config with its explicit crypto/trust policy.
+/// The native connector supplies the URI hostname to TLS; config owns verification policy.
+/// No default/global crypto provider is selected.
+/// Accepts absent or HTTP/1.1-only ALPN; HTTP/2/3 extended CONNECT is not this protocol.
+/// Uses boundedConfig and sets nonzero per-read/per-write timeouts, retained after success.
+/// This is not a whole-handshake deadline: crypto, scheduling and repeated reads can return late.
+/// Requires a worker and a blocking socket. Interrupted handshakes drop partial state instead
+/// of exposing a resumable connection. Errors release owned resources, not other socket clones.
+/// Does not dial, resolve, redirect, retry or authorize application messages.
+#[cfg(feature = "tls")]
+pub fn openSecureClient(
+    request: impl client::IntoClientRequest,
+    stream: std::net::TcpStream,
+    config: std::sync::Arc<crate::protocols::tls::rustls::ClientConfig>,
+    timeout: std::time::Duration,
+) -> std::io::Result<(
+    WebSocket<stream::MaybeTlsStream<std::net::TcpStream>>,
+    handshake::client::Response,
+)> {
+    use std::io;
+    if timeout.is_zero() || std::time::Instant::now().checked_add(timeout).is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Secure WebSocket timeout must be nonzero and representable",
+        ));
+    }
+    let request = request
+        .into_client_request()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    if request.uri().scheme_str() != Some("wss") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Secure WebSocket requires a wss request",
+        ));
+    }
+    if config
+        .alpn_protocols
+        .iter()
+        .any(|protocol| protocol != b"http/1.1")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "WebSocket upgrade requires absent or HTTP/1.1-only ALPN",
+        ));
+    }
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    match client_tls_with_config(
+        request,
+        stream,
+        Some(boundedConfig()),
+        Some(Connector::Rustls(config)),
+    ) {
+        Ok(connection) => Ok(connection),
+        Err(HandshakeError::Failure(error)) => {
+            let kind = match &error {
+                Error::Io(error) => error.kind(),
+                _ => io::ErrorKind::Other,
+            };
+            Err(io::Error::new(kind, error))
+        }
+        Err(HandshakeError::Interrupted(_)) => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Secure WebSocket handshake interrupted; partial stream released",
+        )),
+    }
+}
+
 /// Async handshakes on caller-owned connected streams. Transport authentication,
 /// server header policy, later message deadlines and application authorization stay explicit.
 #[cfg(feature = "websocketAsync")]
