@@ -16,3 +16,6 @@ pub mod quic;
 
 #[cfg(feature = "http3")]
 pub mod http3;
+
+#[cfg(feature = "localIpc")]
+pub mod local;

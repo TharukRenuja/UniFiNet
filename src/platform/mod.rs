@@ -115,3 +115,6 @@ mod addresses;
 #[cfg(all(test, feature = "interfaces", not(target_os = "macos")))]
 #[path = "macos/addresses.rs"]
 mod macosAddressModel;
+
+#[cfg(feature = "localIpc")]
+pub(crate) mod local;
