@@ -1,4 +1,4 @@
-//! Transient outbound endpoint blocking. Not application identity or persistent firewall policy.
+//! Transient outbound endpoint/subnet blocking. Not application identity or persistent firewall policy.
 #![allow(non_snake_case, non_camel_case_types)]
 use crate::system::socketProtocol;
 use std::{io, net::IpAddr};
@@ -7,6 +7,58 @@ pub struct endpointBlock {
     pub address: IpAddr,
     pub port: u16,
     pub protocol: socketProtocol,
+}
+/// Canonical destination subnet, destination port and transport, within the controller's native scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct subnetBlock {
+    pub network: IpAddr,
+    pub prefixLength: u8,
+    pub port: u16,
+    pub protocol: socketProtocol,
+}
+impl From<&endpointBlock> for subnetBlock {
+    fn from(rule: &endpointBlock) -> Self {
+        Self {
+            network: rule.address,
+            prefixLength: if rule.address.is_ipv4() { 32 } else { 128 },
+            port: rule.port,
+            protocol: rule.protocol,
+        }
+    }
+}
+/// Rejects host bits rather than silently widening an endpoint to a network.
+pub fn validateSubnetBlocks(rules: &[subnetBlock]) -> io::Result<()> {
+    if rules.len() > 256 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "At most 256 subnet blocks are permitted",
+        ));
+    }
+    for rule in rules {
+        let (value, width) = match rule.network {
+            IpAddr::V4(address) => (u128::from(u32::from(address)), 32u32),
+            IpAddr::V6(address) => (u128::from(address), 128u32),
+        };
+        if rule.port == 0 || u32::from(rule.prefixLength) > width {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid subnet prefix or destination port",
+            ));
+        }
+        let bits = width - u32::from(rule.prefixLength);
+        let hostMask = if bits == 128 {
+            u128::MAX
+        } else {
+            (1u128 << bits) - 1
+        };
+        if value & hostMask != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Subnet address contains nonzero host bits",
+            ));
+        }
+    }
+    Ok(())
 }
 /// Validates the entire replacement before native changes; an empty list removes this controller's blocks.
 pub fn validateEndpointBlocks(rules: &[endpointBlock]) -> io::Result<()> {
@@ -62,6 +114,14 @@ impl endpointBlocker {
     /// Validation errors leave existing blocks intact. No global allow verdict is supplied.
     pub fn replace(&mut self, rules: &[endpointBlock]) -> io::Result<()> {
         validateEndpointBlocks(rules)?;
+        let rules: Vec<_> = rules.iter().map(subnetBlock::from).collect();
+        self.replaceSubnets(&rules)
+    }
+    /// Replaces this controller's entire block set with canonical destination subnets.
+    /// /0 explicitly covers every address in that family; host prefixes preserve exact-address rules.
+    /// Validation leaves existing policy intact. Native scope, cleanup and failure semantics match replace.
+    pub fn replaceSubnets(&mut self, rules: &[subnetBlock]) -> io::Result<()> {
+        validateSubnetBlocks(rules)?;
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             self.native.replace(rules)
@@ -78,6 +138,48 @@ impl endpointBlocker {
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn canonicalSubnetValidationPreservesHostAndFamilyBoundaries() {
+        for (network, prefix, valid) in [
+            ("0.0.0.0", 0, true),
+            ("192.0.2.0", 24, true),
+            ("192.0.2.1", 24, false),
+            ("192.0.2.0", 23, true),
+            ("192.0.2.0", 22, false),
+            ("192.0.2.1", 32, true),
+            ("192.0.2.0", 33, false),
+            ("::", 0, true),
+            ("::1", 0, false),
+            ("2001:db8::", 64, true),
+            ("2001:db8::1", 64, false),
+            ("::", 127, true),
+            ("::1", 128, true),
+            ("::", 129, false),
+        ] {
+            let rule = subnetBlock {
+                network: network.parse().unwrap(),
+                prefixLength: prefix,
+                port: 65535,
+                protocol: socketProtocol::udp,
+            };
+            assert_eq!(validateSubnetBlocks(&[rule.clone()]).is_ok(), valid);
+            if valid {
+                let mut invalid = rule.clone();
+                invalid.port = 0;
+                assert!(validateSubnetBlocks(&[rule, invalid]).is_err());
+            }
+        }
+        let endpoint = endpointBlock {
+            address: "127.0.0.1".parse().unwrap(),
+            port: 443,
+            protocol: socketProtocol::tcp,
+        };
+        let host = subnetBlock::from(&endpoint);
+        assert_eq!(host.network, endpoint.address);
+        assert_eq!(host.prefixLength, 32);
+        assert!(validateSubnetBlocks(&vec![host; 257]).is_err());
+        validateSubnetBlocks(&[]).unwrap();
+    }
     #[test]
     fn validationIsUnprivilegedAndBounded() {
         let rule = endpointBlock {

@@ -1,6 +1,6 @@
 //! libnftables context with kernel-owned transient table; no subprocess command or persistent adoption.
 #![allow(non_snake_case, non_camel_case_types)]
-use crate::{control::firewall::endpointBlock, system::socketProtocol};
+use crate::{control::firewall::subnetBlock, system::socketProtocol};
 use serde_json::{Value, json};
 use std::{
     ffi::{CString, c_char, c_void},
@@ -119,19 +119,25 @@ fn createCommands(table: &str) -> String {
         "create table inet {table} {{ flags owner; }}; create chain inet {table} output {{ type filter hook output priority 0; policy accept; }}"
     )
 }
-fn replacement(table: &str, rules: &[endpointBlock]) -> Value {
+fn replacement(table: &str, rules: &[subnetBlock]) -> Value {
     let mut commands =
         vec![json!({"flush":{"chain":{"family":"inet","table":table,"name":"output"}}})];
     for rule in rules {
-        let ip = if rule.address.is_ipv4() { "ip" } else { "ip6" };
+        let ip = if rule.network.is_ipv4() { "ip" } else { "ip6" };
         let protocol = if rule.protocol == socketProtocol::tcp {
             "tcp"
         } else {
             "udp"
         };
+        let hostPrefix = if rule.network.is_ipv4() { 32 } else { 128 };
+        let destination = if rule.prefixLength == hostPrefix {
+            json!(rule.network.to_string())
+        } else {
+            json!({"prefix":{"addr":rule.network.to_string(),"len":rule.prefixLength}})
+        };
         commands.push(json!({"add":{"rule":{"family":"inet","table":table,"chain":"output","expr":[
             {"match":{"op":"==","left":{"meta":{"key":"l4proto"}},"right":protocol}},
-            {"match":{"op":"==","left":{"payload":{"protocol":ip,"field":"daddr"}},"right":rule.address.to_string()}},
+            {"match":{"op":"==","left":{"payload":{"protocol":ip,"field":"daddr"}},"right":destination}},
             {"match":{"op":"==","left":{"payload":{"protocol":protocol,"field":"dport"}},"right":rule.port}},
             {"drop":null}
         ]}}}));
@@ -168,7 +174,7 @@ impl nativeBlocker {
             namespace: identity,
         })
     }
-    pub(crate) fn replace(&mut self, rules: &[endpointBlock]) -> io::Result<()> {
+    pub(crate) fn replace(&mut self, rules: &[subnetBlock]) -> io::Result<()> {
         if namespace()? != self.namespace {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -192,12 +198,39 @@ impl nativeBlocker {
 mod checks {
     use super::*;
     #[test]
+    fn subnetJsonRetainsCanonicalFamilyAndPrefix() {
+        for (network, prefix) in [
+            ("192.0.2.0", 24),
+            ("2001:db8::", 64),
+            ("0.0.0.0", 0),
+            ("::", 0),
+        ] {
+            let rule = subnetBlock {
+                network: network.parse().unwrap(),
+                prefixLength: prefix,
+                port: 443,
+                protocol: socketProtocol::tcp,
+            };
+            let command = replacement("unifinetTest", &[rule]);
+            let expression = &command["nftables"][1]["add"]["rule"]["expr"][1]["match"];
+            assert_eq!(
+                expression["right"],
+                json!({"prefix":{"addr":network,"len":prefix}})
+            );
+            assert_eq!(
+                expression["left"]["payload"]["protocol"],
+                if network.contains(':') { "ip6" } else { "ip" }
+            );
+        }
+    }
+    #[test]
     fn commandsCannotTargetUnrelatedRules() {
         let create = createCommands("unifinetTest");
         assert!(create.contains("flags owner;"));
         assert!(!create.contains("persist"));
-        let rule = endpointBlock {
-            address: "::1".parse().unwrap(),
+        let rule = subnetBlock {
+            prefixLength: 128,
+            network: "::1".parse().unwrap(),
             port: 443,
             protocol: socketProtocol::tcp,
         };

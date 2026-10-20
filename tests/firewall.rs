@@ -256,6 +256,112 @@ mod native {
     }
     #[test]
     #[ignore = "Explicit isolated user/network namespace only; never a host firewall test"]
+    fn isolatedSubnetTargetsRetainFamilyScopeAndLegacyHosts() {
+        use unifinet::control::firewall::subnetBlock;
+        requireIsolated();
+        assert!(ownedTables().is_empty());
+        for address in ["2001:db8:1::1/64", "2001:db8:1::2/64", "2001:db8:2::1/64"] {
+            assert!(
+                Command::new("ip")
+                    .args(["-6", "addr", "add", address, "dev", "lo", "nodad"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let first = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = first.local_addr().unwrap().port();
+        let second = UdpSocket::bind(("127.0.0.2", port)).unwrap();
+        let outside = UdpSocket::bind(("127.0.1.1", port)).unwrap();
+        let first6 = UdpSocket::bind(("2001:db8:1::1", port)).unwrap();
+        let second6 = UdpSocket::bind(("2001:db8:1::2", port)).unwrap();
+        let outside6 = UdpSocket::bind(("2001:db8:2::1", port)).unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let sender6 = UdpSocket::bind("[2001:db8:1::1]:0").unwrap();
+        for receiver in [&first, &second, &outside, &first6, &second6, &outside6] {
+            receiver
+                .set_read_timeout(Some(Duration::from_millis(100)))
+                .unwrap();
+        }
+        for receiver in [&first, &second, &outside] {
+            probe(&sender, receiver, false);
+        }
+        for receiver in [&first6, &second6, &outside6] {
+            probe(&sender6, receiver, false);
+        }
+        let mut controller = createTransientBlocker().unwrap();
+        let rule = subnetBlock {
+            network: "127.0.0.0".parse().unwrap(),
+            prefixLength: 24,
+            port,
+            protocol: socketProtocol::udp,
+        };
+        let rule6 = subnetBlock {
+            network: "2001:db8:1::".parse().unwrap(),
+            prefixLength: 64,
+            port,
+            protocol: socketProtocol::udp,
+        };
+        controller
+            .replaceSubnets(&[rule.clone(), rule6.clone()])
+            .unwrap();
+        for receiver in [&first, &second] {
+            probe(&sender, receiver, true);
+        }
+        for receiver in [&first6, &second6] {
+            probe(&sender6, receiver, true);
+        }
+        probe(&sender, &outside, false);
+        probe(&sender6, &outside6, false);
+        let tcp = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        assert!(
+            TcpStream::connect_timeout(&tcp.local_addr().unwrap(), Duration::from_secs(1)).is_ok()
+        );
+        let mut invalid = rule.clone();
+        invalid.network = "127.0.0.1".parse().unwrap();
+        assert!(controller.replaceSubnets(&[rule.clone(), invalid]).is_err());
+        probe(&sender, &first, true);
+        probe(&sender6, &first6, true);
+        let all4 = subnetBlock {
+            network: "0.0.0.0".parse().unwrap(),
+            prefixLength: 0,
+            ..rule
+        };
+        controller.replaceSubnets(&[all4]).unwrap();
+        for receiver in [&first, &second, &outside] {
+            probe(&sender, receiver, true);
+        }
+        for receiver in [&first6, &second6, &outside6] {
+            probe(&sender6, receiver, false);
+        }
+        let all6 = subnetBlock {
+            network: "::".parse().unwrap(),
+            prefixLength: 0,
+            ..rule6
+        };
+        controller.replaceSubnets(&[all6]).unwrap();
+        for receiver in [&first6, &second6, &outside6] {
+            probe(&sender6, receiver, true);
+        }
+        for receiver in [&first, &second, &outside] {
+            probe(&sender, receiver, false);
+        }
+        controller
+            .replace(&[endpointBlock {
+                address: "127.0.0.1".parse().unwrap(),
+                port,
+                protocol: socketProtocol::udp,
+            }])
+            .unwrap();
+        probe(&sender, &first, true);
+        probe(&sender, &second, false);
+        probe(&sender6, &first6, false);
+        drop(controller);
+        awaitCleanup();
+        probe(&sender, &first, false);
+    }
+    #[test]
+    #[ignore = "Explicit isolated user/network namespace only; never a host firewall test"]
     fn isolatedControllersRemainIndependent() {
         requireIsolated();
         assert!(ownedTables().is_empty());
@@ -347,6 +453,81 @@ mod windowsNative {
             assert_eq!(sent.unwrap(), 5);
             assert_eq!(read.unwrap().0, 5);
         }
+    }
+    #[test]
+    #[ignore = "Requires administrator in a disposable Windows VM; explicitly changes temporary loopback subnet filters"]
+    fn temporarySubnetLifecycle() {
+        use unifinet::control::firewall::subnetBlock;
+        assert_eq!(
+            std::env::var("unifinetFirewallProof").as_deref(),
+            Ok("disposableWindows")
+        );
+        let first = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = first.local_addr().unwrap().port();
+        let second = UdpSocket::bind(("127.0.0.2", port)).unwrap();
+        let outside = UdpSocket::bind(("127.0.1.1", port)).unwrap();
+        let receiver6 = UdpSocket::bind(("::1", port)).unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let sender6 = UdpSocket::bind("[::1]:0").unwrap();
+        for receiver in [&first, &second, &outside, &receiver6] {
+            receiver
+                .set_read_timeout(Some(Duration::from_millis(150)))
+                .unwrap();
+        }
+        for receiver in [&first, &second, &outside] {
+            probe(&sender, receiver, false);
+        }
+        probe(&sender6, &receiver6, false);
+        let mut controller = createTransientBlocker().unwrap();
+        let rule = subnetBlock {
+            network: "127.0.0.0".parse().unwrap(),
+            prefixLength: 24,
+            port,
+            protocol: socketProtocol::udp,
+        };
+        controller.replaceSubnets(&[rule.clone()]).unwrap();
+        probe(&sender, &first, true);
+        probe(&sender, &second, true);
+        probe(&sender, &outside, false);
+        probe(&sender6, &receiver6, false);
+        let mut invalid = rule.clone();
+        invalid.network = "127.0.0.1".parse().unwrap();
+        assert!(controller.replaceSubnets(&[invalid]).is_err());
+        probe(&sender, &first, true);
+        controller
+            .replaceSubnets(&[subnetBlock {
+                network: "0.0.0.0".parse().unwrap(),
+                prefixLength: 0,
+                ..rule
+            }])
+            .unwrap();
+        for receiver in [&first, &second, &outside] {
+            probe(&sender, receiver, true);
+        }
+        probe(&sender6, &receiver6, false);
+        controller
+            .replaceSubnets(&[subnetBlock {
+                network: "::".parse().unwrap(),
+                prefixLength: 127,
+                port,
+                protocol: socketProtocol::udp,
+            }])
+            .unwrap();
+        probe(&sender6, &receiver6, true);
+        probe(&sender, &first, false);
+        controller
+            .replaceSubnets(&[subnetBlock {
+                network: "::".parse().unwrap(),
+                prefixLength: 0,
+                port,
+                protocol: socketProtocol::udp,
+            }])
+            .unwrap();
+        probe(&sender6, &receiver6, true);
+        probe(&sender, &first, false);
+        drop(controller);
+        probe(&sender6, &receiver6, false);
+        probe(&sender, &first, false);
     }
     #[test]
     #[ignore = "Requires administrator in a disposable Windows VM; explicitly changes temporary loopback filters"]

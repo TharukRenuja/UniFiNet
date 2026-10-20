@@ -1,6 +1,6 @@
 //! Local WFP dynamic-session endpoint blocks. No persistent objects, elevation or policy enumeration.
 #![allow(non_snake_case, non_camel_case_types)]
-use crate::{control::firewall::endpointBlock, system::socketProtocol};
+use crate::{control::firewall::subnetBlock, system::socketProtocol};
 use std::{
     ffi::c_void,
     io,
@@ -51,11 +51,38 @@ impl Drop for engine {
     }
 }
 fn withFilter(
-    rule: &endpointBlock,
+    rule: &subnetBlock,
     action: impl FnOnce(&FWPM_FILTER0) -> io::Result<u64>,
 ) -> io::Result<u64> {
     let mut address6 = FWP_BYTE_ARRAY16::default();
-    let address = match rule.address {
+    let mut prefix4 = FWP_V4_ADDR_AND_MASK::default();
+    let mut prefix6 = FWP_V6_ADDR_AND_MASK::default();
+
+    let address = match rule.network {
+        IpAddr::V4(address) if rule.prefixLength < 32 => {
+            prefix4.addr = u32::from_be_bytes(address.octets());
+            prefix4.mask = if rule.prefixLength == 0 {
+                0
+            } else {
+                u32::MAX << (32 - rule.prefixLength)
+            };
+            FWP_CONDITION_VALUE0 {
+                r#type: FWP_V4_ADDR_MASK,
+                Anonymous: FWP_CONDITION_VALUE0_0 {
+                    v4AddrMask: &mut prefix4,
+                },
+            }
+        }
+        IpAddr::V6(address) if rule.prefixLength < 128 => {
+            prefix6.addr = address.octets();
+            prefix6.prefixLength = rule.prefixLength;
+            FWP_CONDITION_VALUE0 {
+                r#type: FWP_V6_ADDR_MASK,
+                Anonymous: FWP_CONDITION_VALUE0_0 {
+                    v6AddrMask: &mut prefix6,
+                },
+            }
+        }
         IpAddr::V4(address) => FWP_CONDITION_VALUE0 {
             r#type: FWP_UINT32,
             Anonymous: FWP_CONDITION_VALUE0_0 {
@@ -106,7 +133,7 @@ fn withFilter(
         .collect();
     let mut filter = FWPM_FILTER0::default();
     filter.displayData.name = name.as_mut_ptr();
-    filter.layerKey = if rule.address.is_ipv4() {
+    filter.layerKey = if rule.network.is_ipv4() {
         FWPM_LAYER_ALE_AUTH_CONNECT_V4
     } else {
         FWPM_LAYER_ALE_AUTH_CONNECT_V6
@@ -148,7 +175,7 @@ impl nativeBlocker {
             filters: Vec::new(),
         })
     }
-    pub(crate) fn replace(&mut self, rules: &[endpointBlock]) -> io::Result<()> {
+    pub(crate) fn replace(&mut self, rules: &[subnetBlock]) -> io::Result<()> {
         requireNonImpersonated()?;
         let handle = self
             .engine
@@ -203,13 +230,50 @@ mod checks {
         }
     }
     #[test]
+    fn subnetSelectorsUseHostOrderMasksAndNativeIpv6Prefix() {
+        for (network, prefix) in [
+            ("192.0.2.0", 24),
+            ("0.0.0.0", 0),
+            ("2001:db8::", 64),
+            ("::", 0),
+        ] {
+            let rule = subnetBlock {
+                network: network.parse().unwrap(),
+                prefixLength: prefix,
+                port: 443,
+                protocol: socketProtocol::tcp,
+            };
+            withFilter(&rule, |filter| {
+                let condition = unsafe { &*filter.filterCondition };
+                assert_eq!(condition.matchType, FWP_MATCH_EQUAL);
+                match rule.network {
+                    IpAddr::V4(address) => {
+                        assert_eq!(condition.conditionValue.r#type, FWP_V4_ADDR_MASK);
+                        let mask = unsafe { &*condition.conditionValue.Anonymous.v4AddrMask };
+                        assert_eq!(mask.addr, u32::from_be_bytes(address.octets()));
+                        assert_eq!(mask.mask, if prefix == 0 { 0 } else { 0xffffff00 });
+                    }
+                    IpAddr::V6(address) => {
+                        assert_eq!(condition.conditionValue.r#type, FWP_V6_ADDR_MASK);
+                        let mask = unsafe { &*condition.conditionValue.Anonymous.v6AddrMask };
+                        assert_eq!(mask.addr, address.octets());
+                        assert_eq!(mask.prefixLength, prefix);
+                    }
+                }
+                Ok(1)
+            })
+            .unwrap();
+        }
+    }
+    #[test]
     fn nativeSelectorsHaveExactTypesAndNoPersistentFlags() {
         for (address, protocol) in [
             ("127.0.0.2", socketProtocol::tcp),
             ("2001:db8::1234", socketProtocol::udp),
         ] {
-            let rule = endpointBlock {
-                address: address.parse().unwrap(),
+            let rule = subnetBlock {
+                prefixLength: if address.contains(':') { 128 } else { 32 },
+                network: address.parse().unwrap(),
                 port: 443,
                 protocol,
             };
@@ -222,7 +286,7 @@ mod checks {
                 );
                 assert_eq!(
                     filter.layerKey.number(),
-                    if rule.address.is_ipv4() {
+                    if rule.network.is_ipv4() {
                         FWPM_LAYER_ALE_AUTH_CONNECT_V4
                     } else {
                         FWPM_LAYER_ALE_AUTH_CONNECT_V6
@@ -263,7 +327,7 @@ mod checks {
                         17
                     }
                 );
-                match rule.address {
+                match rule.network {
                     IpAddr::V4(_) => {
                         assert_eq!(conditions[0].conditionValue.r#type, FWP_UINT32);
                         assert_eq!(
