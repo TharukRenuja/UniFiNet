@@ -36,6 +36,18 @@ fn startMarker(
         basis: "macosBsdStartMicroseconds",
     })
 }
+fn imageBytes(buffer: &[u8], length: i32) -> io::Result<&[u8]> {
+    let length = usize::try_from(length)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Negative image length"))?;
+    if length == 0 || length >= buffer.len() || buffer[length] != 0 || buffer[..length].contains(&0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid native process image length or terminator",
+        ));
+    }
+    Ok(&buffer[..length])
+}
 #[cfg(target_os = "macos")]
 mod native {
     use super::*;
@@ -68,6 +80,49 @@ mod native {
         Ok(())
     }
     impl pinnedProcess {
+        pub(crate) fn image(
+            &self,
+            identity: &processIdentity,
+        ) -> io::Result<crate::system::processes::processImage> {
+            use std::os::unix::ffi::OsStringExt;
+            if readStart(self.processId)? != identity.start {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Process start changed",
+                ));
+            }
+            let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+            unsafe {
+                *libc::__error() = 0;
+            }
+            let length = unsafe {
+                libc::proc_pidpath(
+                    self.processId as i32,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len() as u32,
+                )
+            };
+            if length <= 0 {
+                let error = io::Error::last_os_error();
+                return Err(if error.raw_os_error() == Some(0) {
+                    invalid("Native image unavailable without an error")
+                } else {
+                    error
+                });
+            }
+            let bytes = imageBytes(&buffer, length)?.to_vec();
+            if readStart(self.processId)? != identity.start || !self.isRunning()? {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Process changed during image query",
+                ));
+            }
+            Ok(crate::system::processes::processImage {
+                identity: identity.clone(),
+                path: std::ffi::OsString::from_vec(bytes).into(),
+                provider: "macosProcPidPath",
+            })
+        }
         pub(crate) fn isRunning(&self) -> io::Result<bool> {
             let mut exited = self
                 .exited
@@ -281,6 +336,19 @@ pub(crate) use native::{openProcess, pinnedProcess};
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn imageBytesRequireNativeLengthAndPreserveNonUtf8() {
+        assert_eq!(imageBytes(b"/tmp/\xff\0", 6).unwrap(), b"/tmp/\xff");
+        for (buffer, length) in [
+            (b"x\0".as_slice(), 0),
+            (b"x\0", 2),
+            (b"x", 1),
+            (b"a\0b\0", 3),
+            (b"x\0", -1),
+        ] {
+            assert!(imageBytes(buffer, length).is_err());
+        }
+    }
     #[test]
     fn startMarkersRetainNativePrecisionAndValidateFields() {
         let marker = startMarker(12, 12, false, 123, 456).unwrap();

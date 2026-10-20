@@ -1,16 +1,73 @@
 //! pidfd lifetime identity with bounded kernel procfs start-marker reads.
 #![allow(non_snake_case, non_camel_case_types)]
-use crate::system::processes::{processIdentity, processStart};
+use crate::system::processes::{processIdentity, processImage, processStart};
 use std::{
     fs::File,
     io::{self, Read},
     mem::MaybeUninit,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::unix::ffi::OsStringExt,
 };
 pub(crate) struct pinnedProcess {
     descriptor: OwnedFd,
 }
 impl pinnedProcess {
+    pub(crate) fn image(&self, identity: &processIdentity) -> io::Result<processImage> {
+        let info = format!("/proc/self/fdinfo/{}", self.descriptor.as_raw_fd());
+        checkTarget(&readProc(&info)?, identity.processId)?;
+        let directory = File::open(format!("/proc/{}", identity.processId))?;
+        requireProcfs(&directory)?;
+        let readStart = || -> io::Result<u64> {
+            let descriptor = unsafe {
+                libc::openat(
+                    directory.as_raw_fd(),
+                    c"stat".as_ptr(),
+                    libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                )
+            };
+            if descriptor < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            parseStart(
+                &readProcFile(unsafe { File::from_raw_fd(descriptor) })?,
+                identity.processId,
+            )
+        };
+        if readStart()? != identity.start.value {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Process start changed",
+            ));
+        }
+        let mut bytes = vec![0u8; 65536];
+        let length = unsafe {
+            libc::readlinkat(
+                directory.as_raw_fd(),
+                c"exe".as_ptr(),
+                bytes.as_mut_ptr().cast(),
+                bytes.len(),
+            )
+        };
+        if length < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if length == 0 || length as usize >= bytes.len() {
+            return Err(invalid("Native executable link empty or truncated"));
+        }
+        bytes.truncate(length as usize);
+        if readStart()? != identity.start.value || !self.isRunning()? {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Process changed during image query",
+            ));
+        }
+        checkTarget(&readProc(&info)?, identity.processId)?;
+        Ok(processImage {
+            identity: identity.clone(),
+            path: std::ffi::OsString::from_vec(bytes).into(),
+            provider: "linuxProcfsExeLink",
+        })
+    }
     pub(crate) fn isRunning(&self) -> io::Result<bool> {
         loop {
             let mut descriptor = libc::pollfd {
@@ -100,7 +157,9 @@ fn checkTarget(bytes: &[u8], processId: u32) -> io::Result<()> {
     Ok(())
 }
 fn readProc(path: &str) -> io::Result<Vec<u8>> {
-    let file = File::open(path)?;
+    readProcFile(File::open(path)?)
+}
+fn requireProcfs(file: &File) -> io::Result<()> {
     let mut info = MaybeUninit::<libc::statfs>::uninit();
     if unsafe { libc::fstatfs(file.as_raw_fd(), info.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
@@ -108,6 +167,10 @@ fn readProc(path: &str) -> io::Result<Vec<u8>> {
     if unsafe { info.assume_init() }.f_type != libc::PROC_SUPER_MAGIC {
         return Err(invalid("Process metadata is not from procfs"));
     }
+    Ok(())
+}
+fn readProcFile(file: File) -> io::Result<Vec<u8>> {
+    requireProcfs(&file)?;
     let mut bytes = Vec::new();
     file.take(65537).read_to_end(&mut bytes)?;
     if bytes.len() > 65536 {

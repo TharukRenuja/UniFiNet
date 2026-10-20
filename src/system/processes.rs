@@ -12,6 +12,13 @@ pub struct processIdentity {
     pub processId: u32,
     pub start: processStart,
 }
+/// Native executable-path snapshot, not an immutable image or trusted application identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct processImage {
+    pub identity: processIdentity,
+    pub path: std::path::PathBuf,
+    pub provider: &'static str,
+}
 /// Retains a native lifetime handle/exit monitor; copying identity data does not retain it.
 pub struct processHandle {
     identity: processIdentity,
@@ -23,6 +30,36 @@ pub struct processHandle {
     native: crate::platform::macos::pinnedProcess,
 }
 impl processHandle {
+    /// Reads native executable location with lifetime checks. Exec/rename/deletion can change it
+    /// without changing process start identity. No canonicalization, file opening, hashing or execution
+    /// of the returned path is performed; permissions and native availability errors remain explicit.
+    pub fn image(&self) -> io::Result<processImage> {
+        if !self.isRunning()? {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Process has exited",
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.native.image(&self.identity)
+        }
+        #[cfg(target_os = "windows")]
+        {
+            self.native.image(&self.identity)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.native.image(&self.identity)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Process image backend unavailable",
+            ))
+        }
+    }
     pub fn identity(&self) -> &processIdentity {
         &self.identity
     }

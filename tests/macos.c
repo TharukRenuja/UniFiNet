@@ -5,6 +5,9 @@
 #include <net/route.h>
 #include <net/if_dl.h>
 #include <netinet/in.h>
+#include <libproc.h>
+_Static_assert(PROC_PIDPATHINFO_MAXSIZE == 4096, "proc_pidpath buffer ABI changed");
+_Static_assert(_Generic(&proc_pidpath, int (*)(int, void *, uint32_t): 1, default: 0), "proc_pidpath signature changed");
 _Static_assert(sizeof(struct proc_fileinfo) == 24, "proc_fileinfo ABI changed");
 _Static_assert(sizeof(struct vinfo_stat) == 136, "vinfo_stat ABI changed");
 _Static_assert(sizeof(struct in_sockinfo) == 80, "in_sockinfo ABI changed");

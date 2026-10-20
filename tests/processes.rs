@@ -32,6 +32,16 @@ mod native {
         let repeated = openProcess(std::process::id()).unwrap();
         assert_eq!(process.identity(), repeated.identity());
         assert!(process.identity().start.unitsPerSecond > 0);
+        let image = process.image().unwrap();
+        assert_eq!(&image.identity, process.identity());
+        assert!(!image.path.as_os_str().is_empty());
+        assert!(image.path.is_absolute());
+        #[cfg(target_os = "linux")]
+        assert_eq!(image.provider, "linuxProcfsExeLink");
+        #[cfg(target_os = "windows")]
+        assert_eq!(image.provider, "windowsWin32ProcessImage");
+        #[cfg(target_os = "macos")]
+        assert_eq!(image.provider, "macosProcPidPath");
         #[cfg(target_os = "linux")]
         assert_eq!(process.identity().start.basis, "linuxProcStartTicks");
         #[cfg(target_os = "windows")]
@@ -52,15 +62,116 @@ mod native {
         let process = openProcess(child.0.id()).unwrap();
         let identity = process.identity().clone();
         assert!(process.isRunning().unwrap());
+        assert!(!process.image().unwrap().path.as_os_str().is_empty());
         child.0.kill().unwrap();
         child.0.wait().unwrap();
         assert!(!process.isRunning().unwrap());
         assert!(!process.isRunning().unwrap());
         assert_eq!(process.identity(), &identity);
+        assert_eq!(process.image().unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn imageChangesAcrossExecAndRetainsDeletedLinkText() {
+        use std::{
+            fs,
+            io::{BufRead, Write},
+            os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+            time::{Instant, SystemTime, UNIX_EPOCH},
+        };
+        #[allow(non_camel_case_types)]
+        struct imageDirectory(std::path::PathBuf);
+        impl Drop for imageDirectory {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let folder = std::env::temp_dir().join(format!(
+            "unifinet-image-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+        let folder = imageDirectory(folder);
+        let imagePath = folder.0.join("image");
+        fs::copy(std::env::current_exe().unwrap(), &imagePath).unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "native::childFixture",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("unifinetProcessFixture", "exec")
+            .env("unifinetProcessImage", &imagePath)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut child = childGuard(child);
+        let (ready, wait) = std::sync::mpsc::channel();
+        let output = child.0.stdout.take().unwrap();
+        let reader = std::thread::spawn(move || {
+            for line in std::io::BufReader::new(output).lines() {
+                if line.unwrap().contains("unifinetImageReady") {
+                    let _ = ready.send(());
+                }
+            }
+        });
+        wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        let process = openProcess(child.0.id()).unwrap();
+        let identity = process.identity().clone();
+        assert_ne!(process.image().unwrap().path, imagePath);
+        child
+            .0
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"exec\n")
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            if process.image().is_ok_and(|image| image.path == imagePath) {
+                break;
+            }
+            assert!(Instant::now() < until, "Native image did not reflect exec");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(openProcess(child.0.id()).unwrap().identity(), &identity);
+        fs::remove_file(&imagePath).unwrap();
+        assert!(
+            process
+                .image()
+                .unwrap()
+                .path
+                .as_os_str()
+                .as_bytes()
+                .ends_with(b" (deleted)")
+        );
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        reader.join().unwrap();
+        assert_eq!(process.image().unwrap_err().kind(), io::ErrorKind::NotFound);
     }
     #[test]
     #[ignore = "Internal child fixture selected only by the lifecycle test"]
     fn childFixture() {
+        #[cfg(target_os = "linux")]
+        if std::env::var("unifinetProcessFixture").as_deref() == Ok("exec") {
+            use std::{io::Write, os::unix::process::CommandExt};
+            println!("unifinetImageReady");
+            std::io::stdout().flush().unwrap();
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            let error = Command::new(std::env::var_os("unifinetProcessImage").unwrap())
+                .args(["--exact", "native::childFixture", "--ignored"])
+                .env("unifinetProcessFixture", "1")
+                .exec();
+            panic!("Controlled exec fixture failed: {error}");
+        }
         if std::env::var("unifinetProcessFixture").as_deref() == Ok("1") {
             std::thread::sleep(Duration::from_secs(30));
         }
