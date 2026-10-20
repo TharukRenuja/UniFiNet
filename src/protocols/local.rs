@@ -1,5 +1,5 @@
 //! Local byte-stream clients. Transport connection does not authenticate a peer.
-#![allow(non_snake_case)]
+#![allow(non_snake_case, non_camel_case_types)]
 #[cfg(any(unix, windows))]
 pub use crate::platform::local::localStream;
 use std::{
@@ -47,4 +47,41 @@ pub async fn connectLocal(path: &Path, timeout: Duration) -> io::Result<localStr
         return Err(expired());
     }
     result.map_err(|_| expired())?
+}
+
+/// Native evidence on an established local transport, not action authorization,
+/// a retained process identity, the current writer's credentials, or executable identity.
+/// Credentials can describe connection/listener creation; transferred handles and PID reuse
+/// prevent attributing every later message to that process. Namespace scope remains native.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum localPeer {
+    unixCredentials {
+        userId: u32,
+        groupId: u32,
+        processId: Option<u32>,
+    },
+    windowsPipeServerProcess {
+        processId: u32,
+    },
+    windowsPipeClientProcess {
+        processId: u32,
+    },
+}
+
+/// Reads native peer evidence from a connected localStream without trusting message fields.
+/// Unix works on either connected end. Windows localStream is the client end, so this
+/// reports server PID evidence only; no Windows user/token/signing identity is inferred.
+/// This synchronous native query may block; native failures remain errors.
+#[cfg(any(unix, windows))]
+pub fn inspectLocalPeer(stream: &localStream) -> io::Result<localPeer> {
+    crate::platform::local::inspectPeer(stream)
+}
+
+/// Reads native client PID evidence on a connected Windows server pipe instance.
+/// No impersonation, token access, process opening or authorization is performed.
+/// Caller must reject remote clients in its server configuration; PID evidence alone
+/// does not establish locality or identity continuity.
+#[cfg(windows)]
+pub fn inspectLocalClient(stream: &named_pipe::NamedPipeServer) -> io::Result<localPeer> {
+    crate::platform::local::inspectClient(stream)
 }

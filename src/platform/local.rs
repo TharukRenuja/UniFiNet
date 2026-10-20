@@ -85,3 +85,71 @@ mod tests {
         validatePipeName(&name).unwrap();
     }
 }
+
+#[cfg(unix)]
+pub(crate) fn inspectPeer(stream: &localStream) -> io::Result<crate::protocols::local::localPeer> {
+    let native = stream.peer_cred()?;
+    let processId = match native.pid() {
+        Some(value) if value < 0 => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Native peer PID is negative",
+            ));
+        }
+        Some(0) | None => None,
+        Some(value) => Some(value as u32),
+    };
+    Ok(crate::protocols::local::localPeer::unixCredentials {
+        userId: native.uid(),
+        groupId: native.gid(),
+        processId,
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn inspectPeer(stream: &localStream) -> io::Result<crate::protocols::local::localPeer> {
+    use std::os::windows::io::AsRawHandle;
+    let mut processId = 0;
+    // The borrowed owned stream keeps the native pipe handle valid for this query.
+    if unsafe {
+        windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId(
+            stream.as_raw_handle(),
+            &mut processId,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if processId == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Native server PID is zero",
+        ));
+    }
+    Ok(crate::protocols::local::localPeer::windowsPipeServerProcess { processId })
+}
+
+#[cfg(windows)]
+pub(crate) fn inspectClient(
+    stream: &tokio::net::windows::named_pipe::NamedPipeServer,
+) -> io::Result<crate::protocols::local::localPeer> {
+    use std::os::windows::io::AsRawHandle;
+    let mut processId = 0;
+    // Only the connected server-side handle is accepted, without impersonation.
+    if unsafe {
+        windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId(
+            stream.as_raw_handle(),
+            &mut processId,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if processId == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Native client PID is zero",
+        ));
+    }
+    Ok(crate::protocols::local::localPeer::windowsPipeClientProcess { processId })
+}

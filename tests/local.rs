@@ -2,7 +2,7 @@
 #![allow(non_snake_case, non_camel_case_types)]
 use std::{io, path::Path, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use unifinet::protocols::local::connectLocal;
+use unifinet::protocols::local::{connectLocal, inspectLocalPeer, localPeer};
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -51,6 +51,23 @@ mod unix {
             let listener = UnixListener::bind(&path).unwrap();
             let mut client = connectLocal(&path, Duration::from_secs(1)).await.unwrap();
             let (mut server, _) = listener.accept().await.unwrap();
+            for stream in [&client, &server] {
+                let localPeer::unixCredentials {
+                    userId,
+                    groupId,
+                    processId,
+                } = inspectLocalPeer(stream).unwrap()
+                else {
+                    panic!("Wrong native peer basis");
+                };
+                let native = stream.peer_cred().unwrap();
+                assert_eq!(userId, native.uid());
+                assert_eq!(groupId, native.gid());
+                #[cfg(target_os = "linux")]
+                assert_eq!(processId, Some(std::process::id()));
+                #[cfg(not(target_os = "linux"))]
+                let _ = processId;
+            }
             let mut data = [0; 4];
             assert!(
                 tokio::time::timeout(Duration::from_millis(20), server.read(&mut data))
@@ -111,6 +128,100 @@ mod unix {
             assert!(error.raw_os_error().is_some());
         });
     }
+    struct childGuard(std::process::Child);
+    impl Drop for childGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    #[test]
+    fn peerEvidenceIgnoresClaimedMessageIdentity() {
+        runtime().block_on(async {
+            let directory = fixtureDirectory::create();
+            let path = directory.endpoint();
+            let listener = UnixListener::bind(&path).unwrap();
+            let mut child = childGuard(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "unix::peerProcessFixture",
+                        "--ignored",
+                        "--nocapture",
+                    ])
+                    .env("unifinetLocalPeerFixture", &path)
+                    .env("unifinetLocalParentPid", std::process::id().to_string())
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+            let (mut peer, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut claimedPid = [0; 4];
+            tokio::time::timeout(Duration::from_secs(3), peer.read_exact(&mut claimedPid))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(u32::from_be_bytes(claimedPid), 0);
+            let localPeer::unixCredentials {
+                userId, processId, ..
+            } = inspectLocalPeer(&peer).unwrap()
+            else {
+                panic!("Wrong peer basis");
+            };
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(userId, std::fs::metadata(&directory.0).unwrap().uid());
+            #[cfg(target_os = "linux")]
+            assert_eq!(processId, Some(child.0.id()));
+            #[cfg(not(target_os = "linux"))]
+            let _ = processId;
+            let beforeExit = inspectLocalPeer(&peer).unwrap();
+            peer.write_all(&[7]).await.unwrap();
+            assert!(child.0.wait().unwrap().success());
+            assert_eq!(inspectLocalPeer(&peer).unwrap(), beforeExit);
+            assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
+        });
+    }
+    #[test]
+    #[ignore = "internal bounded child fixture; invoked by peer evidence test"]
+    fn peerProcessFixture() {
+        runtime().block_on(async {
+            let path =
+                std::env::var_os("unifinetLocalPeerFixture").expect("Fixture endpoint required");
+            let mut stream = connectLocal(Path::new(&path), Duration::from_secs(3))
+                .await
+                .unwrap();
+            let localPeer::unixCredentials { processId, .. } = inspectLocalPeer(&stream).unwrap()
+            else {
+                panic!("Wrong peer basis");
+            };
+            #[cfg(target_os = "linux")]
+            assert_eq!(
+                processId,
+                Some(
+                    std::env::var("unifinetLocalParentPid")
+                        .unwrap()
+                        .parse()
+                        .unwrap()
+                )
+            );
+            #[cfg(not(target_os = "linux"))]
+            let _ = processId;
+            // A forged message PID must never override credentials from the transport.
+            stream.write_all(&0u32.to_be_bytes()).await.unwrap();
+            let mut command = [0];
+            tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut command))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(command, [7]);
+        });
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn pendingConnectionDropsAndLateResultIsRejected() {
@@ -190,6 +301,18 @@ mod windows {
                 .unwrap();
             let mut client = connectLocal(&path, Duration::from_secs(1)).await.unwrap();
             server.connect().await.unwrap();
+            assert_eq!(
+                inspectLocalPeer(&client).unwrap(),
+                localPeer::windowsPipeServerProcess {
+                    processId: std::process::id()
+                }
+            );
+            assert_eq!(
+                unifinet::protocols::local::inspectLocalClient(&server).unwrap(),
+                localPeer::windowsPipeClientProcess {
+                    processId: std::process::id()
+                }
+            );
             let busy = connectLocal(&path, Duration::from_secs(1))
                 .await
                 .unwrap_err();
