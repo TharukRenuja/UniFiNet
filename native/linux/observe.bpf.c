@@ -48,6 +48,7 @@ struct {
 } missedUpdates SEC(".maps");
 
 #include "counters.h"
+#include "ipv6.h"
 
 // Requested destinations are independent of socket counters: one UDP socket may have many peers.
 struct destinationKey {
@@ -237,7 +238,8 @@ static __always_inline void recordTuple(struct __sk_buff *context, __u64 cookie,
         key.family = 10;
         key.protocol = header[6];
         offset = 40;
-        // Extension headers are explicitly unsupported rather than guessed past.
+        if (skipIpv6Extensions(context, &offset, &key.protocol))
+            goto unavailable;
         if (outbound) {
             __builtin_memcpy(key.localAddress, header + 8, 16);
             __builtin_memcpy(key.remoteAddress, header + 24, 16);

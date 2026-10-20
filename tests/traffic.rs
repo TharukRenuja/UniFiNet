@@ -10,6 +10,15 @@ fn publicObserverRejectsNonCgroupBeforeLoading() {
 #[cfg(target_os = "linux")]
 #[test]
 fn nativeCounterHelperRejectsMissingSocketAndReportsMapFailure() {
+    checkNativeHelper("counters");
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn nativeIpv6ExtensionTraversalIsBounded() {
+    checkNativeHelper("ipv6");
+}
+#[cfg(target_os = "linux")]
+fn checkNativeHelper(source: &str) {
     use std::os::unix::fs::DirBuilderExt;
     let folder = std::env::temp_dir().join(format!(
         "unifinet-counter-check-{}-{}",
@@ -26,7 +35,7 @@ fn nativeCounterHelperRejectsMissingSocketAndReportsMapFailure() {
     let output = folder.join("check");
     let compiled = std::process::Command::new("clang")
         .args(["-O2", "-Wall", "-Wextra", "-Werror"])
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/counters.c"))
+        .arg(format!("{}/tests/{source}.c", env!("CARGO_MANIFEST_DIR")))
         .arg("-o")
         .arg(&output)
         .output()
@@ -120,6 +129,41 @@ fn dedicatedCgroupObservation() {
         drop(sender);
         receiver.join().unwrap();
     }
+    // Fixture-only CAP_NET_RAW requirement for IPv6 options; not a collector capability.
+    let udpSender = std::net::UdpSocket::bind("[::1]:0").unwrap();
+    let udpReceiver = std::net::UdpSocket::bind("[::1]:0").unwrap();
+    let destinationOptions = [0u8, 0, 1, 4, 0, 0, 0, 0];
+    for socket in [&udpSender, &udpReceiver] {
+        use std::os::fd::AsRawFd;
+        let status = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::IPPROTO_IPV6,
+                libc::IPV6_DSTOPTS,
+                destinationOptions.as_ptr().cast(),
+                destinationOptions.len() as libc::socklen_t,
+            )
+        };
+        if status != 0 {
+            panic!(
+                "IPv6 fixture option rejected: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
+    }
+    let udpLocal = udpSender.local_addr().unwrap();
+    let udpRemote = udpReceiver.local_addr().unwrap();
+    udpSender.send_to(&[42; 32], udpRemote).unwrap();
+    let (count, source) = udpReceiver.recv_from(&mut [0; 32]).unwrap();
+    assert_eq!(count, 32);
+    assert_eq!(source, udpLocal);
+    udpReceiver.send_to(&[42; 16], source).unwrap();
+    assert_eq!(udpSender.recv_from(&mut [0; 16]).unwrap(), (16, udpRemote));
+    drop(udpSender);
+    drop(udpReceiver);
     let snapshot = session.readCounters(1, 16384).unwrap();
     assert!(!snapshot.truncated);
     assert_eq!(snapshot.context.byteBasis, "linuxCgroupSkbLengthV1");
@@ -161,6 +205,11 @@ fn dedicatedCgroupObservation() {
             && record.sentBytes>0 && record.receivedBytes>0
             && matches!(record.identity,unifinet::observe::traffic::trafficIdentity::operation {processId,..} if processId==std::process::id())));
     }
+    assert!(flows.records.iter().any(|record| record.protocol == unifinet::system::socketProtocol::udp
+        && record.localEndpoint.address == udpLocal.ip() && record.localEndpoint.port == udpLocal.port()
+        && record.remoteEndpoint.address == udpRemote.ip() && record.remoteEndpoint.port == udpRemote.port()
+        && record.sentBytes > 0 && record.receivedBytes > 0
+        && matches!(record.identity, unifinet::observe::traffic::trafficIdentity::operation {processId, ..} if processId == std::process::id())));
     drop(session);
     assert_eq!(descriptorCount(), before);
 }
