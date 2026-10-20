@@ -44,3 +44,6 @@ pub(crate) mod firewall;
 
 #[cfg(feature = "trafficObserve")]
 pub(crate) mod observe;
+
+#[cfg(feature = "interfaces")]
+pub(crate) mod addresses;

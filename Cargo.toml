@@ -7,7 +7,7 @@ publish = false
 [features]
 default = []
 capture = ["dep:pcap", "dep:libc"]
-interfaces = ["dep:if-addrs"]
+interfaces = ["dep:if-addrs", "dep:libc"]
 inventory = ["dep:getifs"]
 firewall = ["dep:libc", "dep:windows-sys", "windows-sys?/Win32_NetworkManagement_WindowsFilteringPlatform", "windows-sys?/Win32_Security", "windows-sys?/Win32_System_Rpc"]
 counterInfo = ["dep:netlink-sys", "dep:netlink-packet-core", "dep:netlink-packet-route", "dep:libc", "dep:windows-sys"]

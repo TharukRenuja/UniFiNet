@@ -187,3 +187,42 @@ mod checks {
         assert!(!address.isPointToPoint);
     }
 }
+
+/// Native address location, separate from the legacy subnet/state snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct scopedInterfaceAddress {
+    pub name: String,
+    /// A separate native name-to-index lookup; not an atomic or persistent identity.
+    pub index: Option<u32>,
+    pub address: IpAddr,
+    /// Native IPv6 scope, including reported zero. None for IPv4 or unavailable data.
+    pub scopeId: Option<u32>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct scopedInterfaceSnapshot {
+    pub provider: &'static str,
+    pub records: Vec<scopedInterfaceAddress>,
+    pub truncated: bool,
+}
+/// Reads native scoped address records without joining a second address snapshot.
+/// Output is bounded; native enumeration can allocate and block before returning.
+/// No settings changes, probes or interface-index-to-zone guesses are made.
+pub fn listScopedInterfaceAddresses(maxRecords: usize) -> io::Result<scopedInterfaceSnapshot> {
+    if maxRecords == 0 || maxRecords > 16384 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Scoped address query requires 1..=16384 records",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::addresses::listAddresses(maxRecords)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native scoped interface addresses are not implemented for this OS",
+        ))
+    }
+}
