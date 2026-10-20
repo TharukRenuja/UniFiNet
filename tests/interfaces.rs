@@ -32,7 +32,7 @@ fn nativeScopedAddressSnapshotIsBoundedAndPreservesLoopback() {
     assert_eq!(limited.records.len(), 1);
     assert_eq!(limited.truncated, snapshot.records.len() > 1);
 }
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 #[test]
 fn missingScopedProviderIsExplicit() {
     assert_eq!(
@@ -55,4 +55,19 @@ fn nativeWindowsScopedAddressesRetainFamilyAndLimits() {
     );
     let limited = listScopedInterfaceAddresses(1).unwrap();
     assert!(limited.records.len() <= 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn nativeMacScopedAddressesPreserveFamiliesAndLimits() {
+    let snapshot = listScopedInterfaceAddresses(16384).unwrap();
+    assert_eq!(snapshot.provider, "macosGetifaddrs");
+    assert!(!snapshot.truncated);
+    assert!(
+        snapshot
+            .records
+            .iter()
+            .all(|row| !row.name.is_empty() && row.address.is_ipv6() == row.scopeId.is_some())
+    );
+    assert!(listScopedInterfaceAddresses(1).unwrap().records.len() <= 1);
 }

@@ -192,7 +192,7 @@ mod checks {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct scopedInterfaceAddress {
     pub name: String,
-    /// Native family-specific interface index; Linux uses a separate, potentially racy lookup.
+    /// Native family-specific interface index; POSIX uses a separate, potentially racy lookup.
     pub index: Option<u32>,
     pub address: IpAddr,
     /// Native IPv6 scope, including reported zero. None for IPv4 or unavailable data.
@@ -222,7 +222,11 @@ pub fn listScopedInterfaceAddresses(maxRecords: usize) -> io::Result<scopedInter
     {
         crate::platform::windows::addresses::listAddresses(maxRecords)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::addresses::listAddresses(maxRecords)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,

@@ -16,6 +16,7 @@
 pub(crate) mod linux;
 #[cfg(all(
     any(
+        feature = "interfaces",
         feature = "systemDns",
         feature = "socketInfo",
         feature = "counterInfo",
@@ -90,6 +91,7 @@ mod macosRouting;
 #[cfg(all(
     any(target_os = "macos", test),
     any(
+        feature = "interfaces",
         feature = "socketInfo",
         feature = "neighborInfo",
         feature = "routeInfo"
@@ -107,3 +109,9 @@ mod macosRouteModel;
     any(target_os = "linux", target_os = "windows", target_os = "macos")
 ))]
 pub(crate) mod capture;
+
+#[cfg(all(feature = "interfaces", any(target_os = "linux", target_os = "macos")))]
+mod addresses;
+#[cfg(all(test, feature = "interfaces", not(target_os = "macos")))]
+#[path = "macos/addresses.rs"]
+mod macosAddressModel;

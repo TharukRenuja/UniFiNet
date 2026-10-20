@@ -33,3 +33,6 @@ pub(crate) use neighbors::listNeighbors;
 mod routes;
 #[cfg(feature = "routeInfo")]
 pub(crate) use routes::{listRoutes, lookupRoute};
+
+#[cfg(feature = "interfaces")]
+pub(crate) mod addresses;
