@@ -47,3 +47,8 @@ pub(crate) mod observe;
 
 #[cfg(feature = "interfaces")]
 pub(crate) mod addresses;
+
+#[cfg(feature = "routeInfo")]
+mod policy;
+#[cfg(feature = "routeInfo")]
+pub(crate) use policy::listRoutingRules;
