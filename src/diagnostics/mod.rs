@@ -36,3 +36,43 @@ pub fn probeTcp(target: SocketAddr, timeout: Duration) -> io::Result<tcpProbe> {
         connection,
     })
 }
+
+/// Async counterpart to probeTcp on the caller's Tokio runtime (I/O and time enabled).
+/// Dropping the future releases its owned connection attempt; it cannot undo emitted packets.
+/// No background task, target lookup or application data. Timeout is cooperative and
+/// late completion is rejected; runtime stalls can still delay return. Timing starts on poll.
+#[cfg(feature = "diagnosticsAsync")]
+pub async fn probeTcpAsync(target: SocketAddr, timeout: Duration) -> io::Result<tcpProbe> {
+    let started = Instant::now();
+    if timeout.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Probe timeout must be nonzero",
+        ));
+    }
+    let deadline = started.checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Probe deadline is not representable",
+        )
+    })?;
+    let expired = || io::Error::new(io::ErrorKind::TimedOut, "TCP probe deadline expired");
+    let connection = if Instant::now() >= deadline {
+        Err(expired())
+    } else {
+        match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
+            tokio::net::TcpStream::connect(target).await?.local_addr()
+        })
+        .await
+        {
+            _ if Instant::now() >= deadline => Err(expired()),
+            Ok(result) => result,
+            Err(_) => Err(expired()),
+        }
+    };
+    Ok(tcpProbe {
+        target,
+        elapsed: started.elapsed(),
+        connection,
+    })
+}

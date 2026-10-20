@@ -45,3 +45,144 @@ fn invalidTimeoutsAreRejected() {
         );
     }
 }
+
+#[cfg(feature = "diagnosticsAsync")]
+mod asynchronous {
+    use super::*;
+    use unifinet::diagnostics::probeTcpAsync;
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn nativeHandshakeClosesWithoutApplicationData() {
+        runtime().block_on(async {
+            for address in ["127.0.0.1:0", "[::1]:0"] {
+                let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+                let target = listener.local_addr().unwrap();
+                let started = std::time::Instant::now();
+                let result = probeTcpAsync(target, Duration::from_secs(1)).await.unwrap();
+                assert_eq!(result.target, target);
+                assert!(result.elapsed <= started.elapsed());
+                let local = result.connection.unwrap();
+                let (stream, peer) =
+                    tokio::time::timeout(Duration::from_secs(1), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(peer, local);
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    loop {
+                        stream.readable().await.unwrap();
+                        match stream.try_read(&mut [0; 1]) {
+                            Ok(count) => {
+                                assert_eq!(count, 0);
+                                break;
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                            Err(error) => panic!("{error}"),
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn refusalRetainsNativeError() {
+        runtime().block_on(async {
+            // shortcut: this closed port may be reused; isolate if CI sees contention.
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let target = listener.local_addr().unwrap();
+            drop(listener);
+            let result = probeTcpAsync(target, Duration::from_secs(1)).await.unwrap();
+            let error = result.connection.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+            assert!(error.raw_os_error().is_some());
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pendingAttemptCancellationAndLateCompletion() {
+        use std::{
+            future::Future,
+            task::{Context, Waker},
+        };
+        let runtime = runtime();
+        for cancel in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let target = listener.local_addr().unwrap();
+            let mut attempt = Box::pin(probeTcpAsync(target, Duration::from_millis(30)));
+            {
+                let _entered = runtime.enter();
+                // No reactor turn has delivered readiness for this newly registered socket.
+                assert!(
+                    attempt
+                        .as_mut()
+                        .poll(&mut Context::from_waker(Waker::noop()))
+                        .is_pending()
+                );
+            }
+            if cancel {
+                drop(attempt);
+            } else {
+                std::thread::sleep(Duration::from_millis(50));
+                let result = runtime.block_on(attempt).unwrap();
+                assert_eq!(
+                    result.connection.unwrap_err().kind(),
+                    io::ErrorKind::TimedOut
+                );
+            }
+            listener.set_nonblocking(true).unwrap();
+            runtime.block_on(async {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let (stream, _) = tokio::time::timeout(Duration::from_secs(1), listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    loop {
+                        stream.readable().await.unwrap();
+                        match stream.try_read(&mut [0; 1]) {
+                            Ok(count) => {
+                                assert_eq!(count, 0);
+                                break;
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                            Err(error) => panic!("{error}"),
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn invalidAndUnpolledProbesDoNotConnect() {
+        runtime().block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target = listener.local_addr().unwrap();
+            for timeout in [Duration::ZERO, Duration::MAX] {
+                assert_eq!(
+                    probeTcpAsync(target, timeout).await.unwrap_err().kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
+            drop(probeTcpAsync(target, Duration::from_secs(1)));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(30), listener.accept())
+                    .await
+                    .is_err()
+            );
+        });
+    }
+}

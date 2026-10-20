@@ -6,6 +6,7 @@ publish = false
 
 [features]
 default = []
+diagnosticsAsync = ["dep:tokio"]
 capture = ["dep:pcap", "dep:libc"]
 interfaces = ["dep:if-addrs", "dep:libc", "dep:windows-sys"]
 inventory = ["dep:getifs"]
