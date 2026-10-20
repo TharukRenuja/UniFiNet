@@ -13,3 +13,6 @@ pub mod tls;
 
 #[cfg(feature = "quic")]
 pub mod quic;
+
+#[cfg(feature = "http3")]
+pub mod http3;
