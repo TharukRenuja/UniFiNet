@@ -24,8 +24,10 @@ dnsTls = ["dns", "hickory-resolver/tls-aws-lc-rs", "hickory-resolver/rustls-plat
 dnsHttps = ["dnsTls", "hickory-resolver/https-aws-lc-rs"]
 packetInfo = ["dep:etherparse"]
 trafficObserve = ["dep:libbpf-rs", "dep:libc"]
+quic = ["tls", "dep:quinn"]
 
 [dependencies]
+quinn = { version = "=0.11.12", optional = true, default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rustls = { version = "=0.23.40", optional = true, default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
 tokio-rustls = { version = "=0.26.6", optional = true, default-features = false, features = ["aws-lc-rs"] }
 rustls-platform-verifier = { version = "=0.7.1", optional = true }

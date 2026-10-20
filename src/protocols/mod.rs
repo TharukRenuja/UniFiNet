@@ -10,3 +10,6 @@ pub mod websocket;
 
 #[cfg(feature = "tls")]
 pub mod tls;
+
+#[cfg(feature = "quic")]
+pub mod quic;
