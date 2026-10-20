@@ -11,3 +11,92 @@ pub fn boundedConfig() -> protocol::WebSocketConfig {
         .max_frame_size(Some(1024 * 1024))
         .max_write_buffer_size(4 * 1024 * 1024)
 }
+
+/// Async handshakes on caller-owned connected streams. Transport authentication,
+/// server header policy, later message deadlines and application authorization stay explicit.
+#[cfg(feature = "websocketAsync")]
+pub mod asynchronous {
+    #![allow(non_camel_case_types)]
+    pub use futures_util;
+    use std::{
+        future::Future,
+        io,
+        time::{Duration, Instant},
+    };
+    use tokio::io::{AsyncRead, AsyncWrite};
+    pub use tokio_tungstenite::*;
+    use tungstenite::{
+        client::IntoClientRequest,
+        handshake::{client::Response, server::Callback},
+    };
+
+    async fn handshake<valueType>(
+        timeout: Duration,
+        operation: impl Future<Output = tungstenite::Result<valueType>>,
+    ) -> io::Result<valueType> {
+        let started = Instant::now();
+        if timeout.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "WebSocket handshake timeout must be nonzero",
+            ));
+        }
+        let deadline = started.checked_add(timeout).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "WebSocket handshake deadline is not representable",
+            )
+        })?;
+        let expired = || {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "WebSocket handshake deadline expired",
+            )
+        };
+        if Instant::now() >= deadline {
+            return Err(expired());
+        }
+        let result =
+            tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), operation).await;
+        if Instant::now() >= deadline {
+            return Err(expired());
+        }
+        result.map_err(|_| expired())?.map_err(io::Error::other)
+    }
+
+    /// Performs one client upgrade with boundedConfig, without dialing, DNS or redirects.
+    /// A wss URI does not create TLS: supply an authenticated TLS stream and match its
+    /// verified identity to the request authority. No implicit proxy/TLS fallback occurs.
+    /// Owns the stream: error/timeout/future cancellation drops it; sent bytes cannot be undone.
+    /// Handshake deadline is cooperative and does not bound later messages or total memory.
+    pub async fn openClient<streamType: AsyncRead + AsyncWrite + Unpin>(
+        request: impl IntoClientRequest + Unpin,
+        stream: streamType,
+        timeout: Duration,
+    ) -> io::Result<(WebSocketStream<streamType>, Response)> {
+        handshake(
+            timeout,
+            client_async_with_config(request, stream, Some(super::boundedConfig())),
+        )
+        .await
+    }
+
+    /// Performs one server upgrade with explicit native header callback and boundedConfig.
+    /// Callback must enforce the application's Origin/authorization/subprotocol policy.
+    /// It should validate headers, not apply privileged actions.
+    /// Passing native NoCallback explicitly chooses no header policy. This does not bind,
+    /// accept TCP, add TLS, spawn tasks, or authorize subsequent messages.
+    /// Synchronous callback/crypto/runtime stalls can return late; invalid/failed/cancelled
+    /// handshake releases the owned stream, without retracting a peer-observed response.
+    pub async fn openServer<streamType: AsyncRead + AsyncWrite + Unpin>(
+        stream: streamType,
+        callback: impl Callback + Unpin,
+        timeout: Duration,
+    ) -> io::Result<WebSocketStream<streamType>> {
+        handshake(
+            timeout,
+            accept_hdr_async_with_config(stream, callback, Some(super::boundedConfig())),
+        )
+        .await
+    }
+}

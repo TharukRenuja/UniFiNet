@@ -2352,6 +2352,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite",
+]
+
+[[package]]
 name = "tokio-util"
 version = "0.7.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2526,6 +2538,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "etherparse",
+ "futures-util",
  "getifs",
  "h2",
  "h3",
@@ -2548,6 +2561,7 @@ dependencies = [
  "system-configuration",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
  "tungstenite",
  "windows-sys 0.61.2",
  "zbus",
