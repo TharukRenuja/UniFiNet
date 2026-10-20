@@ -239,3 +239,99 @@ fn dohUsesAuthenticatedHttp2AndRejectsInvalidContentType() {
             });
     }
 }
+
+#[cfg(feature = "dnsQuic")]
+#[test]
+fn doqAuthenticatesIdentityAlpnAndRejectsNonzeroResponseIds() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for (trusted, name, alpn, badId) in [
+                (true, "localhost", b"doq".as_slice(), false),
+                (false, "localhost", b"doq".as_slice(), false),
+                (true, "wrong.example", b"doq".as_slice(), false),
+                (true, "localhost", b"different".as_slice(), false),
+                (true, "localhost", b"doq".as_slice(), true),
+            ] {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    let mut tls = serverConfig();
+                    tls.alpn_protocols = vec![alpn.to_vec()];
+                    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                    let mut server = dns::net::quic::QuicServer::with_socket_and_tls_config(
+                        socket,
+                        Arc::new(tls),
+                    )
+                    .unwrap();
+                    let address = server.local_addr().unwrap();
+                    let handshakeAccepted = trusted && name == "localhost" && alpn == b"doq";
+                    let (done, wait) = tokio::sync::oneshot::channel::<()>();
+                    let peer = tokio::spawn(async move {
+                        let incoming = tokio::time::timeout(timeout(), server.next()).await;
+                        if !handshakeAccepted {
+                            assert!(!matches!(incoming, Ok(Ok(Some(_)))));
+                            return;
+                        }
+                        let (mut streams, _) = incoming.unwrap().unwrap().unwrap();
+                        let mut stream = tokio::time::timeout(timeout(), streams.next())
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .unwrap();
+                        let query = tokio::time::timeout(timeout(), stream.receive_bytes())
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        assert_eq!(Message::from_vec(&query).unwrap().metadata.id, 0);
+                        let mut message = Message::from_vec(&response(&query)).unwrap();
+                        if badId {
+                            message.metadata.id = 1;
+                        }
+                        stream
+                            .send_bytes(message.to_vec().unwrap().into())
+                            .await
+                            .unwrap();
+                        stream.finish().await.unwrap();
+                        let _ = tokio::time::timeout(timeout(), wait).await;
+                    });
+                    let mut upstream = NameServerConfig::quic(address.ip(), Arc::from(name));
+                    assert_eq!(upstream.connections.len(), 1);
+                    upstream.connections[0].port = address.port();
+                    let builder = dns::resolverBuilder(
+                        ResolverConfig::from_name_servers(vec![upstream]),
+                        timeout(),
+                    )
+                    .unwrap();
+                    let resolver = if trusted {
+                        builder.with_tls_config(privateTrust()).build()
+                    } else {
+                        builder.build()
+                    }
+                    .unwrap();
+                    let result = dns::queryRecords(
+                        &resolver,
+                        Name::from_ascii("test.example.").unwrap(),
+                        RecordType::A,
+                        timeout(),
+                    )
+                    .await;
+                    if handshakeAccepted && !badId {
+                        assert_eq!(
+                            result.unwrap().answers()[0].data,
+                            RData::A(A("192.0.2.123".parse().unwrap()))
+                        );
+                    } else {
+                        assert!(result.is_err());
+                    }
+                    let _ = done.send(());
+                    tokio::time::timeout(timeout(), peer)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                })
+                .await
+                .unwrap();
+            }
+        });
+}

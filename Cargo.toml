@@ -22,6 +22,7 @@ tls = ["dep:rustls", "dep:rustls-platform-verifier", "dep:tokio-rustls", "dep:to
 dns = ["dep:hickory-resolver", "dep:tokio"]
 dnsTls = ["dns", "hickory-resolver/tls-aws-lc-rs", "hickory-resolver/rustls-platform-verifier"]
 dnsHttps = ["dnsTls", "hickory-resolver/https-aws-lc-rs"]
+dnsQuic = ["dnsTls", "hickory-resolver/quic-aws-lc-rs"]
 packetInfo = ["dep:etherparse"]
 trafficObserve = ["dep:libbpf-rs", "dep:libc"]
 quic = ["tls", "dep:quinn"]
