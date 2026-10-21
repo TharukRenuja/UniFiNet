@@ -26,7 +26,8 @@ pub(crate) mod linux;
         feature = "processInfo",
         feature = "neighborInfo",
         feature = "routeInfo",
-        feature = "proxyInfo"
+        feature = "proxyInfo",
+        feature = "wifiInfo"
     ),
     target_os = "macos"
 ))]
@@ -132,3 +133,7 @@ mod windowsProxyChecks;
 #[cfg(all(test, feature = "wifiInfo", not(windows)))]
 #[path = "windows/wifi.rs"]
 mod windowsWifiChecks;
+
+#[cfg(all(test, feature = "wifiInfo", not(target_os = "macos")))]
+#[path = "macos/wifi.rs"]
+mod macosWifiChecks;

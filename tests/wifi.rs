@@ -70,7 +70,7 @@ fn nativeWindowsRadioRead() {
     }
     println!("interfaces={}; radio snapshot complete", interfaces.len());
 }
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 #[test]
 fn nativeRadioUnsupportedIsExplicit() {
     assert_eq!(
@@ -78,5 +78,23 @@ fn nativeRadioUnsupportedIsExplicit() {
             .unwrap_err()
             .kind(),
         io::ErrorKind::Unsupported
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "explicit ordinary-user CoreWLAN host read; needs native macOS"]
+fn nativeMacosRadioRead() {
+    let snapshot = readWifiRadioState(Duration::from_secs(5)).unwrap();
+    let wifiRadioSnapshot::macosInterfaces { interfaces } = snapshot else {
+        panic!("wrong native provider")
+    };
+    assert!(interfaces.len() <= 1024);
+    for interface in &interfaces {
+        assert!(!interface.interfaceName.is_empty());
+    }
+    println!(
+        "interfaces={}; ambiguous power reports retained",
+        interfaces.len()
     );
 }

@@ -64,12 +64,28 @@ impl std::fmt::Debug for windowsWifiInterface {
     }
 }
 
+/// CoreWLAN does not distinguish a powered-off interface from a failed power query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum macosWifiPower {
+    on,
+    offOrError,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct macosWifiInterface {
+    /// BSD interface name, not a hardware identifier or retained lifetime handle.
+    pub interfaceName: String,
+    pub power: macosWifiPower,
+}
+
 /// Scope differs by provider: Linux global switches and Windows per-interface PHYs
-/// must not be flattened into an invented universal per-device boolean.
+/// and macOS ambiguous power reports retain their native meaning.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum wifiRadioSnapshot {
     networkManagerGlobal(networkManagerRadioState),
+    macosInterfaces {
+        interfaces: Vec<macosWifiInterface>,
+    },
     windowsInterfaces {
         interfaces: Vec<windowsWifiInterface>,
     },
@@ -79,7 +95,8 @@ pub enum wifiRadioSnapshot {
 /// Linux uses existing NetworkManager global state; Windows queries Native Wi-Fi
 /// interface/PHY state. At most 1024 Windows interfaces/64 PHYs each are copied;
 /// the OS allocates before these bounds. Any failed interface query fails the snapshot.
-/// Native state codes and unknown PHY values are retained. macOS is Unsupported.
+/// Native state codes and unknown PHY values are retained. macOS returns CoreWLAN
+/// interface power reports (false is offOrError) with at most 1024 copied interfaces.
 /// Use a worker: synchronous native calls can finish after this cooperative deadline.
 pub fn readWifiRadioState(timeout: Duration) -> io::Result<wifiRadioSnapshot> {
     let deadline = radioDeadline(timeout)?;
@@ -88,7 +105,9 @@ pub fn readWifiRadioState(timeout: Duration) -> io::Result<wifiRadioSnapshot> {
         .map(wifiRadioSnapshot::networkManagerGlobal);
     #[cfg(target_os = "windows")]
     let result = crate::platform::windows::wifi::readRadio(deadline);
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    let result = crate::platform::macos::wifi::readRadio(deadline);
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     let result = Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "Native Wi-Fi radio inspection is unavailable",
