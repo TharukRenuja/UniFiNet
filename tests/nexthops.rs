@@ -85,6 +85,34 @@ fn isolatedNativeObjectRoundtrip() {
         "type",
         "mpath",
     ]);
+    run(&[
+        "link", "add", "proofa", "type", "veth", "peer", "name", "proofb",
+    ]);
+    run(&["link", "set", "proofa", "up"]);
+    run(&["link", "set", "proofb", "up"]);
+    let gatewayInterface = unsafe { libc::if_nametoindex(c"proofa".as_ptr()) };
+    assert!(gatewayInterface > 0);
+    for (flag, id, gateway) in [("-4", "104", "198.51.100.2"), ("-6", "105", "2001:db8::2")] {
+        run(&[
+            flag, "nexthop", "add", "id", id, "via", gateway, "dev", "proofa", "onlink",
+        ]);
+    }
+    run(&[
+        "nexthop",
+        "add",
+        "id",
+        "201",
+        "group",
+        "100/102",
+        "type",
+        "resilient",
+        "buckets",
+        "8",
+        "idle_timer",
+        "60",
+        "unbalanced_timer",
+        "300",
+    ]);
     run(&["route", "add", "192.0.2.0/24", "nhid", "200"]);
     let snapshot = listNextHopObjects(Duration::from_secs(2), 16384).unwrap();
     assert!(!snapshot.truncated);
@@ -114,6 +142,23 @@ fn isolatedNativeObjectRoundtrip() {
             assert_eq!(member.nativeReserved, 0);
         }
     }
+    for (id, gateway) in [(104, "198.51.100.2"), (105, "2001:db8::2")] {
+        let row = get(id);
+        assert_eq!(row.gateway, Some(gateway.parse().unwrap()));
+        assert_eq!(row.interfaceIndex, Some(gatewayInterface));
+        assert_ne!(row.nativeFlags & 4, 0);
+    }
+    let resilient = get(201);
+    assert_eq!(resilient.groupType, Some(1));
+    assert_eq!(
+        resilient
+            .members
+            .iter()
+            .map(|member| member.id)
+            .collect::<Vec<_>>(),
+        vec![100, 102]
+    );
+    assert!(resilient.unhandledAttributes.contains(&12));
     let routes = unifinet::system::routes::listRoutes(
         unifinet::system::addressFamily::ipv4,
         Duration::from_secs(2),
