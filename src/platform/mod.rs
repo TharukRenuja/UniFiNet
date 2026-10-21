@@ -22,7 +22,8 @@ pub(crate) mod linux;
         feature = "counterInfo",
         feature = "processInfo",
         feature = "neighborInfo",
-        feature = "routeInfo"
+        feature = "routeInfo",
+        feature = "proxyInfo"
     ),
     target_os = "macos"
 ))]

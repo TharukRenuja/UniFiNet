@@ -36,3 +36,8 @@ pub(crate) use routes::{listRoutes, lookupRoute};
 
 #[cfg(feature = "interfaces")]
 pub(crate) mod addresses;
+
+#[cfg(feature = "proxyInfo")]
+mod proxies;
+#[cfg(feature = "proxyInfo")]
+pub(crate) use proxies::readProxyConfiguration;

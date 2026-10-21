@@ -123,10 +123,73 @@ mod tests {
     }
 }
 
+/// Raw stored macOS server settings, including disabled or incomplete values.
+#[derive(Clone, PartialEq, Eq)]
+pub struct macosProxyServer {
+    pub protocol: &'static str,
+    pub enabled: Option<bool>,
+    pub host: Option<String>,
+    /// Raw stored port; zero is retained, not converted to a default port.
+    pub port: Option<u16>,
+}
+impl fmt::Debug for macosProxyServer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("macosProxyServer")
+            .field("enabled", &self.enabled)
+            .field("hostPresent", &self.host.is_some())
+            .field("portPresent", &self.port.is_some())
+            .field("values", &"[redacted]")
+            .finish()
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+pub struct macosProxySettings {
+    pub servers: Vec<macosProxyServer>,
+    pub autoConfigEnabled: Option<bool>,
+    pub autoConfigUrl: Option<String>,
+    /// Stored script content is deliberately not returned or executed.
+    pub autoConfigJavaScriptPresent: bool,
+    pub autoDiscoveryEnabled: Option<bool>,
+    pub excludeSimpleHostnames: Option<bool>,
+    pub exceptions: Option<Vec<String>>,
+    /// Nested scoped/service/supplemental dictionaries are not flattened.
+    pub unhandledKeys: Vec<String>,
+}
+impl fmt::Debug for macosProxySettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("macosProxySettings")
+            .field("serverCount", &self.servers.len())
+            .field("exceptionCount", &self.exceptions.as_ref().map(Vec::len))
+            .field("unhandledKeyCount", &self.unhandledKeys.len())
+            .field("values", &"[redacted]")
+            .finish()
+    }
+}
+/// Native provider status, distinct from POSIX errno or Windows error codes.
+#[derive(Debug)]
+pub struct proxyProviderError {
+    pub provider: &'static str,
+    pub nativeCode: i32,
+}
+impl fmt::Display for proxyProviderError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} proxy read failed with native status {}",
+            self.provider, self.nativeCode
+        )
+    }
+}
+impl std::error::Error for proxyProviderError {}
 /// Provider-specific native evidence; not a normalized proxy decision for a URL.
 #[non_exhaustive]
 #[derive(Clone, PartialEq, Eq)]
 pub enum nativeProxyConfiguration {
+    macosDynamicStore {
+        settings: macosProxySettings,
+    },
     windowsCurrentUser {
         autoDetect: bool,
         nativeProxyList: Option<OsString>,
@@ -137,6 +200,10 @@ pub enum nativeProxyConfiguration {
 impl fmt::Debug for nativeProxyConfiguration {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::macosDynamicStore { settings } => formatter
+                .debug_struct("macosDynamicStore")
+                .field("settings", settings)
+                .finish(),
             Self::windowsCurrentUser {
                 autoDetect,
                 nativeProxyList,
@@ -153,10 +220,12 @@ impl fmt::Debug for nativeProxyConfiguration {
         }
     }
 }
-/// Reads native current-user proxy settings without PAC/WPAD execution or impersonation.
+/// Reads provider-specific native proxy settings without PAC/WPAD execution or impersonation.
 /// Windows reads WinHttpGetIEProxyConfigForCurrentUser in the caller's identity context;
-/// a service is not treated as the logged-on desktop user. Other OSes are Unsupported.
-/// Native strings are bounded to 32768 UTF-16 units including terminators, raw values retained.
+/// a service is not treated as the logged-on desktop user. macOS reads the raw global
+/// Dynamic Store entry, preserving errors rather than using normalized CopyProxies.
+/// Other OSes are Unsupported.
+/// String limits and raw-value representation remain provider-specific; no proxy is applied.
 /// Synchronous with a cooperative deadline; use a worker because native calls can return late.
 pub fn readProxyConfiguration(
     timeout: std::time::Duration,
@@ -180,7 +249,11 @@ pub fn readProxyConfiguration(
     {
         crate::platform::windows::readProxyConfiguration(deadline)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::readProxyConfiguration(deadline)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,

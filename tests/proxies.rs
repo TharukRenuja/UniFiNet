@@ -104,7 +104,7 @@ fn nativeConfigurationValidationAndDebugStayExplicit() {
     ] {
         assert!(!debug.contains(secret));
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     assert_eq!(
         readProxyConfiguration(Duration::from_secs(1))
             .unwrap_err()
@@ -124,5 +124,61 @@ fn nativeWindowsCurrentUserSettingsOrDocumentedAbsence() {
             Some(2),
             "Native proxy read failed: {error}"
         ),
+    }
+}
+
+#[test]
+fn macosSettingsDebugRedactsAllRawFields() {
+    use unifinet::system::proxies::{
+        macosProxyServer, macosProxySettings, nativeProxyConfiguration,
+    };
+    let settings = macosProxySettings {
+        servers: vec![macosProxyServer {
+            protocol: "http",
+            enabled: Some(false),
+            host: Some("private.invalid".into()),
+            port: Some(1234),
+        }],
+        autoConfigEnabled: Some(true),
+        autoConfigUrl: Some("https://pac.invalid/private".into()),
+        autoConfigJavaScriptPresent: true,
+        autoDiscoveryEnabled: None,
+        excludeSimpleHostnames: None,
+        exceptions: Some(vec!["bypass.invalid".into()]),
+        unhandledKeys: vec!["privateKey".into()],
+    };
+    let debug = format!(
+        "{:?}",
+        nativeProxyConfiguration::macosDynamicStore { settings }
+    );
+    assert!(debug.contains("[redacted]"));
+    for value in [
+        "private.invalid",
+        "pac.invalid",
+        "bypass.invalid",
+        "privateKey",
+    ] {
+        assert!(!debug.contains(value));
+    }
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn nativeMacRawSettingsOrDocumentedMissingKey() {
+    use unifinet::system::proxies::{
+        nativeProxyConfiguration, proxyProviderError, readProxyConfiguration,
+    };
+    match readProxyConfiguration(std::time::Duration::from_secs(3)) {
+        Ok(nativeProxyConfiguration::macosDynamicStore { settings }) => {
+            assert!(settings.servers.len() <= 3);
+            assert!(format!("{settings:?}").contains("[redacted]"));
+        }
+        Ok(_) => panic!("Unexpected native proxy provider"),
+        Err(error) => {
+            let native = error
+                .get_ref()
+                .and_then(|value| value.downcast_ref::<proxyProviderError>())
+                .expect("Expected native SystemConfiguration status");
+            assert_eq!(native.nativeCode, 1004, "Native proxy read failed: {error}");
+        }
     }
 }
