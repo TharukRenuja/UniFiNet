@@ -19,3 +19,6 @@ pub mod http3;
 
 #[cfg(feature = "localIpc")]
 pub mod local;
+
+#[cfg(feature = "transportAsync")]
+pub mod asynchronous;

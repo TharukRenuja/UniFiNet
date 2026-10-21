@@ -1,0 +1,49 @@
+//! Numeric TCP/UDP setup on a caller-owned Tokio runtime, with no background tasks.
+#![allow(non_snake_case, non_camel_case_types)]
+use std::{
+    future::Future,
+    io,
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
+pub use tokio::{io as nativeIo, net};
+async fn bounded<valueType>(
+    timeout: Duration,
+    operation: impl Future<Output = io::Result<valueType>>,
+) -> io::Result<valueType> {
+    if timeout.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Transport timeout must be nonzero",
+        ));
+    }
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Transport deadline is not representable",
+        )
+    })?;
+    let expired = || io::Error::new(io::ErrorKind::TimedOut, "Transport setup deadline expired");
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    let result = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), operation).await;
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    result.map_err(|_| expired())?
+}
+/// Connects one numeric TCP endpoint. No DNS, TLS, retries or application payload.
+/// Requires Tokio I/O/time drivers. Timeout starts on poll, is cooperative, and rejects
+/// late completion. Dropping this future releases its attempt but cannot retract packets.
+/// Returned stream I/O has no installed deadline; caller must bound later operations.
+pub async fn connectTcp(address: SocketAddr, timeout: Duration) -> io::Result<net::TcpStream> {
+    bounded(timeout, net::TcpStream::connect(address)).await
+}
+/// Binds a numeric local UDP endpoint; sends no datagram and selects no peer.
+/// Same cooperative setup deadline as connectTcp. Binding can be synchronous internally;
+/// a runtime stall/native call can delay return. Dropping a returned socket releases it.
+/// Later I/O needs caller deadlines/size bounds; UDP receive buffers can truncate datagrams.
+pub async fn bindUdp(address: SocketAddr, timeout: Duration) -> io::Result<net::UdpSocket> {
+    bounded(timeout, net::UdpSocket::bind(address)).await
+}
