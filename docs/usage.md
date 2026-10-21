@@ -552,4 +552,21 @@ Records retain source/destination prefixes, table ID, priority, raw action/flags
 
 Limits: nonzero representable timeout, 1..=16384 output records, shared 1 MiB datagram/16 MiB aggregate bounds and 128 attributes per row. Duplicate translated fields, malformed sizes/ranges/families/flags and invalid interface strings fail rather than broadening a selector. Output order is native and truncation is explicit. Queries are synchronous and can finish late; use a worker. Interface strings currently require valid UTF-8. Snapshots are not atomic with route/rule changes; no logging or persistence is added.
 
-Linux tests include live ordinary-account IPv4/IPv6 reads and a disposable user/network namespace proof with real marks, UID/port ranges, interfaces, goto, extended table and 64-bit tunnel selectors. Host routing was unchanged. Twenty-four ordinary checks plus the isolated proof pass. Windows/macOS policy backends are not implemented; their new common API has not been cross-compiled in this milestone.
+Linux tests include live ordinary-account IPv4/IPv6 reads and a disposable user/network namespace proof with real marks, UID/port ranges, interfaces, goto, extended table and 64-bit tunnel selectors. Host routing was unchanged. Twenty-four ordinary checks plus the isolated proof pass. Windows/macOS policy backends are not implemented. The common API compiles for both targets; Windows policy tests compile/link but have not run natively.
+
+### Next-hop objects
+
+With `routeInfo`, `system::nexthops::listNextHopObjects(timeout, maxRecords)` reads Linux native next-hop objects, including IDs referenced by `routeRecord.nextHopId`. It reads all native families because groups can use an unspecified family. Windows/macOS currently return `Unsupported`; invalid timeout/record bounds are rejected before native access.
+
+```rust,no_run
+# fn main() -> std::io::Result<()> {
+let snapshot = unifinet::system::nexthops::listNextHopObjects(
+    std::time::Duration::from_secs(2), 1024,
+)?;
+println!("{} objects, truncated={}", snapshot.records.len(), snapshot.truncated);
+# Ok(()) }
+```
+
+Records retain native family/scope/protocol/flags, interface, optional IP gateway, blackhole/FDB roles, group type/member IDs and raw member weight/reserved bytes. High weight bytes depend on kernel ABI/version; do not assume they are valid on older kernels or reuse inline route path weights. `nativeOperationFlags` retains native response evidence. Unknown attribute IDs stay visible; encapsulation, resilient-group metadata, bucket placement and statistics are not translated. No IPv6 zone is synthesized. Snapshot references can disappear or change between separate queries; this API neither resolves them automatically nor predicts forwarding.
+
+Queries are synchronous with cooperative timeouts; use a worker thread. Timeout must be nonzero/representable, output limit 1..=16384. Linux additionally bounds each native datagram to 1 MiB, received bytes to 16 MiB, each object's attributes to 128 and group members to 4096. Oversized/malformed responses and native permission/kernel failures remain errors rather than empty success. No routes, rules, capture, logging or persistence are changed.

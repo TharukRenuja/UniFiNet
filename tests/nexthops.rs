@@ -1,0 +1,127 @@
+#![cfg(feature = "routeInfo")]
+#![allow(non_snake_case)]
+use std::{io, time::Duration};
+use unifinet::system::nexthops::listNextHopObjects;
+#[test]
+fn invalidBoundsFailBeforeNativeAccess() {
+    for (timeout, limit) in [
+        (Duration::ZERO, 1),
+        (Duration::MAX, 1),
+        (Duration::from_secs(1), 0),
+        (Duration::from_secs(1), 16385),
+    ] {
+        assert_eq!(
+            listNextHopObjects(timeout, limit).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn nativeSnapshotsAndBoundedPages() {
+    let snapshot = listNextHopObjects(Duration::from_secs(2), 16384).unwrap();
+    assert_eq!(snapshot.provider, "linuxRtnetlinkNextHops");
+    assert!(!snapshot.truncated);
+    assert!(snapshot.records.iter().all(|row| row.id > 0));
+    let limited = listNextHopObjects(Duration::from_secs(2), 1).unwrap();
+    assert!(limited.records.len() <= 1);
+    assert!(!limited.truncated || limited.records.len() == 1);
+}
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn nativeInspectionIsExplicitlyUnsupported() {
+    assert_eq!(
+        listNextHopObjects(Duration::from_secs(1), 1)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "Explicit disposable user/network namespace only; no host routing mutations"]
+fn isolatedNativeObjectRoundtrip() {
+    assert_eq!(
+        std::env::var("unifinetNextHopProof").as_deref(),
+        Ok("isolated")
+    );
+    assert_eq!(unsafe { libc::geteuid() }, 0);
+    let map = std::fs::read_to_string("/proc/self/uid_map")
+        .unwrap()
+        .split_whitespace()
+        .map(|value| value.parse::<u64>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(map.len(), 3);
+    assert_eq!(map[0], 0);
+    assert!(map[1] > 0);
+    assert_eq!(map[2], 1);
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(30));
+        std::process::exit(124);
+    });
+    fn run(args: &[&str]) {
+        let output = std::process::Command::new("ip")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    run(&["link", "set", "lo", "up"]);
+    run(&["-4", "nexthop", "add", "id", "100", "dev", "lo"]);
+    run(&["-4", "nexthop", "add", "id", "102", "dev", "lo"]);
+    run(&["-6", "nexthop", "add", "id", "103", "dev", "lo"]);
+    run(&["nexthop", "add", "id", "101", "blackhole"]);
+    run(&[
+        "nexthop",
+        "add",
+        "id",
+        "200",
+        "group",
+        "100,5/102,2",
+        "type",
+        "mpath",
+    ]);
+    run(&["route", "add", "192.0.2.0/24", "nhid", "200"]);
+    let snapshot = listNextHopObjects(Duration::from_secs(2), 16384).unwrap();
+    assert!(!snapshot.truncated);
+    let get = |id| snapshot.records.iter().find(|row| row.id == id).unwrap();
+    for (id, family) in [(100, 2), (102, 2), (103, 10)] {
+        let row = get(id);
+        assert_eq!(row.nativeFamily, family);
+        assert_eq!(row.interfaceIndex, Some(1));
+        assert!(row.gateway.is_none());
+        assert!(row.members.is_empty());
+        assert!(!row.blackhole);
+    }
+    assert!(get(101).blackhole);
+    assert!(get(101).interfaceIndex.is_none());
+    let group = get(200);
+    assert_eq!(group.nativeFamily, 0);
+    assert_eq!(group.groupType, Some(0));
+    assert_eq!(group.members.len(), 2);
+    for (member, id, weight) in [(&group.members[0], 100, 4), (&group.members[1], 102, 1)] {
+        assert_eq!(member.id, id);
+        assert_eq!(member.nativeWeightLow, weight);
+        if group
+            .nativeOperationFlags
+            .is_some_and(|flags| flags & 0x80000000 != 0)
+        {
+            assert_eq!(member.nativeWeightHigh, 0);
+            assert_eq!(member.nativeReserved, 0);
+        }
+    }
+    let routes = unifinet::system::routes::listRoutes(
+        unifinet::system::addressFamily::ipv4,
+        Duration::from_secs(2),
+        16384,
+    )
+    .unwrap();
+    assert!(routes.records.iter().any(|row| row.nextHopId == Some(200)));
+    let limited = listNextHopObjects(Duration::from_secs(2), 1).unwrap();
+    assert_eq!(limited.records.len(), 1);
+    assert!(limited.truncated);
+}

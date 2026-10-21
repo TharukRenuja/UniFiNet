@@ -52,3 +52,6 @@ pub struct socketEndpoint {
 
 #[cfg(feature = "routeInfo")]
 pub mod policy;
+
+#[cfg(feature = "routeInfo")]
+pub mod nexthops;

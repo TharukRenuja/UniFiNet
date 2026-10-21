@@ -1,0 +1,322 @@
+//! Read-only RTM_GETNEXTHOP using shared bounded netlink framing and transport.
+#![allow(non_snake_case, non_camel_case_types)]
+use super::netlink::{decodeFrames, dumpIdentity, dumpProgress, receive};
+use crate::system::{
+    nexthops::{nextHopMember, nextHopObject, nextHopSnapshot},
+    timeout::remaining,
+};
+use netlink_packet_core::{
+    NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST, NetlinkDeserializable, NetlinkHeader, NlasIterator,
+};
+use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_ROUTE};
+use std::{
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    sync::atomic::{AtomicU32, Ordering},
+    time::Instant,
+};
+#[allow(non_upper_case_globals)]
+static nextSequence: AtomicU32 = AtomicU32::new(1);
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+fn word(bytes: &[u8]) -> io::Result<u32> {
+    Ok(u32::from_ne_bytes(
+        bytes
+            .try_into()
+            .map_err(|_| invalid("Invalid native next-hop word"))?,
+    ))
+}
+fn short(bytes: &[u8]) -> io::Result<u16> {
+    Ok(u16::from_ne_bytes(
+        bytes
+            .try_into()
+            .map_err(|_| invalid("Invalid native next-hop short"))?,
+    ))
+}
+struct nativeObject(nextHopObject);
+impl NetlinkDeserializable for nativeObject {
+    type Error = io::Error;
+    fn deserialize(header: &NetlinkHeader, payload: &[u8]) -> io::Result<Self> {
+        if header.message_type != 104 || payload.len() < 8 || payload[3] != 0 {
+            return Err(invalid("Invalid native next-hop header"));
+        }
+        let mut record = nextHopObject {
+            id: 0,
+            nativeFamily: payload[0],
+            nativeScope: payload[1],
+            nativeProtocol: payload[2],
+            nativeFlags: word(&payload[4..8])?,
+            interfaceIndex: None,
+            gateway: None,
+            blackhole: false,
+            forwardingDatabase: false,
+            groupType: None,
+            members: Vec::new(),
+            nativeOperationFlags: None,
+            unhandledAttributes: Vec::new(),
+        };
+        let mut seen = Vec::new();
+        for (index, attribute) in NlasIterator::new(&payload[8..]).enumerate() {
+            if index >= 128 {
+                return Err(invalid("Next-hop attribute count exceeds limit"));
+            }
+            let attribute =
+                attribute.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            let kind = attribute.kind();
+            let value = attribute.value();
+            if matches!(kind, 1..=6 | 11 | 14) {
+                if attribute.nested_flag()
+                    || attribute.network_byte_order_flag()
+                    || seen.contains(&kind)
+                {
+                    return Err(invalid(
+                        "Duplicate or incorrectly flagged next-hop attribute",
+                    ));
+                }
+                seen.push(kind);
+            }
+            match kind {
+                1 => {
+                    record.id = word(value)?;
+                    if record.id == 0 {
+                        return Err(invalid("Zero next-hop object ID"));
+                    }
+                }
+                2 => {
+                    if value.is_empty() || value.len() % 8 != 0 || value.len() / 8 > 4096 {
+                        return Err(invalid("Invalid next-hop group size"));
+                    }
+                    for member in value.chunks_exact(8) {
+                        let id = word(&member[..4])?;
+                        if id == 0 {
+                            return Err(invalid("Zero next-hop member ID"));
+                        }
+                        record.members.push(nextHopMember {
+                            id,
+                            nativeWeightLow: member[4],
+                            nativeWeightHigh: member[5],
+                            nativeReserved: short(&member[6..8])?,
+                        });
+                    }
+                }
+                3 => record.groupType = Some(short(value)?),
+                4 | 11 => {
+                    if !value.is_empty() {
+                        return Err(invalid("Nonempty native next-hop flag"));
+                    }
+                    if kind == 4 {
+                        record.blackhole = true;
+                    } else {
+                        record.forwardingDatabase = true;
+                    }
+                }
+                5 => {
+                    let index = word(value)?;
+                    if index == 0 {
+                        return Err(invalid("Zero next-hop interface"));
+                    }
+                    record.interfaceIndex = Some(index);
+                }
+                6 => {
+                    record.gateway = Some(match record.nativeFamily {
+                        2 => IpAddr::V4(Ipv4Addr::from(
+                            <[u8; 4]>::try_from(value)
+                                .map_err(|_| invalid("Invalid IPv4 next-hop gateway"))?,
+                        )),
+                        10 => IpAddr::V6(Ipv6Addr::from(
+                            <[u8; 16]>::try_from(value)
+                                .map_err(|_| invalid("Invalid IPv6 next-hop gateway"))?,
+                        )),
+                        _ => return Err(invalid("Gateway has unsupported native family")),
+                    })
+                }
+                14 => record.nativeOperationFlags = Some(word(value)?),
+                _ => record.unhandledAttributes.push(kind),
+            }
+        }
+        if record.id == 0 {
+            return Err(invalid("Missing native next-hop ID"));
+        }
+        if (!record.members.is_empty()
+            && (record.interfaceIndex.is_some() || record.gateway.is_some() || record.blackhole))
+            || (record.blackhole
+                && (record.interfaceIndex.is_some()
+                    || record.gateway.is_some()
+                    || record.forwardingDatabase))
+        {
+            return Err(invalid("Conflicting native next-hop roles"));
+        }
+        Ok(Self(record))
+    }
+}
+pub(crate) fn listNextHopObjects(deadline: Instant, limit: usize) -> io::Result<nextHopSnapshot> {
+    remaining(deadline)?;
+    let mut socket = Socket::new(NETLINK_ROUTE)?;
+    let port = socket.bind_auto()?.port_number();
+    socket.connect(&SocketAddr::new(0, 0))?;
+    socket.set_non_blocking(true)?;
+    let identity = dumpIdentity {
+        sequence: nextSequence.fetch_add(1, Ordering::Relaxed),
+        port,
+        deadline,
+    };
+    // The pinned route-message crate has no next-hop object envelope; UAPI header is 8 bytes.
+    let mut request = [0; 24];
+    request[..4].copy_from_slice(&24u32.to_ne_bytes());
+    request[4..6].copy_from_slice(&106u16.to_ne_bytes());
+    request[6..8].copy_from_slice(&(NLM_F_REQUEST | NLM_F_DUMP | NLM_F_ACK).to_ne_bytes());
+    request[8..12].copy_from_slice(&identity.sequence.to_ne_bytes());
+    request[12..16].copy_from_slice(&port.to_ne_bytes());
+    remaining(deadline)?;
+    if socket.send(&request, 0)? != request.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "Incomplete next-hop query",
+        ));
+    }
+    let mut snapshot = nextHopSnapshot {
+        provider: "linuxRtnetlinkNextHops",
+        records: Vec::new(),
+        truncated: false,
+    };
+    let mut receivedBytes = 0;
+    loop {
+        let bytes = receive(&socket, deadline)?;
+        receivedBytes += bytes.len();
+        if receivedBytes > 16 * 1024 * 1024 {
+            return Err(invalid("Next-hop dump exceeds byte limit"));
+        }
+        let progress = decodeFrames(
+            &bytes,
+            &identity,
+            &mut snapshot.records,
+            limit,
+            |value: nativeObject| Ok(value.0),
+        )?;
+        remaining(deadline)?;
+        match progress {
+            dumpProgress::more => {}
+            dumpProgress::finished => return Ok(snapshot),
+            dumpProgress::limited => {
+                snapshot.truncated = true;
+                return Ok(snapshot);
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn base(family: u8) -> Vec<u8> {
+        let mut bytes = vec![family, 0, 4, 0, 0, 0, 0, 0];
+        attribute(&mut bytes, 1, &7u32.to_ne_bytes());
+        bytes
+    }
+    fn attribute(bytes: &mut Vec<u8>, kind: u16, value: &[u8]) {
+        bytes.extend_from_slice(&((value.len() + 4) as u16).to_ne_bytes());
+        bytes.extend_from_slice(&kind.to_ne_bytes());
+        bytes.extend_from_slice(value);
+        while bytes.len() % 4 != 0 {
+            bytes.push(0);
+        }
+    }
+    fn decode(bytes: &[u8]) -> io::Result<nextHopObject> {
+        let mut header = NetlinkHeader::default();
+        header.message_type = 104;
+        Ok(nativeObject::deserialize(&header, bytes)?.0)
+    }
+    #[test]
+    fn addressesFlagsGroupsAndUnknownEvidence() {
+        for (family, value) in [
+            (2, vec![192, 0, 2, 1]),
+            (10, Ipv6Addr::LOCALHOST.octets().to_vec()),
+        ] {
+            let mut bytes = base(family);
+            attribute(&mut bytes, 5, &3u32.to_ne_bytes());
+            attribute(&mut bytes, 6, &value);
+            let row = decode(&bytes).unwrap();
+            assert_eq!(row.interfaceIndex, Some(3));
+            assert_eq!(row.gateway.unwrap().is_ipv4(), family == 2);
+        }
+        let mut bytes = base(0);
+        attribute(
+            &mut bytes,
+            2,
+            &[
+                9u32.to_ne_bytes().as_slice(),
+                &[255, 3],
+                &123u16.to_ne_bytes(),
+            ]
+            .concat(),
+        );
+        attribute(&mut bytes, 3, &99u16.to_ne_bytes());
+        attribute(&mut bytes, 14, &0x80000000u32.to_ne_bytes());
+        attribute(&mut bytes, 12 | 0x8000, &[]);
+        let row = decode(&bytes).unwrap();
+        assert_eq!(row.members[0].nativeWeightLow, 255);
+        assert_eq!(row.members[0].nativeWeightHigh, 3);
+        assert_eq!(row.members[0].nativeReserved, 123);
+        assert_eq!(row.groupType, Some(99));
+        assert_eq!(row.unhandledAttributes, vec![12]);
+        assert_eq!(row.nativeOperationFlags, Some(0x80000000));
+    }
+    #[test]
+    fn malformedFieldsAndConflictingRolesFail() {
+        for (kind, value) in [
+            (1, vec![0; 4]),
+            (1, vec![1]),
+            (2, vec![]),
+            (2, vec![1; 7]),
+            (2, vec![0; 8]),
+            (3, vec![0]),
+            (4, vec![1]),
+            (5, vec![0; 4]),
+            (6, vec![0; 16]),
+            (11, vec![1]),
+            (14, vec![1]),
+        ] {
+            let mut bytes = base(2);
+            attribute(&mut bytes, kind, &value);
+            assert!(decode(&bytes).is_err(), "kind {kind}");
+        }
+        for kind in [1, 2, 3, 4, 5, 6, 11, 14] {
+            let mut bytes = base(2);
+            attribute(&mut bytes, kind | 0x8000, &[]);
+            assert!(decode(&bytes).is_err());
+        }
+        let mut bytes = base(2);
+        attribute(&mut bytes, 4, &[]);
+        attribute(&mut bytes, 5, &1u32.to_ne_bytes());
+        assert!(decode(&bytes).is_err());
+        for (kind, value) in [
+            (3, 0u16.to_ne_bytes().to_vec()),
+            (4, vec![]),
+            (5, 1u32.to_ne_bytes().to_vec()),
+            (6, vec![192, 0, 2, 1]),
+            (11, vec![]),
+            (14, 0u32.to_ne_bytes().to_vec()),
+        ] {
+            let mut bytes = base(2);
+            attribute(&mut bytes, kind, &value);
+            attribute(&mut bytes, kind, &value);
+            assert!(decode(&bytes).is_err());
+        }
+        let mut header = NetlinkHeader::default();
+        header.message_type = 106;
+        assert!(nativeObject::deserialize(&header, &base(2)).is_err());
+        let mut bytes = base(2);
+        bytes[3] = 1;
+        assert!(decode(&bytes).is_err());
+        assert!(decode(&[0; 7]).is_err());
+        assert!(decode(&[0; 8]).is_err());
+        let mut bytes = base(2);
+        bytes.extend_from_slice(&[3, 0, 7, 0]);
+        assert!(decode(&bytes).is_err());
+        let mut bytes = base(2);
+        for _ in 0..128 {
+            attribute(&mut bytes, 100, &[]);
+        }
+        assert!(decode(&bytes).is_err());
+    }
+}

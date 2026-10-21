@@ -52,3 +52,8 @@ pub(crate) mod addresses;
 mod policy;
 #[cfg(feature = "routeInfo")]
 pub(crate) use policy::listRoutingRules;
+
+#[cfg(feature = "routeInfo")]
+mod nexthops;
+#[cfg(feature = "routeInfo")]
+pub(crate) use nexthops::listNextHopObjects;
