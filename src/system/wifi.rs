@@ -130,3 +130,58 @@ fn radioDeadline(timeout: Duration) -> io::Result<Instant> {
         )
     })
 }
+
+/// Read-only NetworkManager Wi-Fi device metadata; native enum/flag values stay raw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerWifiDevice {
+    /// Object identity scoped to this snapshot's unique nativeOwner, not durable hardware identity.
+    pub nativeObjectPath: String,
+    /// NetworkManager backslash-escaped control-interface name; not necessarily the data interface.
+    pub nativeInterfaceName: String,
+    pub nativeState: u32,
+    pub managed: bool,
+    pub nativeMode: u32,
+    /// Native link bitrate in Kb/s, not measured payload throughput or Internet bandwidth.
+    pub bitrateKbps: u32,
+    pub nativeCapabilities: u32,
+    /// CLOCK_BOOTTIME milliseconds of last completed OS scan; -1 means never.
+    /// Reading this field does not request a scan or prove that cached information is fresh.
+    pub lastScanBootMs: i64,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerWifiSnapshot {
+    pub provider: &'static str,
+    /// Unique owner within this bus lifetime only; not durable across bus restarts.
+    pub nativeOwner: String,
+    pub devices: Vec<networkManagerWifiDevice>,
+    pub truncated: bool,
+}
+
+/// Lists ordinary Wi-Fi devices (native DeviceType 2) from existing NetworkManager.
+/// Reads selected metadata only; no AP/network identities, profile, scan, or control calls.
+/// Requires the LastScan property (NetworkManager >= 1.12). Native failures fail the query.
+/// Sequential observation is not atomic. The initial path reply is capped at 1MiB/4096 paths;
+/// properties at 4096 bytes each and replies at 16MiB total, after native bus allocation.
+/// At most 1..=1024 output records. Use an ordinary-user worker; timeout is cooperative.
+/// Other OSes are Unsupported. This is not nl80211/iwd/wpa_supplicant or Wi-Fi P2P inventory.
+pub fn listNetworkManagerWifiDevices(
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<networkManagerWifiSnapshot> {
+    if !(1..=1024).contains(&maxRecords) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Wi-Fi device query needs 1..=1024 records",
+        ));
+    }
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(target_os = "linux")]
+    let result = crate::platform::linux::wifi::listDevices(deadline, maxRecords);
+    #[cfg(not(target_os = "linux"))]
+    let result = Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "NetworkManager Wi-Fi device inspection requires Linux",
+    ));
+    super::timeout::remaining(deadline)?;
+    result
+}

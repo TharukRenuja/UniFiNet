@@ -2,10 +2,24 @@
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
 use unifinet::system::wifi::{
-    readNetworkManagerRadioState, readWifiRadioState, wifiRadioSnapshot, windowsWifiInterface,
+    listNetworkManagerWifiDevices, readNetworkManagerRadioState, readWifiRadioState,
+    wifiRadioSnapshot, windowsWifiInterface,
 };
 #[test]
 fn invalidRadioDeadlines() {
+    for (timeout, maxRecords) in [
+        (Duration::ZERO, 1),
+        (Duration::MAX, 1),
+        (Duration::from_secs(1), 0),
+        (Duration::from_secs(1), 1025),
+    ] {
+        assert_eq!(
+            listNetworkManagerWifiDevices(timeout, maxRecords)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
     for timeout in [Duration::ZERO, Duration::MAX] {
         assert_eq!(
             readWifiRadioState(timeout).unwrap_err().kind(),
@@ -33,6 +47,12 @@ fn nativeRadioRead() {
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn explicitUnsupportedProvider() {
+    assert_eq!(
+        listNetworkManagerWifiDevices(Duration::from_secs(1), 1)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
     assert_eq!(
         readNetworkManagerRadioState(Duration::from_secs(1))
             .unwrap_err()
@@ -96,5 +116,22 @@ fn nativeMacosRadioRead() {
     println!(
         "interfaces={}; ambiguous power reports retained",
         interfaces.len()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "explicit ordinary-user passive NetworkManager device read"]
+fn nativeWifiDeviceRead() {
+    let snapshot = listNetworkManagerWifiDevices(Duration::from_secs(3), 1024).unwrap();
+    assert_eq!(snapshot.provider, "networkManager");
+    assert!(!snapshot.truncated);
+    assert!(snapshot.devices.len() <= 1024);
+    for device in &snapshot.devices {
+        assert!(device.lastScanBootMs >= -1);
+    }
+    println!(
+        "wifiDevices={}; passive metadata only",
+        snapshot.devices.len()
     );
 }
