@@ -1,4 +1,4 @@
-//! Raw process proxy variables, separate from desktop/system proxy policy or URL resolution.
+//! Process proxy variables and provider-tagged native settings; no automatic proxy policy.
 #![allow(non_snake_case, non_camel_case_types)]
 use std::{ffi::OsString, fmt, io};
 #[derive(Clone, PartialEq, Eq)]
@@ -120,5 +120,71 @@ mod tests {
         assert_eq!(snapshot.variables.len(), 2);
         assert_eq!(snapshot.variables[0].value.as_encoded_bytes(), &[255, 0x41]);
         assert_eq!(snapshot.variables[1].value, OsString::from("different"));
+    }
+}
+
+/// Provider-specific native evidence; not a normalized proxy decision for a URL.
+#[non_exhaustive]
+#[derive(Clone, PartialEq, Eq)]
+pub enum nativeProxyConfiguration {
+    windowsCurrentUser {
+        autoDetect: bool,
+        nativeProxyList: Option<OsString>,
+        nativeBypassList: Option<OsString>,
+        autoConfigUrl: Option<OsString>,
+    },
+}
+impl fmt::Debug for nativeProxyConfiguration {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::windowsCurrentUser {
+                autoDetect,
+                nativeProxyList,
+                nativeBypassList,
+                autoConfigUrl,
+            } => formatter
+                .debug_struct("windowsCurrentUser")
+                .field("autoDetect", autoDetect)
+                .field("nativeProxyListPresent", &nativeProxyList.is_some())
+                .field("nativeBypassListPresent", &nativeBypassList.is_some())
+                .field("autoConfigUrlPresent", &autoConfigUrl.is_some())
+                .field("values", &"[redacted]")
+                .finish(),
+        }
+    }
+}
+/// Reads native current-user proxy settings without PAC/WPAD execution or impersonation.
+/// Windows reads WinHttpGetIEProxyConfigForCurrentUser in the caller's identity context;
+/// a service is not treated as the logged-on desktop user. Other OSes are Unsupported.
+/// Native strings are bounded to 32768 UTF-16 units including terminators, raw values retained.
+/// Synchronous with a cooperative deadline; use a worker because native calls can return late.
+pub fn readProxyConfiguration(
+    timeout: std::time::Duration,
+) -> io::Result<nativeProxyConfiguration> {
+    if timeout.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Proxy timeout must be nonzero",
+        ));
+    }
+    let deadline = std::time::Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Proxy deadline is not representable",
+            )
+        })?;
+    super::timeout::remaining(deadline)?;
+    #[cfg(windows)]
+    {
+        crate::platform::windows::readProxyConfiguration(deadline)
+    }
+    #[cfg(not(windows))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native proxy settings provider unavailable for this OS",
+        ))
     }
 }

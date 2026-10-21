@@ -77,3 +77,52 @@ fn proxyEnvironmentChildFixture() {
     assert_eq!(snapshot.variables.len(), 2);
     println!("{snapshot:?}");
 }
+#[test]
+fn nativeConfigurationValidationAndDebugStayExplicit() {
+    use std::{ffi::OsString, io, time::Duration};
+    use unifinet::system::proxies::{nativeProxyConfiguration, readProxyConfiguration};
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            readProxyConfiguration(timeout).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    let value = nativeProxyConfiguration::windowsCurrentUser {
+        autoDetect: true,
+        nativeProxyList: Some(OsString::from("fakeUser:fakePassword@proxy.invalid")),
+        nativeBypassList: Some(OsString::from("private.invalid")),
+        autoConfigUrl: Some(OsString::from("https://pac.invalid/private")),
+    };
+    let debug = format!("{value:?}");
+    assert!(debug.contains("[redacted]"));
+    for secret in [
+        "fakeUser",
+        "fakePassword",
+        "proxy.invalid",
+        "private.invalid",
+        "pac.invalid",
+    ] {
+        assert!(!debug.contains(secret));
+    }
+    #[cfg(not(windows))]
+    assert_eq!(
+        readProxyConfiguration(Duration::from_secs(1))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+#[cfg(windows)]
+#[test]
+fn nativeWindowsCurrentUserSettingsOrDocumentedAbsence() {
+    use unifinet::system::proxies::{nativeProxyConfiguration, readProxyConfiguration};
+    match readProxyConfiguration(std::time::Duration::from_secs(3)) {
+        Ok(nativeProxyConfiguration::windowsCurrentUser { .. }) => {}
+        Ok(_) => panic!("Unexpected native proxy provider"),
+        Err(error) => assert_eq!(
+            error.raw_os_error(),
+            Some(2),
+            "Native proxy read failed: {error}"
+        ),
+    }
+}

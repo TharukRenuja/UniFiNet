@@ -13,7 +13,8 @@ pub mod sockets;
     feature = "socketInfo",
     feature = "neighborInfo",
     feature = "routeInfo",
-    feature = "counterInfo"
+    feature = "counterInfo",
+    feature = "proxyInfo"
 ))]
 pub(crate) mod timeout;
 

@@ -39,7 +39,8 @@ mod macosDnsModel;
         feature = "neighborInfo",
         feature = "routeInfo",
         feature = "counterInfo",
-        feature = "firewall"
+        feature = "firewall",
+        feature = "proxyInfo"
     ),
     target_os = "windows"
 ))]
@@ -118,3 +119,7 @@ mod macosAddressModel;
 
 #[cfg(feature = "localIpc")]
 pub(crate) mod local;
+
+#[cfg(all(test, feature = "proxyInfo", not(windows)))]
+#[path = "windows/proxies.rs"]
+mod windowsProxyChecks;

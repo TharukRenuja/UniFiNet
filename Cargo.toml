@@ -6,7 +6,7 @@ publish = false
 
 [features]
 default = []
-proxyInfo = []
+proxyInfo = ["dep:windows-sys", "windows-sys?/Win32_Networking_WinHttp"]
 transportAsync = ["dep:tokio", "tokio/io-util"]
 diagnosticsAsync = ["dep:tokio"]
 localIpc = ["dep:tokio", "tokio/io-util", "dep:windows-sys", "windows-sys?/Win32_System_Pipes"]
