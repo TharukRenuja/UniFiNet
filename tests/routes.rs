@@ -113,3 +113,126 @@ fn nativeMacLookupFindsLoopbackPaths() {
         assert_eq!(result.selectedSource, None);
     }
 }
+
+#[test]
+fn interfaceLookupRejectsZeroAndInvalidDeadlines() {
+    use unifinet::system::routes::lookupRouteOnInterface;
+    let destination = "::1".parse().unwrap();
+    assert_eq!(
+        lookupRouteOnInterface(destination, 0, Duration::from_secs(1))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            lookupRouteOnInterface(destination, 1, timeout)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn interfaceLookupRejectsNativeIndexOverflow() {
+    assert_eq!(
+        unifinet::system::routes::lookupRouteOnInterface(
+            "::1".parse().unwrap(),
+            65536,
+            Duration::from_secs(1)
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "Explicit disposable user/network namespace only; changes no host routes"]
+fn isolatedInterfaceRouteLookup() {
+    use unifinet::system::routes::{lookupRoute, lookupRouteOnInterface};
+    assert_eq!(
+        std::env::var("unifinetInterfaceRouteProof").as_deref(),
+        Ok("isolated")
+    );
+    assert_eq!(unsafe { libc::geteuid() }, 0);
+    let map = std::fs::read_to_string("/proc/self/uid_map")
+        .unwrap()
+        .split_whitespace()
+        .map(|value| value.parse::<u64>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(map.len(), 3);
+    assert_eq!(map[0], 0);
+    assert!(map[1] > 0);
+    assert_eq!(map[2], 1);
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(30));
+        std::process::exit(124);
+    });
+    fn run(args: &[&str]) {
+        let output = std::process::Command::new("ip")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    run(&["link", "set", "lo", "up"]);
+    run(&[
+        "link", "add", "proofa", "type", "veth", "peer", "name", "proofb",
+    ]);
+    for (name, v4, v6, metric) in [
+        ("proofa", "198.51.100.1/24", "2001:db8:1::1/64", "10"),
+        ("proofb", "198.51.101.1/24", "2001:db8:2::1/64", "20"),
+    ] {
+        run(&["link", "set", name, "up"]);
+        run(&["addr", "add", v4, "dev", name]);
+        run(&["-6", "addr", "add", v6, "dev", name, "nodad"]);
+        run(&[
+            "route",
+            "add",
+            "192.0.2.0/24",
+            "dev",
+            name,
+            "metric",
+            metric,
+        ]);
+        run(&[
+            "-6",
+            "route",
+            "add",
+            "2001:db8:3::/64",
+            "dev",
+            name,
+            "metric",
+            metric,
+        ]);
+    }
+    let first = unsafe { libc::if_nametoindex(c"proofa".as_ptr()) };
+    let second = unsafe { libc::if_nametoindex(c"proofb".as_ptr()) };
+    assert!(first > 0 && second > 0 && first != second);
+    for destination in ["192.0.2.123", "2001:db8:3::123"] {
+        let destination = destination.parse().unwrap();
+        let original = lookupRoute(destination, Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            original.route.directNextHop.unwrap().interfaceIndex,
+            Some(first)
+        );
+        for index in [first, second] {
+            let result =
+                lookupRouteOnInterface(destination, index, Duration::from_secs(2)).unwrap();
+            assert_eq!(result.destination, destination);
+            assert_eq!(
+                result.route.directNextHop.unwrap().interfaceIndex,
+                Some(index)
+            );
+        }
+        let error =
+            lookupRouteOnInterface(destination, u32::MAX, Duration::from_secs(2)).unwrap_err();
+        assert!(error.raw_os_error().is_some());
+    }
+}

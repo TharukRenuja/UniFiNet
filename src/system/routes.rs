@@ -111,6 +111,31 @@ pub struct routeLookup {
 /// No packets are sent. Not a guarantee for sockets with marks, binding, ports or other selectors.
 /// Native work can overrun the requested deadline; use a worker thread.
 pub fn lookupRoute(destination: IpAddr, timeout: Duration) -> io::Result<routeLookup> {
+    lookupWithInterface(destination, None, timeout)
+}
+/// Asks for an outbound route constrained to a native nonzero interface index.
+/// This is an interface selector, not an IPv6 address zone, socket bind, or reachability test.
+/// Native indices are transient and local to the caller's network context.
+/// Uses Linux RTA_OIF, Windows GetBestRoute2 InterfaceIndex, macOS RTF_IFSCOPE.
+/// macOS indices must fit its native 16-bit route header. Native work can return late.
+pub fn lookupRouteOnInterface(
+    destination: IpAddr,
+    interfaceIndex: u32,
+    timeout: Duration,
+) -> io::Result<routeLookup> {
+    if interfaceIndex == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Route interface index must be nonzero",
+        ));
+    }
+    lookupWithInterface(destination, Some(interfaceIndex), timeout)
+}
+fn lookupWithInterface(
+    destination: IpAddr,
+    interfaceIndex: Option<u32>,
+    timeout: Duration,
+) -> io::Result<routeLookup> {
     if timeout.is_zero() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -126,19 +151,19 @@ pub fn lookupRoute(destination: IpAddr, timeout: Duration) -> io::Result<routeLo
     remaining(deadline)?;
     #[cfg(target_os = "linux")]
     {
-        crate::platform::linux::lookupRoute(destination, deadline)
+        crate::platform::linux::lookupRoute(destination, interfaceIndex, deadline)
     }
     #[cfg(target_os = "windows")]
     {
-        crate::platform::windows::lookupRoute(destination, deadline)
+        crate::platform::windows::lookupRoute(destination, interfaceIndex, deadline)
     }
     #[cfg(target_os = "macos")]
     {
-        crate::platform::macos::lookupRoute(destination, deadline)
+        crate::platform::macos::lookupRoute(destination, interfaceIndex, deadline)
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
-        let _ = destination;
+        let _ = (destination, interfaceIndex);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Native route lookup backend is unavailable for this OS",

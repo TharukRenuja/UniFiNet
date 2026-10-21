@@ -582,3 +582,13 @@ TCP setup performs one connection attempt, without DNS, TLS, retries or applicat
 The timeout only covers setup. Returned socket reads/writes/sends/receives have no installed timeout; bound later operations explicitly. Native UDP receive APIs can truncate datagrams when the caller's buffer is too small. Drop the returned socket to release it. Transport connection does not authenticate the peer or establish application health. Native socket methods and their platform-specific options remain available; no common portability guarantee is added for those options.
 
 `acceptTcp` borrows the listener; it does not create a listener, authenticate clients or start service tasks. Invalid deadlines are rejected before accepting. Dropping a pending wait or timing out keeps the listener available. Queued clients remain governed by the listener's native backlog; if an accepted result arrives after the cooperative deadline, its stream is dropped. No guarantee is made about queue position, pending clients or hard return timing under runtime stalls. Subsequent stream I/O requires its own bounds.
+
+### Route lookup on an interface
+
+With `routeInfo`, call `system::routes::lookupRouteOnInterface(destination, interfaceIndex, timeout)` to query the native route decision with an explicit nonzero interface index. Existing `lookupRoute(destination, timeout)` retains its destination-only behaviour. Indices are transient identifiers in the caller's native network context, not stable device identities.
+
+Linux supplies `RTA_OIF` with the destination/effective UID; Windows passes the requested `InterfaceIndex` directly to `GetBestRoute2`; macOS supplies `RTF_IFSCOPE` and the checked 16-bit route-header index. Zero is invalid; macOS rejects indices above 65535 before native access. Invalid deadlines and native route/interface errors remain errors. This synchronous query can return late; run it on a worker thread.
+
+An interface selector is separate from an IPv6 address zone, binding a socket, or testing reachability. The API still takes `IpAddr` and cannot represent a destination zone. Source/mark/port/protocol selectors and other network compartments are not implicitly added. Returned route/source evidence remains native, with no copied or synthesized address scope. No packets are explicitly sent and no route is changed.
+
+Linux verification includes a disposable namespace with two virtual egresses and competing IPv4/IPv6 routes to the same destination, proving both explicit selections while preserving the ordinary default lookup. Windows code/tests link and macOS code compiles; native execution and the macOS SDK assertions remain pending.

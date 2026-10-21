@@ -245,11 +245,25 @@ pub(crate) fn listRoutes(
         truncated,
     })
 }
-fn lookupRequest(destination: IpAddr, pid: i32, sequence: i32) -> Vec<u8> {
+fn lookupRequest(
+    destination: IpAddr,
+    interfaceIndex: Option<u16>,
+    pid: i32,
+    sequence: i32,
+) -> Vec<u8> {
     let mut bytes = vec![0; 92];
     bytes[2] = 5;
     bytes[3] = 4;
-    bytes[8..12].copy_from_slice(&5u32.to_ne_bytes());
+    if let Some(index) = interfaceIndex {
+        bytes[4..6].copy_from_slice(&index.to_ne_bytes());
+    }
+    let flags = 5u32
+        | if interfaceIndex.is_some() {
+            0x1000000
+        } else {
+            0
+        };
+    bytes[8..12].copy_from_slice(&flags.to_ne_bytes());
     bytes[12..16].copy_from_slice(&17u32.to_ne_bytes());
     bytes[16..20].copy_from_slice(&pid.to_ne_bytes());
     bytes[20..24].copy_from_slice(&sequence.to_ne_bytes());
@@ -315,6 +329,7 @@ fn lookupReply(
 #[cfg(target_os = "macos")]
 pub(crate) fn lookupRoute(
     destination: IpAddr,
+    interfaceIndex: Option<u32>,
     deadline: std::time::Instant,
 ) -> io::Result<crate::system::routes::routeLookup> {
     use crate::{platform::macosScope::scopeMode, system::timeout::remaining};
@@ -325,6 +340,12 @@ pub(crate) fn lookupRoute(
     #[allow(non_upper_case_globals)]
     static nextSequence: AtomicU32 = AtomicU32::new(1);
     remaining(deadline)?;
+    let interfaceIndex = interfaceIndex.map(u16::try_from).transpose().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Route interface exceeds macOS header width",
+        )
+    })?;
     let before = scopeMode()?;
     let raw = unsafe { libc::socket(libc::PF_ROUTE, libc::SOCK_RAW, 0) };
     if raw < 0 {
@@ -339,7 +360,7 @@ pub(crate) fn lookupRoute(
     }
     let pid = unsafe { libc::getpid() };
     let sequence = nextSequence.fetch_add(1, Ordering::Relaxed) as i32;
-    let request = lookupRequest(destination, pid, sequence);
+    let request = lookupRequest(destination, interfaceIndex, pid, sequence);
     remaining(deadline)?;
     let written = unsafe { libc::write(fd, request.as_ptr().cast(), request.len()) };
     if written < 0 {
@@ -436,7 +457,13 @@ mod checks {
             } else {
                 addressFamily::ipv6
             };
-            let mut bytes = lookupRequest(destination, 42, 7);
+            let scoped = lookupRequest(destination, Some(65535), 42, 7);
+            assert_eq!(u16::from_ne_bytes(scoped[4..6].try_into().unwrap()), 65535);
+            assert_eq!(
+                u32::from_ne_bytes(scoped[8..12].try_into().unwrap()) & 0x1000000,
+                0x1000000
+            );
+            let mut bytes = lookupRequest(destination, None, 42, 7);
             bytes[4..6].copy_from_slice(&9u16.to_ne_bytes());
             let result = lookupReply(&bytes, 42, 7, family, Some(false))
                 .unwrap()

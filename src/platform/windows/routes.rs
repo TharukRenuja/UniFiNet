@@ -145,20 +145,27 @@ mod native {
     }
     pub(crate) fn lookupRoute(
         destination: IpAddr,
+        interfaceIndex: Option<u32>,
         deadline: Instant,
     ) -> io::Result<crate::system::routes::routeLookup> {
         remaining(deadline)?;
         let destinationAddress = nativeDestination(destination);
-        let mut index = 0;
-        let status = unsafe {
-            GetBestInterfaceEx(
-                (&destinationAddress as *const SOCKADDR_INET).cast(),
-                &mut index,
-            )
+        let index = match interfaceIndex {
+            Some(index) => index,
+            None => {
+                let mut index = 0;
+                let status = unsafe {
+                    GetBestInterfaceEx(
+                        (&destinationAddress as *const SOCKADDR_INET).cast(),
+                        &mut index,
+                    )
+                };
+                if status != 0 {
+                    return Err(io::Error::from_raw_os_error(status as i32));
+                }
+                index
+            }
         };
-        if status != 0 {
-            return Err(io::Error::from_raw_os_error(status as i32));
-        }
         if index == 0 {
             return Err(invalid("Native best interface is zero"));
         }

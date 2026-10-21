@@ -289,6 +289,7 @@ fn lookupReply(
 
 pub(crate) fn lookupRoute(
     destination: IpAddr,
+    interfaceIndex: Option<u32>,
     deadline: Instant,
 ) -> io::Result<crate::system::routes::routeLookup> {
     remaining(deadline)?;
@@ -320,6 +321,9 @@ pub(crate) fn lookupRoute(
             addressFamily::ipv6
         }
     };
+    if let Some(index) = interfaceIndex {
+        request.attributes.push(RouteAttribute::Oif(index));
+    }
     request
         .attributes
         .push(RouteAttribute::Uid(unsafe { libc::geteuid() }));
