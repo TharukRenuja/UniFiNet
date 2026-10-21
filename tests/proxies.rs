@@ -235,3 +235,82 @@ fn nativeGnomeProviderSnapshot() {
     ));
     println!("{result:?}");
 }
+#[cfg(feature = "proxyResolve")]
+#[test]
+fn resolutionRejectsInvalidTargetsAndDeadlinesWithoutNativeLookup() {
+    use std::{io, time::Duration};
+    use unifinet::system::proxies::resolveProxyForUri;
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            resolveProxyForUri("https://target.invalid/", timeout)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    for uri in [
+        "relative",
+        "file:///private",
+        "mailto:private@example.invalid",
+        "https://fake:secret@target.invalid/",
+        "https://target.invalid/\nsecret",
+        "https://target.invalid/\0",
+        &"x".repeat(8193),
+    ] {
+        let error = resolveProxyForUri(uri, Duration::from_secs(1)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(!error.to_string().contains("secret"));
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        resolveProxyForUri("https://target.invalid/", Duration::from_secs(1))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+#[cfg(all(feature = "proxyResolve", target_os = "linux"))]
+#[test]
+fn isolatedDefaultResolverFacadeUsesDummyProvider() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "dummyResolverChildFixture",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("unifinetProxyProof", "dummyResolver")
+        .env("GIO_USE_PROXY_RESOLVER", "dummy")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("private"));
+}
+#[cfg(all(feature = "proxyResolve", target_os = "linux"))]
+#[test]
+#[ignore = "Internal child fixture; selects and verifies dummy provider before URL lookup"]
+fn dummyResolverChildFixture() {
+    use gio::prelude::ObjectExt;
+    assert_eq!(
+        std::env::var("unifinetProxyProof").as_deref(),
+        Ok("dummyResolver")
+    );
+    assert_eq!(
+        gio::ProxyResolver::default().type_().name(),
+        "GDummyProxyResolver"
+    );
+    let result = unifinet::system::proxies::resolveProxyForUri(
+        "https://target.invalid/private",
+        std::time::Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(result.nativeResolverType, "GDummyProxyResolver");
+    assert_eq!(result.candidates.len(), 1);
+    assert_eq!(result.candidates[0].nativeUri, "direct://");
+    println!("{result:?}");
+}

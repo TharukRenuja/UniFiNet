@@ -339,3 +339,125 @@ pub fn readGnomeProxyConfiguration(
         ))
     }
 }
+
+/// A provider-returned raw candidate, including direct:// or credentials; no socket is opened.
+#[derive(Clone, PartialEq, Eq)]
+pub struct proxyCandidate {
+    pub nativeUri: String,
+}
+impl fmt::Debug for proxyCandidate {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("proxyCandidate")
+            .field("nativeUri", &"[redacted]")
+            .finish()
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+pub struct proxyResolution {
+    pub provider: &'static str,
+    pub nativeResolverType: String,
+    /// Native order retained; no synthetic direct fallback, sorting, or deduplication.
+    pub candidates: Vec<proxyCandidate>,
+}
+impl fmt::Debug for proxyResolution {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("proxyResolution")
+            .field("provider", &self.provider)
+            .field("candidateCount", &self.candidates.len())
+            .field("values", &"[redacted]")
+            .finish()
+    }
+}
+/// Native error identity; message omitted because it can contain target/proxy credentials.
+#[derive(Debug)]
+pub struct proxyResolutionError {
+    pub nativeDomain: String,
+    pub nativeCode: i32,
+}
+impl fmt::Display for proxyResolutionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "Native proxy resolution failed: {} ({})",
+            self.nativeDomain, self.nativeCode
+        )
+    }
+}
+impl std::error::Error for proxyResolutionError {}
+#[cfg(feature = "proxyResolve")]
+fn proxyTarget(uri: &str) -> io::Result<url::Url> {
+    if uri.len() > 8192 || uri.bytes().any(|value| value < 32 || value == 127) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Proxy target exceeds limit or has control characters",
+        ));
+    }
+    let target = url::Url::parse(uri)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid proxy target URL"))?;
+    if target.host_str().is_none()
+        || target.cannot_be_a_base()
+        || !target.username().is_empty()
+        || target.password().is_some()
+        || target.as_str().len() > 8192
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Proxy target needs an absolute host URL without credentials",
+        ));
+    }
+    Ok(target)
+}
+/// Active native per-URL resolution: providers may perform PAC/WPAD/DNS/network work.
+/// Linux uses the GIO-selected resolver, not a promise of KDE/GNOME or universal policy.
+/// Numeric/hostname URL is normalized but never dialled here. Inline credentials rejected.
+/// Native calls are synchronous and not hard-cancellable; timeout rejects late results.
+/// Use a worker. Does not change global proxy factories, apply candidates or log values.
+#[cfg(feature = "proxyResolve")]
+pub fn resolveProxyForUri(uri: &str, timeout: std::time::Duration) -> io::Result<proxyResolution> {
+    if timeout.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Proxy timeout must be nonzero",
+        ));
+    }
+    let deadline = std::time::Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Proxy deadline is not representable",
+            )
+        })?;
+    let target = proxyTarget(uri)?;
+    super::timeout::remaining(deadline)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::resolveProxyForUri(target.as_str(), deadline)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = target;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native URL proxy resolution unavailable for this OS",
+        ))
+    }
+}
+
+#[cfg(all(test, feature = "proxyResolve"))]
+mod resolutionChecks {
+    use super::*;
+    #[test]
+    fn targetParsingNormalizesWithoutLookingUpHosts() {
+        assert_eq!(
+            proxyTarget("HTTP://EXAMPLE.invalid:80/path?q=private")
+                .unwrap()
+                .as_str(),
+            "http://example.invalid/path?q=private"
+        );
+        assert!(proxyTarget("https://:secret@target.invalid").is_err());
+        assert!(proxyTarget("custom://target.invalid/path").is_ok());
+    }
+}

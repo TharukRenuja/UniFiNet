@@ -62,3 +62,8 @@ pub(crate) use nexthops::listNextHopObjects;
 mod proxies;
 #[cfg(feature = "gnomeProxy")]
 pub(crate) use proxies::readGnomeProxyConfiguration;
+
+#[cfg(feature = "proxyResolve")]
+mod resolver;
+#[cfg(feature = "proxyResolve")]
+pub(crate) use resolver::resolveProxyForUri;
