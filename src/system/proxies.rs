@@ -183,10 +183,48 @@ impl fmt::Display for proxyProviderError {
     }
 }
 impl std::error::Error for proxyProviderError {}
+#[derive(Clone, PartialEq, Eq)]
+pub struct gnomeProxyServer {
+    pub protocol: &'static str,
+    pub host: String,
+    pub port: u16,
+}
+impl fmt::Debug for gnomeProxyServer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("gnomeProxyServer")
+            .field("values", &"[redacted]")
+            .finish()
+    }
+}
+/// Provider-evaluated GSettings values, which can include defaults/administrative policy.
+#[derive(Clone, PartialEq, Eq)]
+pub struct gnomeProxySettings {
+    pub mode: String,
+    pub useSameProxy: bool,
+    pub autoConfigUrl: String,
+    pub bypassHosts: Vec<String>,
+    pub servers: Vec<gnomeProxyServer>,
+    /// Stored flag only; no username/password is read.
+    pub httpAuthenticationEnabled: bool,
+}
+impl fmt::Debug for gnomeProxySettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("gnomeProxySettings")
+            .field("serverCount", &self.servers.len())
+            .field("bypassCount", &self.bypassHosts.len())
+            .field("values", &"[redacted]")
+            .finish()
+    }
+}
 /// Provider-specific native evidence; not a normalized proxy decision for a URL.
 #[non_exhaustive]
 #[derive(Clone, PartialEq, Eq)]
 pub enum nativeProxyConfiguration {
+    gnomeGSettings {
+        settings: gnomeProxySettings,
+    },
     macosDynamicStore {
         settings: macosProxySettings,
     },
@@ -200,6 +238,10 @@ pub enum nativeProxyConfiguration {
 impl fmt::Debug for nativeProxyConfiguration {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::gnomeGSettings { settings } => formatter
+                .debug_struct("gnomeGSettings")
+                .field("settings", settings)
+                .finish(),
             Self::macosDynamicStore { settings } => formatter
                 .debug_struct("macosDynamicStore")
                 .field("settings", settings)
@@ -258,6 +300,42 @@ pub fn readProxyConfiguration(
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Native proxy settings provider unavailable for this OS",
+        ))
+    }
+}
+
+/// Explicit GNOME GSettings provider, separate from KDE, environment, and effective URL policy.
+/// Requires gnomeProxy on Linux; other OSes return Unsupported. Reads no credentials or PAC code.
+/// Sequential backend-evaluated values can include defaults and can race with changes.
+/// Cooperative synchronous deadline; native backend calls can return late. Use a worker thread.
+#[cfg(feature = "gnomeProxy")]
+pub fn readGnomeProxyConfiguration(
+    timeout: std::time::Duration,
+) -> io::Result<nativeProxyConfiguration> {
+    if timeout.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Proxy timeout must be nonzero",
+        ));
+    }
+    let deadline = std::time::Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Proxy deadline is not representable",
+            )
+        })?;
+    super::timeout::remaining(deadline)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::readGnomeProxyConfiguration(deadline)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "GNOME proxy provider unavailable for this OS",
         ))
     }
 }

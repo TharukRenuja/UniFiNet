@@ -182,3 +182,56 @@ fn nativeMacRawSettingsOrDocumentedMissingKey() {
         }
     }
 }
+#[cfg(feature = "gnomeProxy")]
+#[test]
+fn gnomeProviderValidationAndDebugStayExplicit() {
+    use std::{io, time::Duration};
+    use unifinet::system::proxies::{
+        gnomeProxyServer, gnomeProxySettings, nativeProxyConfiguration, readGnomeProxyConfiguration,
+    };
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            readGnomeProxyConfiguration(timeout).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    let settings = gnomeProxySettings {
+        mode: "manual".into(),
+        useSameProxy: true,
+        autoConfigUrl: "https://pac.invalid".into(),
+        bypassHosts: vec!["bypass.invalid".into()],
+        servers: vec![gnomeProxyServer {
+            protocol: "http",
+            host: "private.invalid".into(),
+            port: 8080,
+        }],
+        httpAuthenticationEnabled: true,
+    };
+    let debug = format!(
+        "{:?}",
+        nativeProxyConfiguration::gnomeGSettings { settings }
+    );
+    for value in ["pac.invalid", "bypass.invalid", "private.invalid"] {
+        assert!(!debug.contains(value));
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        readGnomeProxyConfiguration(Duration::from_secs(1))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+#[cfg(all(feature = "gnomeProxy", target_os = "linux"))]
+#[test]
+#[ignore = "Explicit ordinary-user GNOME settings read; no desktop detection or configuration writes"]
+fn nativeGnomeProviderSnapshot() {
+    let result =
+        unifinet::system::proxies::readGnomeProxyConfiguration(std::time::Duration::from_secs(3))
+            .unwrap();
+    assert!(matches!(
+        result,
+        unifinet::system::proxies::nativeProxyConfiguration::gnomeGSettings { .. }
+    ));
+    println!("{result:?}");
+}

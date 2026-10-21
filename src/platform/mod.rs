@@ -9,7 +9,8 @@
         feature = "routeInfo",
         feature = "counterInfo",
         feature = "firewall",
-        feature = "trafficObserve"
+        feature = "trafficObserve",
+        feature = "gnomeProxy"
     ),
     target_os = "linux"
 ))]

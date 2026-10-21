@@ -57,3 +57,8 @@ pub(crate) use policy::listRoutingRules;
 mod nexthops;
 #[cfg(feature = "routeInfo")]
 pub(crate) use nexthops::listNextHopObjects;
+
+#[cfg(feature = "gnomeProxy")]
+mod proxies;
+#[cfg(feature = "gnomeProxy")]
+pub(crate) use proxies::readGnomeProxyConfiguration;
