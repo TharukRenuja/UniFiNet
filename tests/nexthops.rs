@@ -158,7 +158,16 @@ fn isolatedNativeObjectRoundtrip() {
             .collect::<Vec<_>>(),
         vec![100, 102]
     );
-    assert!(resilient.unhandledAttributes.contains(&12));
+    assert!(!resilient.unhandledAttributes.contains(&12));
+    let details = resilient.resilient.as_ref().unwrap();
+    assert_eq!(details.bucketCount, Some(8));
+    let clockTicks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    assert!(clockTicks > 0);
+    let clockTicks = u32::try_from(clockTicks).unwrap();
+    assert_eq!(details.idleTimerClockTicks, Some(60 * clockTicks));
+    assert_eq!(details.unbalancedTimerClockTicks, Some(300 * clockTicks));
+    assert!(details.unbalancedTimeClockTicks.is_some());
+    assert!(details.unhandledAttributes.is_empty());
     let routes = unifinet::system::routes::listRoutes(
         unifinet::system::addressFamily::ipv4,
         Duration::from_secs(2),

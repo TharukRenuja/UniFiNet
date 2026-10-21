@@ -14,6 +14,15 @@ pub struct nextHopMember {
     pub nativeWeightHigh: u8,
     pub nativeReserved: u16,
 }
+/// Raw Linux resilient-group metadata. Timers are kernel clock_t ticks, not milliseconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct resilientGroup {
+    pub bucketCount: Option<u16>,
+    pub idleTimerClockTicks: Option<u32>,
+    pub unbalancedTimerClockTicks: Option<u32>,
+    pub unbalancedTimeClockTicks: Option<u64>,
+    pub unhandledAttributes: Vec<u16>,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct nextHopObject {
     pub id: u32,
@@ -30,7 +39,8 @@ pub struct nextHopObject {
     pub groupType: Option<u16>,
     pub members: Vec<nextHopMember>,
     pub nativeOperationFlags: Option<u32>,
-    /// Untranslated native attribute IDs, including nested resilient/encapsulation data.
+    pub resilient: Option<resilientGroup>,
+    /// Untranslated native attribute IDs, including encapsulation data.
     pub unhandledAttributes: Vec<u16>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]

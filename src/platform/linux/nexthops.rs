@@ -2,7 +2,7 @@
 #![allow(non_snake_case, non_camel_case_types)]
 use super::netlink::{decodeFrames, dumpIdentity, dumpProgress, receive};
 use crate::system::{
-    nexthops::{nextHopMember, nextHopObject, nextHopSnapshot},
+    nexthops::{nextHopMember, nextHopObject, nextHopSnapshot, resilientGroup},
     timeout::remaining,
 };
 use netlink_packet_core::{
@@ -34,6 +34,60 @@ fn short(bytes: &[u8]) -> io::Result<u16> {
             .map_err(|_| invalid("Invalid native next-hop short"))?,
     ))
 }
+fn readResilient(bytes: &[u8]) -> io::Result<resilientGroup> {
+    let mut result = resilientGroup {
+        bucketCount: None,
+        idleTimerClockTicks: None,
+        unbalancedTimerClockTicks: None,
+        unbalancedTimeClockTicks: None,
+        unhandledAttributes: Vec::new(),
+    };
+    let mut seen = Vec::new();
+    for (index, attribute) in NlasIterator::new(bytes).enumerate() {
+        if index >= 128 {
+            return Err(invalid("Resilient attribute count exceeds limit"));
+        }
+        let attribute =
+            attribute.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let kind = attribute.kind();
+        let value = attribute.value();
+        if kind <= 4 {
+            if attribute.nested_flag()
+                || attribute.network_byte_order_flag()
+                || (kind != 0 && seen.contains(&kind))
+            {
+                return Err(invalid(
+                    "Duplicate or incorrectly flagged resilient attribute",
+                ));
+            }
+            seen.push(kind);
+        }
+        match kind {
+            0 => {
+                if !value.is_empty() {
+                    return Err(invalid("Nonempty resilient padding"));
+                }
+            }
+            1 => {
+                let count = short(value)?;
+                if count == 0 {
+                    return Err(invalid("Zero resilient bucket count"));
+                }
+                result.bucketCount = Some(count);
+            }
+            2 => result.idleTimerClockTicks = Some(word(value)?),
+            3 => result.unbalancedTimerClockTicks = Some(word(value)?),
+            4 => {
+                result.unbalancedTimeClockTicks =
+                    Some(u64::from_ne_bytes(value.try_into().map_err(|_| {
+                        invalid("Invalid resilient 64-bit clock ticks")
+                    })?))
+            }
+            _ => result.unhandledAttributes.push(kind),
+        }
+    }
+    Ok(result)
+}
 struct nativeObject(nextHopObject);
 impl NetlinkDeserializable for nativeObject {
     type Error = io::Error;
@@ -54,6 +108,7 @@ impl NetlinkDeserializable for nativeObject {
             groupType: None,
             members: Vec::new(),
             nativeOperationFlags: None,
+            resilient: None,
             unhandledAttributes: Vec::new(),
         };
         let mut seen = Vec::new();
@@ -65,8 +120,8 @@ impl NetlinkDeserializable for nativeObject {
                 attribute.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
             let kind = attribute.kind();
             let value = attribute.value();
-            if matches!(kind, 1..=6 | 11 | 14) {
-                if attribute.nested_flag()
+            if matches!(kind, 1..=6 | 11 | 12 | 14) {
+                if (attribute.nested_flag() && kind != 12)
                     || attribute.network_byte_order_flag()
                     || seen.contains(&kind)
                 {
@@ -131,6 +186,7 @@ impl NetlinkDeserializable for nativeObject {
                         _ => return Err(invalid("Gateway has unsupported native family")),
                     })
                 }
+                12 => record.resilient = Some(readResilient(value)?),
                 14 => record.nativeOperationFlags = Some(word(value)?),
                 _ => record.unhandledAttributes.push(kind),
             }
@@ -258,8 +314,67 @@ mod tests {
         assert_eq!(row.members[0].nativeWeightHigh, 3);
         assert_eq!(row.members[0].nativeReserved, 123);
         assert_eq!(row.groupType, Some(99));
-        assert_eq!(row.unhandledAttributes, vec![12]);
+        assert!(row.unhandledAttributes.is_empty());
+        assert!(row.resilient.is_some());
         assert_eq!(row.nativeOperationFlags, Some(0x80000000));
+    }
+    #[test]
+    fn resilientFieldsPreserveWidthsZeroUnknownsAndRejectMalformed() {
+        let mut bytes = Vec::new();
+        attribute(&mut bytes, 1, &65535u16.to_ne_bytes());
+        attribute(&mut bytes, 2, &0u32.to_ne_bytes());
+        attribute(&mut bytes, 3, &u32::MAX.to_ne_bytes());
+        attribute(&mut bytes, 4, &0x123456789abcdef0u64.to_ne_bytes());
+        attribute(&mut bytes, 0, &[]);
+        attribute(&mut bytes, 100 | 0x8000, &[]);
+        let row = readResilient(&bytes).unwrap();
+        assert_eq!(row.bucketCount, Some(65535));
+        assert_eq!(row.idleTimerClockTicks, Some(0));
+        assert_eq!(row.unbalancedTimerClockTicks, Some(u32::MAX));
+        assert_eq!(row.unbalancedTimeClockTicks, Some(0x123456789abcdef0));
+        assert_eq!(row.unhandledAttributes, vec![100]);
+        assert_eq!(readResilient(&[]).unwrap().bucketCount, None);
+        for (kind, value) in [
+            (0, vec![1]),
+            (1, vec![0, 0]),
+            (1, vec![1]),
+            (2, vec![1]),
+            (3, vec![1]),
+            (4, vec![0; 4]),
+        ] {
+            let mut bytes = Vec::new();
+            attribute(&mut bytes, kind, &value);
+            assert!(readResilient(&bytes).is_err());
+        }
+        for (kind, value) in [
+            (1, 8u16.to_ne_bytes().to_vec()),
+            (2, 0u32.to_ne_bytes().to_vec()),
+            (3, 0u32.to_ne_bytes().to_vec()),
+            (4, 0u64.to_ne_bytes().to_vec()),
+        ] {
+            let mut bytes = Vec::new();
+            attribute(&mut bytes, kind, &value);
+            attribute(&mut bytes, kind, &value);
+            assert!(readResilient(&bytes).is_err());
+            for flag in [0x8000, 0x4000] {
+                let mut bytes = Vec::new();
+                attribute(&mut bytes, kind | flag, &value);
+                assert!(readResilient(&bytes).is_err());
+            }
+        }
+        assert!(readResilient(&[3, 0, 1, 0]).is_err());
+        let mut bytes = Vec::new();
+        for _ in 0..129 {
+            attribute(&mut bytes, 100, &[]);
+        }
+        assert!(readResilient(&bytes).is_err());
+        let mut bytes = base(0);
+        attribute(&mut bytes, 12, &[]);
+        attribute(&mut bytes, 12, &[]);
+        assert!(decode(&bytes).is_err());
+        let mut bytes = base(0);
+        attribute(&mut bytes, 12 | 0x4000, &[]);
+        assert!(decode(&bytes).is_err());
     }
     #[test]
     fn malformedFieldsAndConflictingRolesFail() {
