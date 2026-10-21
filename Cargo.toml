@@ -6,7 +6,7 @@ publish = false
 
 [features]
 default = []
-wifiInfo = ["dep:zbus"]
+wifiInfo = ["dep:zbus", "dep:windows-sys", "windows-sys?/Win32_NetworkManagement_WiFi"]
 proxyResolve = ["proxyInfo", "dep:gio", "dep:url"]
 gnomeProxy = ["proxyInfo", "dep:gio"]
 proxyInfo = ["dep:windows-sys", "windows-sys?/Win32_Networking_WinHttp", "dep:system-configuration"]

@@ -44,7 +44,8 @@ mod macosDnsModel;
         feature = "routeInfo",
         feature = "counterInfo",
         feature = "firewall",
-        feature = "proxyInfo"
+        feature = "proxyInfo",
+        feature = "wifiInfo"
     ),
     target_os = "windows"
 ))]
@@ -127,3 +128,7 @@ pub(crate) mod local;
 #[cfg(all(test, feature = "proxyInfo", not(windows)))]
 #[path = "windows/proxies.rs"]
 mod windowsProxyChecks;
+
+#[cfg(all(test, feature = "wifiInfo", not(windows)))]
+#[path = "windows/wifi.rs"]
+mod windowsWifiChecks;

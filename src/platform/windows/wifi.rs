@@ -1,0 +1,236 @@
+//! Native Wi-Fi radio queries; no profiles, association identities or location requests.
+#![allow(non_snake_case, non_camel_case_types)]
+use crate::system::wifi::{wifiRadioState, windowsWifiPhy};
+use std::io;
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+fn radioState(value: i32) -> wifiRadioState {
+    match value {
+        1 => wifiRadioState::on,
+        2 => wifiRadioState::off,
+        other => wifiRadioState::unknown(other),
+    }
+}
+fn interfaceCount(count: u32) -> io::Result<usize> {
+    if count > 1024 {
+        return Err(invalid("Native Wi-Fi interface count exceeds 1024"));
+    }
+    Ok(count as usize)
+}
+// Windows ABI is little-endian: DWORD count followed by up to 64 three-DWORD records.
+fn decodePhys(bytes: &[u8]) -> io::Result<Vec<windowsWifiPhy>> {
+    if bytes.len() < 4 || bytes.len() > 1024 * 1024 {
+        return Err(invalid("Invalid native Wi-Fi radio buffer size"));
+    }
+    let count = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+    if count > 64 || bytes.len() < 4 + count * 12 {
+        return Err(invalid(
+            "Invalid native Wi-Fi PHY count or truncated buffer",
+        ));
+    }
+    let mut phys = Vec::with_capacity(count);
+    for record in bytes[4..4 + count * 12].chunks_exact(12) {
+        let nativeIndex = u32::from_le_bytes(record[..4].try_into().unwrap());
+        if phys
+            .iter()
+            .any(|phy: &windowsWifiPhy| phy.nativeIndex == nativeIndex)
+        {
+            return Err(invalid("Duplicate native Wi-Fi PHY index"));
+        }
+        phys.push(windowsWifiPhy {
+            nativeIndex,
+            software: radioState(i32::from_le_bytes(record[4..8].try_into().unwrap())),
+            hardware: radioState(i32::from_le_bytes(record[8..12].try_into().unwrap())),
+        });
+    }
+    Ok(phys)
+}
+
+#[cfg(windows)]
+mod native {
+    use super::*;
+    use crate::system::{
+        timeout::remaining,
+        wifi::{wifiRadioSnapshot, windowsWifiInterface},
+    };
+    use std::{ffi::c_void, ptr, time::Instant};
+    use windows_sys::Win32::{
+        Foundation::HANDLE,
+        NetworkManagement::WiFi::{
+            WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WLAN_PHY_RADIO_STATE, WLAN_RADIO_STATE,
+            WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle,
+            WlanQueryInterface, wlan_intf_opcode_radio_state,
+        },
+    };
+    const _: () = {
+        assert!(std::mem::size_of::<WLAN_RADIO_STATE>() == 772);
+        assert!(std::mem::offset_of!(WLAN_RADIO_STATE, PhyRadioState) == 4);
+        assert!(std::mem::size_of::<WLAN_PHY_RADIO_STATE>() == 12);
+        assert!(std::mem::offset_of!(WLAN_PHY_RADIO_STATE, dot11SoftwareRadioState) == 4);
+        assert!(std::mem::offset_of!(WLAN_PHY_RADIO_STATE, dot11HardwareRadioState) == 8);
+    };
+    struct ownedSession(HANDLE);
+    impl Drop for ownedSession {
+        fn drop(&mut self) {
+            unsafe {
+                WlanCloseHandle(self.0, ptr::null());
+            }
+        }
+    }
+    struct ownedMemory(*mut c_void);
+    impl Drop for ownedMemory {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    WlanFreeMemory(self.0);
+                }
+            }
+        }
+    }
+    fn nativeResult(status: u32) -> io::Result<()> {
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(status as i32))
+        }
+    }
+    pub(crate) fn readRadio(deadline: Instant) -> io::Result<wifiRadioSnapshot> {
+        remaining(deadline)?;
+        let mut handle = ptr::null_mut();
+        let mut version = 0;
+        nativeResult(unsafe { WlanOpenHandle(2, ptr::null(), &mut version, &mut handle) })?;
+        if handle.is_null() {
+            return Err(invalid("Native Wi-Fi returned a null session"));
+        }
+        let session = ownedSession(handle);
+        remaining(deadline)?;
+        if version & 0xffff < 2 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Native Wi-Fi API version does not support radio query",
+            ));
+        }
+        let mut pointer: *mut WLAN_INTERFACE_INFO_LIST = ptr::null_mut();
+        let status = unsafe { WlanEnumInterfaces(session.0, ptr::null(), &mut pointer) };
+        let allocation = ownedMemory(pointer.cast());
+        nativeResult(status)?;
+        remaining(deadline)?;
+        if allocation.0.is_null() {
+            return Err(invalid("Native Wi-Fi returned a null interface list"));
+        }
+        // The OS owns the returned allocation contract; the count cap bounds our copy.
+        let count = interfaceCount(unsafe { (*pointer).dwNumberOfItems })?;
+        let rows = unsafe { ptr::addr_of!((*pointer).InterfaceInfo).cast::<WLAN_INTERFACE_INFO>() };
+        let mut interfaces: Vec<windowsWifiInterface> = Vec::with_capacity(count);
+        for index in 0..count {
+            remaining(deadline)?;
+            let row = unsafe { rows.add(index).read() };
+            let guid = row.InterfaceGuid;
+            let nativeGuid = format!(
+                "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                guid.data1,
+                guid.data2,
+                guid.data3,
+                guid.data4[0],
+                guid.data4[1],
+                guid.data4[2],
+                guid.data4[3],
+                guid.data4[4],
+                guid.data4[5],
+                guid.data4[6],
+                guid.data4[7]
+            );
+            if interfaces.iter().any(|item| item.nativeGuid == nativeGuid) {
+                return Err(invalid("Duplicate native Wi-Fi interface GUID"));
+            }
+            let mut data = ptr::null_mut();
+            let mut length = 0;
+            let status = unsafe {
+                WlanQueryInterface(
+                    session.0,
+                    &guid,
+                    wlan_intf_opcode_radio_state,
+                    ptr::null(),
+                    &mut length,
+                    &mut data,
+                    ptr::null_mut(),
+                )
+            };
+            let radioAllocation = ownedMemory(data);
+            nativeResult(status)?;
+            remaining(deadline)?;
+            if data.is_null() || !(4..=1024 * 1024).contains(&length) {
+                return Err(invalid("Invalid native Wi-Fi radio allocation"));
+            }
+            let phys = decodePhys(unsafe {
+                std::slice::from_raw_parts(radioAllocation.0.cast::<u8>(), length as usize)
+            })?;
+            interfaces.push(windowsWifiInterface {
+                nativeGuid,
+                nativeState: row.isState,
+                phys,
+            });
+        }
+        remaining(deadline)?;
+        Ok(wifiRadioSnapshot::windowsInterfaces { interfaces })
+    }
+}
+#[cfg(windows)]
+pub(crate) use native::readRadio;
+
+#[cfg(test)]
+mod checks {
+    use super::*;
+    fn buffer(records: &[(u32, i32, i32)]) -> Vec<u8> {
+        let mut bytes = (records.len() as u32).to_le_bytes().to_vec();
+        for (index, software, hardware) in records {
+            bytes.extend(index.to_le_bytes());
+            bytes.extend(software.to_le_bytes());
+            bytes.extend(hardware.to_le_bytes());
+        }
+        bytes
+    }
+    #[test]
+    fn nativeRadioStatesAndUnknowns() {
+        let phys = decodePhys(&buffer(&[(7, 1, 2), (3, 0, 123), (0, -1, 1)])).unwrap();
+        assert_eq!(
+            phys[0],
+            windowsWifiPhy {
+                nativeIndex: 7,
+                software: wifiRadioState::on,
+                hardware: wifiRadioState::off
+            }
+        );
+        assert_eq!(phys[1].software, wifiRadioState::unknown(0));
+        assert_eq!(phys[1].hardware, wifiRadioState::unknown(123));
+        assert_eq!(phys[2].software, wifiRadioState::unknown(-1));
+        assert!(decodePhys(&buffer(&[])).unwrap().is_empty());
+        let mut padded = buffer(&[(0, 1, 1)]);
+        padded.resize(772, 0);
+        assert_eq!(decodePhys(&padded).unwrap().len(), 1);
+    }
+    #[test]
+    fn malformedAndBoundedNativeRadioData() {
+        let valid = buffer(&[(0, 1, 2)]);
+        for length in 0..valid.len() {
+            assert_eq!(
+                decodePhys(&valid[..length]).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        assert!(decodePhys(&65u32.to_le_bytes()).is_err());
+        assert!(decodePhys(&vec![0; 1024 * 1024 + 1]).is_err());
+        assert!(decodePhys(&buffer(&[(1, 1, 1), (1, 2, 2)])).is_err());
+        assert!(
+            decodePhys(&buffer(
+                &(0..64).map(|index| (index, 1, 2)).collect::<Vec<_>>()
+            ))
+            .is_ok()
+        );
+        assert_eq!(interfaceCount(0).unwrap(), 0);
+        assert_eq!(interfaceCount(1024).unwrap(), 1024);
+        assert!(interfaceCount(1025).is_err());
+    }
+}

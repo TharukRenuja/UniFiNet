@@ -1,10 +1,16 @@
 #![cfg(feature = "wifiInfo")]
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
-use unifinet::system::wifi::readNetworkManagerRadioState;
+use unifinet::system::wifi::{
+    readNetworkManagerRadioState, readWifiRadioState, wifiRadioSnapshot, windowsWifiInterface,
+};
 #[test]
 fn invalidRadioDeadlines() {
     for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            readWifiRadioState(timeout).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(
             readNetworkManagerRadioState(timeout).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
@@ -17,6 +23,11 @@ fn invalidRadioDeadlines() {
 fn nativeRadioRead() {
     let state = readNetworkManagerRadioState(Duration::from_secs(3)).unwrap();
     assert_eq!(state.provider, "networkManager");
+    let snapshot = readWifiRadioState(Duration::from_secs(3)).unwrap();
+    assert!(matches!(
+        snapshot,
+        wifiRadioSnapshot::networkManagerGlobal(_)
+    ));
     println!("{state:?}");
 }
 #[cfg(not(target_os = "linux"))]
@@ -24,6 +35,46 @@ fn nativeRadioRead() {
 fn explicitUnsupportedProvider() {
     assert_eq!(
         readNetworkManagerRadioState(Duration::from_secs(1))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+
+#[test]
+fn persistentAdapterIdentityIsRedacted() {
+    let interface = windowsWifiInterface {
+        nativeGuid: "sensitive-adapter-id".into(),
+        nativeState: 1,
+        phys: vec![],
+    };
+    let snapshot = wifiRadioSnapshot::windowsInterfaces {
+        interfaces: vec![interface],
+    };
+    let debug = format!("{snapshot:?}");
+    assert!(!debug.contains("sensitive-adapter-id"));
+    assert!(debug.contains("<redacted>"));
+}
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "explicit ordinary-user Native Wi-Fi host read; requires WLAN service"]
+fn nativeWindowsRadioRead() {
+    let result = readWifiRadioState(Duration::from_secs(5)).unwrap();
+    let wifiRadioSnapshot::windowsInterfaces { interfaces } = result else {
+        panic!("wrong native provider")
+    };
+    assert!(interfaces.len() <= 1024);
+    for interface in &interfaces {
+        assert_eq!(interface.nativeGuid.len(), 36);
+        assert!(interface.phys.len() <= 64);
+    }
+    println!("interfaces={}; radio snapshot complete", interfaces.len());
+}
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[test]
+fn nativeRadioUnsupportedIsExplicit() {
+    assert_eq!(
+        readWifiRadioState(Duration::from_secs(1))
             .unwrap_err()
             .kind(),
         io::ErrorKind::Unsupported
