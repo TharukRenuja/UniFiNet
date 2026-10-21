@@ -55,3 +55,6 @@ pub mod policy;
 
 #[cfg(feature = "routeInfo")]
 pub mod nexthops;
+
+#[cfg(feature = "proxyInfo")]
+pub mod proxies;

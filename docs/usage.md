@@ -592,3 +592,11 @@ Linux supplies `RTA_OIF` with the destination/effective UID; Windows passes the 
 An interface selector is separate from an IPv6 address zone, binding a socket, or testing reachability. The API still takes `IpAddr` and cannot represent a destination zone. Source/mark/port/protocol selectors and other network compartments are not implicitly added. Returned route/source evidence remains native, with no copied or synthesized address scope. No packets are explicitly sent and no route is changed.
 
 Linux verification includes a disposable namespace with two virtual egresses and competing IPv4/IPv6 routes to the same destination, proving both explicit selections while preserving the ordinary default lookup. Windows code/tests link and macOS code compiles; native execution and the macOS SDK assertions remain pending.
+
+### Process proxy variables
+
+Enable `proxyInfo` and call `system::proxies::readProxyEnvironment()` for a bounded snapshot of recognized variables in this process. The provider is explicitly `processEnvironment`. Unix queries both lowercase and uppercase HTTP/HTTPS/ALL/NO proxy names, retaining conflicts; Windows environment names are case-insensitive, so it queries the four uppercase forms once. Names describe the queried variable, not a normalized proxy scheme. Unset values are absent, empty values remain present, and raw `OsString` data is preserved without URL validation.
+
+This does not read desktop/system settings, impersonate another user, evaluate PAC or bypass rules, select precedence, resolve a URL, or apply a proxy to any client. Uppercase `HTTP_PROXY` is returned as raw evidence even though some clients intentionally ignore it; callers must follow their selected client's security policy. Sequential reads can race with environment changes. Values are copied by the OS API before enforcing limits of 64 KiB per value and 256 KiB total encoded bytes; this is not a hard native allocation cap.
+
+Values can contain credentials, URLs and private bypass domains. Snapshot/variable `Debug` formatting redacts values. The public `value` field deliberately exposes the raw data to the caller; directly printing or serializing that field is not redacted. The library performs no logging, storage or network requests and does not claim encryption or memory erasure.
