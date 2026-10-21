@@ -2,7 +2,7 @@
 #![allow(non_snake_case)]
 use std::{io, net::SocketAddr, time::Duration};
 use unifinet::protocols::asynchronous::{
-    bindUdp, connectTcp,
+    acceptTcp, bindUdp, connectTcp,
     nativeIo::{AsyncReadExt, AsyncWriteExt},
     net,
 };
@@ -143,4 +143,70 @@ fn cancellingAndLateTcpAttemptsReleaseOwnedSocket() {
             );
         });
     }
+}
+
+#[test]
+fn acceptTimeoutAndInvalidBoundsPreserveListenerAndQueuedClients() {
+    run(async {
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            let listener = net::TcpListener::bind(address).await.unwrap();
+            assert_eq!(
+                acceptTcp(&listener, Duration::from_millis(20))
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::TimedOut
+            );
+            let mut client = connectTcp(listener.local_addr().unwrap(), Duration::from_secs(1))
+                .await
+                .unwrap();
+            for timeout in [Duration::ZERO, Duration::MAX] {
+                assert_eq!(
+                    acceptTcp(&listener, timeout).await.unwrap_err().kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
+            drop(acceptTcp(&listener, Duration::from_secs(1)));
+            let (mut server, peer) = acceptTcp(&listener, Duration::from_secs(1)).await.unwrap();
+            assert_eq!(peer, client.local_addr().unwrap());
+            client.write_all(b"ping").await.unwrap();
+            let mut buffer = [0; 4];
+            server.read_exact(&mut buffer).await.unwrap();
+            assert_eq!(&buffer, b"ping");
+            drop(server);
+            assert_eq!(client.read(&mut buffer).await.unwrap(), 0);
+        }
+    });
+}
+#[test]
+fn cancellingPolledAcceptKeepsListenerUsable() {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+    run(async {
+        let listener = net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut attempt = Box::pin(acceptTcp(&listener, Duration::from_secs(1)));
+        assert!(
+            attempt
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        drop(attempt);
+        let client = connectTcp(listener.local_addr().unwrap(), Duration::from_secs(1))
+            .await
+            .unwrap();
+        let (server, peer) = acceptTcp(&listener, Duration::from_secs(1)).await.unwrap();
+        assert_eq!(peer, client.local_addr().unwrap());
+        drop(server);
+        drop(client);
+        assert_eq!(
+            acceptTcp(&listener, Duration::from_millis(20))
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+    });
 }
