@@ -11,7 +11,8 @@
         feature = "firewall",
         feature = "trafficObserve",
         feature = "gnomeProxy",
-        feature = "proxyResolve"
+        feature = "proxyResolve",
+        feature = "wifiInfo"
     ),
     target_os = "linux"
 ))]

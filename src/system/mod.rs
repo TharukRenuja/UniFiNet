@@ -14,7 +14,8 @@ pub mod sockets;
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
-    feature = "proxyInfo"
+    feature = "proxyInfo",
+    feature = "wifiInfo"
 ))]
 pub(crate) mod timeout;
 
@@ -59,3 +60,6 @@ pub mod nexthops;
 
 #[cfg(feature = "proxyInfo")]
 pub mod proxies;
+
+#[cfg(feature = "wifiInfo")]
+pub mod wifi;

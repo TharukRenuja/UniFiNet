@@ -636,3 +636,7 @@ Candidates retain order, duplicates, unknown schemes and explicit `direct://`; t
 Linux fixtures use a native simple resolver with synthetic data, validating proxy/bypass/SOCKS order, bounds, redaction and invalid targets. Host default-provider discovery, real PAC/KDE/libproxy/portal behaviour, hard cancellation and native Windows/macOS resolution remain unverified.
 
 An isolated child also exercises the public default-resolver facade after confirming the forced native dummy provider. This verifies integration without using the host's active proxy policy; it is not a KDE/libproxy/PAC runtime proof.
+
+## Passive NetworkManager radio state
+
+Enable `wifiInfo` and call `system::wifi::readNetworkManagerRadioState(timeout)` from an ordinary-user worker. Linux reads existing NetworkManager global software/hardware radio switches, without scans, settings or credential reads. The two booleans are independent sequential observations, not per-adapter connection status or Internet health. Native manager/permission errors remain errors; other operating systems return Unsupported. Deadlines are cooperative and do not forcibly interrupt native connection work.
