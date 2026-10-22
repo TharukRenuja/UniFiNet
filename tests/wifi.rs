@@ -4,7 +4,8 @@ use std::{io, time::Duration};
 use unifinet::system::wifi::{
     listCachedWifiNetworks, listMacosWifiCache, listNetworkManagerAccessPoints,
     listNetworkManagerWifiDevices, listNetworkManagerWifiLinks, listWindowsWifiBss,
-    readNetworkManagerRadioState, readWifiRadioState, wifiRadioSnapshot, windowsWifiInterface,
+    listWindowsWifiLinks, readNetworkManagerRadioState, readWifiRadioState, wifiRadioSnapshot,
+    windowsWifiInterface,
 };
 #[test]
 fn invalidRadioDeadlines() {
@@ -16,6 +17,12 @@ fn invalidRadioDeadlines() {
     ] {
         assert_eq!(
             listNetworkManagerWifiLinks(timeout, maxRecords)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            listWindowsWifiLinks(timeout, maxRecords)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidInput
@@ -282,6 +289,31 @@ fn nativeWifiLinksRead() {
                 .as_ref()
                 .is_none_or(|path| path != "/" && path.len() <= 1024)
         );
+    }
+    println!("links={}; identities omitted", snapshot.links.len());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn windowsLinksAreExplicitlyUnsupported() {
+    assert_eq!(
+        listWindowsWifiLinks(Duration::from_secs(1), 1)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+#[cfg(windows)]
+#[test]
+#[ignore = "explicit sensitive Windows current-link query; OS may prompt for location"]
+fn nativeWindowsWifiLinksRead() {
+    let snapshot = listWindowsWifiLinks(Duration::from_secs(5), 1024).unwrap();
+    assert!(snapshot.links.len() <= 1024);
+    for link in &snapshot.links {
+        if let Some(connection) = &link.connection {
+            assert!(connection.ssid.len() <= 32);
+            assert!(connection.signalQualityPercent <= 100);
+        }
     }
     println!("links={}; identities omitted", snapshot.links.len());
 }

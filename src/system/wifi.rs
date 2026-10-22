@@ -591,3 +591,94 @@ pub fn listNetworkManagerWifiLinks(
     super::timeout::remaining(deadline)?;
     result
 }
+
+/// Native current connection; profile-name storage returned by Windows is not copied.
+#[derive(Clone, PartialEq, Eq)]
+pub struct windowsWifiConnection {
+    pub nativeState: i32,
+    pub nativeConnectionMode: i32,
+    pub ssid: Vec<u8>,
+    pub bssid: [u8; 6],
+    pub nativeBssType: i32,
+    pub nativePhyType: i32,
+    pub nativePhyIndex: u32,
+    pub signalQualityPercent: u32,
+    /// Raw ulRxRate/ulTxRate reports; no inferred unit conversion or payload throughput.
+    pub nativeRxRate: u32,
+    pub nativeTxRate: u32,
+    pub nativeSecurityEnabled: i32,
+    pub nativeOneXEnabled: i32,
+    pub nativeAuthAlgorithm: i32,
+    pub nativeCipherAlgorithm: i32,
+}
+impl std::fmt::Debug for windowsWifiConnection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("windowsWifiConnection")
+            .field("identity", &"<redacted>")
+            .field("nativeState", &self.nativeState)
+            .field("nativeConnectionMode", &self.nativeConnectionMode)
+            .field("signalQualityPercent", &self.signalQualityPercent)
+            .finish()
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+pub struct windowsWifiLink {
+    pub nativeInterfaceGuid: String,
+    /// Earlier enumeration state, which can differ from the later connection query.
+    pub enumeratedState: i32,
+    /// None only for native ERROR_INVALID_STATE, not access denial or other failure.
+    pub connection: Option<windowsWifiConnection>,
+}
+impl std::fmt::Debug for windowsWifiLink {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("windowsWifiLink")
+            .field("identity", &"<redacted>")
+            .field("enumeratedState", &self.enumeratedState)
+            .field("connection", &self.connection)
+            .finish()
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+pub struct windowsWifiLinkSnapshot {
+    pub links: Vec<windowsWifiLink>,
+    pub truncated: bool,
+}
+impl std::fmt::Debug for windowsWifiLinkSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("windowsWifiLinkSnapshot")
+            .field("linkCount", &self.links.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+/// Explicit sensitive current-connection query. Windows may prompt for location consent;
+/// access denial remains an error. Use an ordinary-user worker after a relevant action.
+/// No scan, profile/secret lookup, settings change, impersonation or elevation occurs.
+/// Native data includes profile-name storage, which is omitted from returned Rust data.
+/// Sequential snapshots are not atomic or Internet/security verdicts. Copies are bounded
+/// to 1024 interfaces and 1MiB per native connection reply, after native allocation.
+/// Timeout is cooperative; other operating systems return Unsupported.
+pub fn listWindowsWifiLinks(
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<windowsWifiLinkSnapshot> {
+    if !(1..=1024).contains(&maxRecords) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Wi-Fi link query needs 1..=1024 records",
+        ));
+    }
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(windows)]
+    let result = crate::platform::windows::wifi::listLinks(deadline, maxRecords);
+    #[cfg(not(windows))]
+    let result = Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Native Wi-Fi link inspection requires Windows",
+    ));
+    super::timeout::remaining(deadline)?;
+    result
+}

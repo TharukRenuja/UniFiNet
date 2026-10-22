@@ -4,6 +4,8 @@ use crate::system::wifi::{wifiRadioState, windowsWifiPhy};
 use std::io;
 #[path = "bss.rs"]
 mod bss;
+#[path = "links.rs"]
+mod links;
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -55,7 +57,10 @@ mod native {
     use super::*;
     use crate::system::{
         timeout::remaining,
-        wifi::{wifiRadioSnapshot, windowsBssSnapshot, windowsWifiInterface},
+        wifi::{
+            wifiRadioSnapshot, windowsBssSnapshot, windowsWifiInterface, windowsWifiLink,
+            windowsWifiLinkSnapshot,
+        },
     };
     use std::{ffi::c_void, ptr, time::Instant};
     use windows_sys::Win32::{
@@ -64,7 +69,7 @@ mod native {
             WLAN_BSS_LIST, WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WLAN_PHY_RADIO_STATE,
             WLAN_RADIO_STATE, WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory,
             WlanGetNetworkBssList, WlanOpenHandle, WlanQueryInterface, dot11_BSS_type_any,
-            wlan_intf_opcode_radio_state,
+            wlan_intf_opcode_current_connection, wlan_intf_opcode_radio_state,
         },
     };
     const _: () = {
@@ -195,6 +200,60 @@ mod native {
         remaining(deadline)?;
         Ok(wifiRadioSnapshot::windowsInterfaces { interfaces })
     }
+    pub(crate) fn listLinks(
+        deadline: Instant,
+        maxRecords: usize,
+    ) -> io::Result<windowsWifiLinkSnapshot> {
+        let session = openSession(deadline)?;
+        let interfaces = listInterfaces(&session, deadline)?;
+        let truncated = interfaces.len() > maxRecords;
+        let mut links = Vec::with_capacity(interfaces.len().min(maxRecords));
+        let mut receivedBytes = 0usize;
+        for (nativeInterfaceGuid, guid, enumeratedState) in interfaces.into_iter().take(maxRecords)
+        {
+            remaining(deadline)?;
+            let mut data = ptr::null_mut();
+            let mut length = 0;
+            let status = unsafe {
+                WlanQueryInterface(
+                    session.0,
+                    &guid,
+                    wlan_intf_opcode_current_connection,
+                    ptr::null(),
+                    &mut length,
+                    &mut data,
+                    ptr::null_mut(),
+                )
+            };
+            let connection = if !links::queryHasAttributes(status)? {
+                // Failure output pointers have no ownership contract; never free/dereference them.
+                remaining(deadline)?;
+                None
+            } else {
+                let allocation = ownedMemory(data);
+                remaining(deadline)?;
+                if data.is_null() || length as usize > 1024 * 1024 || length == 0 {
+                    return Err(invalid("Invalid native Wi-Fi connection allocation"));
+                }
+                receivedBytes = receivedBytes
+                    .checked_add(length as usize)
+                    .ok_or_else(|| invalid("Native connection reply budget overflow"))?;
+                if receivedBytes > 16 * 1024 * 1024 {
+                    return Err(invalid("Native connection replies exceed byte limit"));
+                }
+                Some(links::decode(unsafe {
+                    std::slice::from_raw_parts(allocation.0.cast::<u8>(), length as usize)
+                })?)
+            };
+            links.push(windowsWifiLink {
+                nativeInterfaceGuid,
+                enumeratedState,
+                connection,
+            });
+        }
+        remaining(deadline)?;
+        Ok(windowsWifiLinkSnapshot { links, truncated })
+    }
     pub(crate) fn listBss(deadline: Instant, maxRecords: usize) -> io::Result<windowsBssSnapshot> {
         let session = openSession(deadline)?;
         let mut records = Vec::new();
@@ -243,7 +302,7 @@ mod native {
     }
 }
 #[cfg(windows)]
-pub(crate) use native::{listBss, readRadio};
+pub(crate) use native::{listBss, listLinks, readRadio};
 
 #[cfg(test)]
 mod checks {

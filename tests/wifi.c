@@ -16,4 +16,11 @@ _Static_assert(sizeof(((WLAN_BSS_ENTRY *)0)->bInRegDomain) == 1, "native BOOLEAN
 _Static_assert(offsetof(WLAN_BSS_ENTRY, ulIeOffset) == 352, "BSS IE relative offset field");
 _Static_assert(offsetof(WLAN_BSS_ENTRY, ulIeSize) == 356, "BSS IE size field");
 _Static_assert(sizeof(WLAN_RATE_SET) == 256, "native rate-set storage size");
+_Static_assert(sizeof(WLAN_CONNECTION_ATTRIBUTES) == 604, "connection ABI size");
+_Static_assert(offsetof(WLAN_CONNECTION_ATTRIBUTES, wlanAssociationAttributes) == 520, "association offset");
+_Static_assert(offsetof(WLAN_CONNECTION_ATTRIBUTES, wlanSecurityAttributes) == 588, "security offset");
+_Static_assert(sizeof(WLAN_ASSOCIATION_ATTRIBUTES) == 68, "association ABI size");
+_Static_assert(sizeof(WLAN_SECURITY_ATTRIBUTES) == 16, "security ABI size");
+_Static_assert(wlan_intf_opcode_current_connection == 7, "connection opcode");
+_Static_assert(ERROR_INVALID_STATE == 5023, "native invalid-state code");
 int main(void) { return 0; }
