@@ -543,3 +543,46 @@ pub(crate) fn associate(
         nativeCode,
     )
 }
+
+#[cfg(all(target_os = "macos", feature = "wifiControl"))]
+pub(crate) fn disassociate(
+    deadline: std::time::Instant,
+    name: &str,
+) -> io::Result<crate::control::wifi::macosDisassociationReceipt> {
+    use crate::{
+        control::wifi::{finishMacosAssociation, macosDisassociationReceipt},
+        system::timeout::remaining,
+    };
+    let mut attempted = false;
+    let result = objc2::rc::autoreleasepool(|_| {
+        let interfaces = nativeInterfaces(deadline)?;
+        let count = interfaceCount(interfaces.count())?;
+        let mut selected = None;
+        for index in 0..count {
+            remaining(deadline)?;
+            let interface = interfaces.objectAtIndex(index);
+            let nativeName = unsafe { interface.interfaceName() }
+                .ok_or_else(|| invalid("Missing native interface name"))?;
+            if decodeName(&copyUnits(&nativeName, 255)?)? != name {
+                continue;
+            }
+            if selected.is_some() {
+                return Err(invalid("Ambiguous native interface"));
+            }
+            selected = Some(interface);
+        }
+        let interface = selected
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Native interface missing"))?;
+        remaining(deadline)?;
+        attempted = true;
+        unsafe {
+            interface.disassociate();
+        }
+        Ok(())
+    });
+    // The native void method provides no success acknowledgement, even when it returns.
+    finishMacosAssociation(deadline, result, attempted, false, None, None)?;
+    Ok(macosDisassociationReceipt {
+        nativeCallReturned: true,
+    })
+}

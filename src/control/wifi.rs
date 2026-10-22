@@ -437,3 +437,69 @@ mod disconnectChecks {
         );
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct macosDisassociationReceipt {
+    pub nativeCallReturned: bool,
+}
+/// Explicitly disassociate one current CoreWLAN interface. Native method returns void;
+/// receipt proves call return only, not confirmed disconnection. No implicit timeout action,
+/// profile/keychain deletion, retry or rollback. Native call cannot be cancelled.
+pub fn disassociateMacosWifi(
+    timeout: Duration,
+    interfaceName: &str,
+) -> io::Result<macosDisassociationReceipt> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid disassociation deadline",
+            )
+        })?;
+    if interfaceName.is_empty()
+        || interfaceName.len() > 255
+        || interfaceName
+            .bytes()
+            .any(|value| value == 0 || value == b'/')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid CoreWLAN interface name",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return crate::platform::macos::wifi::disassociate(deadline, interfaceName);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "CoreWLAN disassociation unavailable",
+        ))
+    }
+}
+#[cfg(test)]
+mod disassociationChecks {
+    use super::*;
+    #[test]
+    fn invalidInterfaceNeverDispatches() {
+        for name in ["", "bad/interface", "bad\0interface"] {
+            assert_eq!(
+                disassociateMacosWifi(Duration::from_secs(1), name)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        assert_eq!(
+            disassociateMacosWifi(Duration::ZERO, "en0")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
