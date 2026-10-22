@@ -917,3 +917,113 @@ pub async fn requestNetworkManagerWifiScanAndWait(
         ))
     }
 }
+
+/// Native WlanScan acknowledgment only; neither scan completion nor fresh-cache evidence.
+#[cfg(feature = "wifiScan")]
+#[derive(Clone, PartialEq, Eq)]
+pub struct windowsScanReceipt {
+    pub nativeInterfaceGuid: String,
+}
+#[cfg(feature = "wifiScan")]
+impl std::fmt::Debug for windowsScanReceipt {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("windowsScanReceipt")
+            .field("target", &"<redacted>")
+            .finish()
+    }
+}
+#[cfg(feature = "wifiScan")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct windowsScanError {
+    pub submissionAttempted: bool,
+    pub nativeOsError: Option<i32>,
+}
+#[cfg(feature = "wifiScan")]
+impl std::fmt::Display for windowsScanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Windows Wi-Fi scan request failed")
+    }
+}
+#[cfg(feature = "wifiScan")]
+impl std::error::Error for windowsScanError {}
+/// Explicit native RF scan request. Windows can prompt for location; native denial fails.
+/// A canonical interface GUID from a current snapshot is validated and matched against
+/// native enumeration before one WlanScan with no directed SSID/IE arguments. Success is
+/// acknowledgment only. No retries, credentials/profiles, radio changes or elevation.
+/// Use an ordinary-user worker after a relevant action; timeout is cooperative and cannot
+/// retract a request. Native failures retain attempted state/code through windowsScanError.
+/// Invalid timeout and non-Windows Unsupported return before submission. Completion and
+/// driver/consent/lifecycle behavior require separate native proofs.
+#[cfg(feature = "wifiScan")]
+pub fn requestWindowsWifiScan(
+    timeout: Duration,
+    nativeInterfaceGuid: &str,
+) -> io::Result<windowsScanReceipt> {
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(windows)]
+    {
+        crate::platform::windows::wifi::requestScan(deadline, nativeInterfaceGuid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (deadline, nativeInterfaceGuid);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native Wi-Fi scan requests require Windows",
+        ))
+    }
+}
+/// A provider-specific live target, not durable identity or an authorization credential.
+#[cfg(feature = "wifiScan")]
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum wifiScanTarget {
+    networkManager {
+        nativeOwner: String,
+        nativeDevicePath: String,
+    },
+    windowsNative {
+        nativeInterfaceGuid: String,
+    },
+}
+#[cfg(feature = "wifiScan")]
+impl std::fmt::Debug for wifiScanTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::networkManager { .. } => {
+                formatter.write_str("wifiScanTarget::networkManager(<redacted>)")
+            }
+            Self::windowsNative { .. } => {
+                formatter.write_str("wifiScanTarget::windowsNative(<redacted>)")
+            }
+        }
+    }
+}
+#[cfg(feature = "wifiScan")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum wifiScanReceipt {
+    networkManager(networkManagerScanReceipt),
+    windowsNative(windowsScanReceipt),
+}
+/// Submit exactly one explicit provider scan request; receipt means acknowledgment only.
+/// No provider fallback, completion wait, automatic cache read or retry. A target for a
+/// different OS returns Unsupported. Current providers: NetworkManager and Native Wi-Fi;
+/// CoreWLAN scan submission remains pending. Apply the selected provider's consent,
+/// ordinary-user, timeout/uncertainty and lifetime requirements.
+#[cfg(feature = "wifiScan")]
+pub fn requestWifiScan(timeout: Duration, target: &wifiScanTarget) -> io::Result<wifiScanReceipt> {
+    match target {
+        wifiScanTarget::networkManager {
+            nativeOwner,
+            nativeDevicePath,
+        } => requestNetworkManagerWifiScan(timeout, nativeOwner, nativeDevicePath)
+            .map(wifiScanReceipt::networkManager),
+        wifiScanTarget::windowsNative {
+            nativeInterfaceGuid,
+        } => {
+            requestWindowsWifiScan(timeout, nativeInterfaceGuid).map(wifiScanReceipt::windowsNative)
+        }
+    }
+}

@@ -1,10 +1,32 @@
 #![cfg(feature = "wifiScan")]
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
-use unifinet::system::wifi::requestNetworkManagerWifiScan;
+use unifinet::system::wifi::{
+    requestNetworkManagerWifiScan, requestWifiScan, requestWindowsWifiScan, wifiScanTarget,
+};
 #[test]
 fn invalidScanDeadlinesNeverSubmit() {
     for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            requestWindowsWifiScan(timeout, "01234567-89ab-cdef-0123-456789abcdef")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        for target in [
+            wifiScanTarget::networkManager {
+                nativeOwner: ":1.42".into(),
+                nativeDevicePath: "/devices/wifi".into(),
+            },
+            wifiScanTarget::windowsNative {
+                nativeInterfaceGuid: "01234567-89ab-cdef-0123-456789abcdef".into(),
+            },
+        ] {
+            assert_eq!(
+                requestWifiScan(timeout, &target).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
         assert_eq!(
             requestNetworkManagerWifiScan(timeout, ":1.42", "/devices/wifi")
                 .unwrap_err()
@@ -16,6 +38,18 @@ fn invalidScanDeadlinesNeverSubmit() {
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn explicitScanProviderIsUnsupported() {
+    assert_eq!(
+        requestWifiScan(
+            Duration::from_secs(1),
+            &wifiScanTarget::networkManager {
+                nativeOwner: ":1.42".into(),
+                nativeDevicePath: "/devices/wifi".into()
+            }
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::Unsupported
+    );
     assert_eq!(
         requestNetworkManagerWifiScan(Duration::from_secs(1), ":1.42", "/devices/wifi")
             .unwrap_err()
@@ -130,4 +164,63 @@ fn nativeNetworkManagerScanObservation() {
         assert!(observed.observedLastScanBootMs>observed.receipt.previousLastScanBootMs);
         println!("request acknowledged; later scan-finished timestamp observed; target identity omitted; causal attribution unverified");
     });
+}
+
+#[cfg(not(windows))]
+#[test]
+fn windowsScanTargetIsExplicitlyUnsupported() {
+    let target = wifiScanTarget::windowsNative {
+        nativeInterfaceGuid: "01234567-89ab-cdef-0123-456789abcdef".into(),
+    };
+    assert_eq!(
+        requestWifiScan(Duration::from_secs(1), &target)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+#[test]
+fn sharedScanTargetsAndReceiptsRedactIdentity() {
+    use unifinet::system::wifi::{wifiScanReceipt, windowsScanReceipt};
+    let targets = [
+        wifiScanTarget::networkManager {
+            nativeOwner: ":999.999".into(),
+            nativeDevicePath: "/privateDevice".into(),
+        },
+        wifiScanTarget::windowsNative {
+            nativeInterfaceGuid: "privateGuid".into(),
+        },
+    ];
+    for target in targets {
+        for secret in [":999.999", "/privateDevice", "privateGuid"] {
+            assert!(!format!("{target:?}").contains(secret));
+        }
+    }
+    let receipt = wifiScanReceipt::windowsNative(windowsScanReceipt {
+        nativeInterfaceGuid: "privateGuid".into(),
+    });
+    assert!(!format!("{receipt:?}").contains("privateGuid"));
+}
+#[cfg(windows)]
+#[test]
+#[ignore = "explicit active Native Wi-Fi RF scan; OS may prompt for location"]
+fn nativeWindowsScanAcknowledgment() {
+    use unifinet::system::wifi::{readWifiRadioState, wifiRadioSnapshot, wifiScanReceipt};
+    let wifiRadioSnapshot::windowsInterfaces { interfaces } =
+        readWifiRadioState(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("wrong native provider");
+    };
+    let interface = interfaces
+        .first()
+        .expect("explicit gate requires native Wi-Fi interface");
+    let receipt = requestWifiScan(
+        Duration::from_secs(5),
+        &wifiScanTarget::windowsNative {
+            nativeInterfaceGuid: interface.nativeGuid.clone(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(receipt, wifiScanReceipt::windowsNative(_)));
+    println!("scan request acknowledged; completion unverified; target identity omitted");
 }

@@ -1,4 +1,4 @@
-//! Native Wi-Fi radio and explicit sensitive BSS queries; no profile or scan/control calls.
+//! Native Wi-Fi inspection; active scan requests require the separate wifiScan feature.
 #![allow(non_snake_case, non_camel_case_types)]
 use crate::system::wifi::{wifiRadioState, windowsWifiPhy};
 use std::io;
@@ -6,6 +6,9 @@ use std::io;
 mod bss;
 #[path = "links.rs"]
 mod links;
+#[cfg(feature = "wifiScan")]
+#[path = "scan.rs"]
+mod scan;
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -254,6 +257,42 @@ mod native {
         remaining(deadline)?;
         Ok(windowsWifiLinkSnapshot { links, truncated })
     }
+    #[cfg(feature = "wifiScan")]
+    pub(crate) fn requestScan(
+        deadline: Instant,
+        nativeInterfaceGuid: &str,
+    ) -> io::Result<crate::system::wifi::windowsScanReceipt> {
+        let mut attempted = false;
+        let result = (|| {
+            let target = scan::normalizeGuid(nativeInterfaceGuid)?;
+            let session = openSession(deadline)?;
+            let (_, guid, _) = listInterfaces(&session, deadline)?
+                .into_iter()
+                .find(|item| item.0 == target)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "Wi-Fi scan target is not a current native interface",
+                    )
+                })?;
+            remaining(deadline)?;
+            attempted = true;
+            nativeResult(unsafe {
+                windows_sys::Win32::NetworkManagement::WiFi::WlanScan(
+                    session.0,
+                    &guid,
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                )
+            })?;
+            Ok(crate::system::wifi::windowsScanReceipt {
+                nativeInterfaceGuid: target,
+            })
+        })();
+        // Include session cleanup in the final cooperative deadline check.
+        scan::finish(result, deadline, attempted)
+    }
     pub(crate) fn listBss(deadline: Instant, maxRecords: usize) -> io::Result<windowsBssSnapshot> {
         let session = openSession(deadline)?;
         let mut records = Vec::new();
@@ -301,6 +340,8 @@ mod native {
         Ok(windowsBssSnapshot { records, truncated })
     }
 }
+#[cfg(all(windows, feature = "wifiScan"))]
+pub(crate) use native::requestScan;
 #[cfg(windows)]
 pub(crate) use native::{listBss, listLinks, readRadio};
 

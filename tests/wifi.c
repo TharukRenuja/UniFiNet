@@ -23,4 +23,6 @@ _Static_assert(sizeof(WLAN_ASSOCIATION_ATTRIBUTES) == 68, "association ABI size"
 _Static_assert(sizeof(WLAN_SECURITY_ATTRIBUTES) == 16, "security ABI size");
 _Static_assert(wlan_intf_opcode_current_connection == 7, "connection opcode");
 _Static_assert(ERROR_INVALID_STATE == 5023, "native invalid-state code");
+// Compile-only signature check; main never calls this RF operation.
+DWORD checkScanApi(HANDLE handle, const GUID *guid) { return WlanScan(handle, guid, NULL, NULL, NULL); }
 int main(void) { return 0; }
