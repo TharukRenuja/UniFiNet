@@ -1,10 +1,13 @@
-#![cfg(all(feature = "addressControl", target_os = "linux"))]
+#![cfg(feature = "addressControl")]
 #![allow(non_snake_case)]
-use std::{process::Command, time::Duration};
+#[cfg(target_os = "linux")]
+use std::process::Command;
+use std::time::Duration;
 use unifinet::control::{
     addresses::{addInterfaceAddress, addressSpec, addressTarget, removeInterfaceAddress},
     networkChangeError,
 };
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "explicit disposable network namespace only"]
 fn isolatedAddressCreation() {
@@ -87,4 +90,85 @@ fn isolatedAddressCreation() {
     removeInterfaceAddress(Duration::from_secs(3), &secondary).unwrap();
     removeInterfaceAddress(Duration::from_secs(3), &primary).unwrap();
     run(&["link", "del", "addrproof"]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "explicit dedicated macOS interface only"]
+fn dedicatedMacAddressRoundtrip() {
+    use unifinet::system::interfaces::listScopedInterfaceAddresses;
+    assert_eq!(
+        std::env::var("unifinetAddressProof").as_deref(),
+        Ok("dedicated")
+    );
+    let name = std::env::var("unifinetAddressInterface").unwrap();
+    let address = std::env::var("unifinetAddressValue")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let prefix: u8 = std::env::var("unifinetAddressPrefix")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let spec = addressSpec {
+        target: addressTarget::macos {
+            interfaceName: name.clone(),
+        },
+        address,
+        prefixLength: prefix,
+    };
+    let present = || {
+        let snapshot = listScopedInterfaceAddresses(16384).unwrap();
+        assert!(!snapshot.truncated);
+        snapshot
+            .records
+            .iter()
+            .any(|row| row.name == name && row.address == address)
+    };
+    assert!(!present(), "Refuse pre-existing address");
+    if let Err(error) = addInterfaceAddress(Duration::from_secs(5), &spec) {
+        eprintln!(
+            "Create failed or indeterminate: {:?}; inspect native state manually",
+            error
+                .get_ref()
+                .and_then(|value| value.downcast_ref::<networkChangeError>())
+        );
+        panic!("No blind cleanup after unsuccessful creation");
+    }
+    let duplicate = addInterfaceAddress(Duration::from_secs(5), &spec);
+    let wrong = addressSpec {
+        prefixLength: if prefix == 0 { 1 } else { prefix - 1 },
+        ..spec.clone()
+    };
+    let refused = removeInterfaceAddress(Duration::from_secs(5), &wrong);
+    let cleanup = removeInterfaceAddress(Duration::from_secs(5), &spec);
+    if let Err(ref error) = cleanup {
+        eprintln!(
+            "Cleanup failed or indeterminate: {:?}; inspect native state manually",
+            error
+                .get_ref()
+                .and_then(|value| value.downcast_ref::<networkChangeError>())
+        );
+    }
+    cleanup.unwrap();
+    let duplicate = duplicate.unwrap_err();
+    assert_eq!(duplicate.kind(), std::io::ErrorKind::AlreadyExists);
+    assert!(
+        !duplicate
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<networkChangeError>()
+            .unwrap()
+            .submissionAttempted
+    );
+    let refused = refused.unwrap_err();
+    assert!(
+        !refused
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<networkChangeError>()
+            .unwrap()
+            .submissionAttempted
+    );
+    assert!(!present());
 }
