@@ -3,7 +3,8 @@ use crate::system::{
     timeout::remaining,
     wifi::{
         networkManagerAccessPoint, networkManagerAccessPointSnapshot, networkManagerQueryError,
-        networkManagerRadioState, networkManagerWifiDevice, networkManagerWifiSnapshot,
+        networkManagerRadioState, networkManagerWifiDevice, networkManagerWifiLink,
+        networkManagerWifiLinkSnapshot, networkManagerWifiSnapshot,
     },
 };
 use std::{collections::HashSet, io, time::Instant};
@@ -210,6 +211,42 @@ impl reader {
             truncated,
         })
     }
+    fn links(&mut self, maxRecords: usize) -> io::Result<networkManagerWifiLinkSnapshot> {
+        let mut links = Vec::new();
+        let mut truncated = false;
+        for path in self.devicePaths()? {
+            let path = path.as_str();
+            let device = "org.freedesktop.NetworkManager.Device";
+            let wireless = "org.freedesktop.NetworkManager.Device.Wireless";
+            if self.typed::<u32>(path, device, "DeviceType")? != 2 {
+                continue;
+            }
+            if links.len() == maxRecords {
+                truncated = true;
+                break;
+            }
+            let nativeInterfaceName = self.typed::<String>(path, device, "Interface")?;
+            validateName(&nativeInterfaceName)?;
+            let active: OwnedObjectPath = self.typed(path, wireless, "ActiveAccessPoint")?;
+            if active.as_str().len() > 1024 {
+                return Err(invalid("Active AP path exceeds limit"));
+            }
+            links.push(networkManagerWifiLink {
+                nativeDevicePath: path.to_owned(),
+                nativeInterfaceName,
+                activeAccessPointPath: (active.as_str() != "/").then(|| active.as_str().to_owned()),
+                nativeState: self.typed(path, device, "State")?,
+                nativeMode: self.typed(path, wireless, "Mode")?,
+                bitrateKbps: self.typed(path, wireless, "Bitrate")?,
+            });
+        }
+        remaining(self.deadline)?;
+        Ok(networkManagerWifiLinkSnapshot {
+            nativeOwner: self.owner.as_str().to_owned(),
+            links,
+            truncated,
+        })
+    }
     fn devices(&mut self, maxRecords: usize) -> io::Result<networkManagerWifiSnapshot> {
         let mut devices = Vec::new();
         let mut truncated = false;
@@ -370,3 +407,12 @@ mod checks {
 #[cfg(test)]
 #[path = "../../../tests/support/wifi.rs"]
 mod busChecks;
+
+pub(crate) fn listLinks(
+    deadline: Instant,
+    maxRecords: usize,
+) -> io::Result<networkManagerWifiLinkSnapshot> {
+    reader::connect(deadline)
+        .and_then(|mut reader| reader.links(maxRecords))
+        .map_err(cachedError)
+}

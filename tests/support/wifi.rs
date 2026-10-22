@@ -531,3 +531,6 @@ fn pathNameAndAggregateLimits() {
 
 #[path = "access-points.rs"]
 mod accessPointChecks;
+
+#[path = "links.rs"]
+mod linkChecks;

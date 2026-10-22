@@ -523,3 +523,71 @@ pub fn readMacosWifiLocationAccess(timeout: Duration) -> io::Result<macosWifiLoc
     super::timeout::remaining(deadline)?;
     result
 }
+
+/// Sequential NetworkManager device/link evidence, not an Internet-reachability verdict.
+#[derive(Clone, PartialEq, Eq)]
+pub struct networkManagerWifiLink {
+    pub nativeDevicePath: String,
+    /// NetworkManager escaped control-interface name, not necessarily the OS data name.
+    pub nativeInterfaceName: String,
+    pub nativeState: u32,
+    pub nativeMode: u32,
+    /// Current native link rate in Kb/s; not measured application throughput.
+    pub bitrateKbps: u32,
+    /// None for the native root sentinel; not proof of radio-off or Internet failure.
+    /// A path is a bus-lifetime AP reference, not a durable network identity.
+    pub activeAccessPointPath: Option<String>,
+}
+impl std::fmt::Debug for networkManagerWifiLink {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("networkManagerWifiLink")
+            .field("identity", &"<redacted>")
+            .field("nativeState", &self.nativeState)
+            .field("nativeMode", &self.nativeMode)
+            .field("bitrateKbps", &self.bitrateKbps)
+            .finish()
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+pub struct networkManagerWifiLinkSnapshot {
+    pub nativeOwner: String,
+    pub links: Vec<networkManagerWifiLink>,
+    pub truncated: bool,
+}
+impl std::fmt::Debug for networkManagerWifiLinkSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("networkManagerWifiLinkSnapshot")
+            .field("linkCount", &self.links.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+/// Reads selected current-link properties from existing ordinary NM Wi-Fi devices.
+/// No scans, AP cache enumeration, SSID/BSSID, profile, secret or control calls.
+/// Native state/mode remain raw. Fields are sequential and may change during the query;
+/// AP presence does not prove completed activation or authenticated identity.
+/// Bounds match the device reader; sensitive failures use networkManagerQueryError.
+/// Use an ordinary-user worker; timeout is cooperative. Other OSes are Unsupported.
+pub fn listNetworkManagerWifiLinks(
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<networkManagerWifiLinkSnapshot> {
+    if !(1..=1024).contains(&maxRecords) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Wi-Fi link query needs 1..=1024 records",
+        ));
+    }
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(target_os = "linux")]
+    let result = crate::platform::linux::wifi::listLinks(deadline, maxRecords);
+    #[cfg(not(target_os = "linux"))]
+    let result = Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "NetworkManager Wi-Fi link inspection requires Linux",
+    ));
+    super::timeout::remaining(deadline)?;
+    result
+}

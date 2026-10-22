@@ -3,8 +3,8 @@
 use std::{io, time::Duration};
 use unifinet::system::wifi::{
     listCachedWifiNetworks, listMacosWifiCache, listNetworkManagerAccessPoints,
-    listNetworkManagerWifiDevices, listWindowsWifiBss, readNetworkManagerRadioState,
-    readWifiRadioState, wifiRadioSnapshot, windowsWifiInterface,
+    listNetworkManagerWifiDevices, listNetworkManagerWifiLinks, listWindowsWifiBss,
+    readNetworkManagerRadioState, readWifiRadioState, wifiRadioSnapshot, windowsWifiInterface,
 };
 #[test]
 fn invalidRadioDeadlines() {
@@ -14,6 +14,12 @@ fn invalidRadioDeadlines() {
         (Duration::from_secs(1), 0),
         (Duration::from_secs(1), 1025),
     ] {
+        assert_eq!(
+            listNetworkManagerWifiLinks(timeout, maxRecords)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(
             listMacosWifiCache(timeout, maxRecords).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
@@ -68,6 +74,12 @@ fn nativeRadioRead() {
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn explicitUnsupportedProvider() {
+    assert_eq!(
+        listNetworkManagerWifiLinks(Duration::from_secs(1), 1)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
     assert_eq!(
         listNetworkManagerAccessPoints(Duration::from_secs(1), 1)
             .unwrap_err()
@@ -256,4 +268,20 @@ fn nativeMacosWifiCacheRead() {
         "cachedNetworks={}; unavailable identities retained; no requested scan",
         snapshot.records.len()
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "explicit ordinary-user current NetworkManager link read; counts only"]
+fn nativeWifiLinksRead() {
+    let snapshot = listNetworkManagerWifiLinks(Duration::from_secs(5), 1024).unwrap();
+    assert!(snapshot.links.len() <= 1024);
+    for link in &snapshot.links {
+        assert!(
+            link.activeAccessPointPath
+                .as_ref()
+                .is_none_or(|path| path != "/" && path.len() <= 1024)
+        );
+    }
+    println!("links={}; identities omitted", snapshot.links.len());
 }
