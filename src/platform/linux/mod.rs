@@ -92,3 +92,7 @@ pub(crate) mod dnsChanges;
 #[cfg(feature="wifiControl")]
 #[path="wifi-changes.rs"]
 pub(crate) mod wifiChanges;
+
+#[cfg(feature="wifiControl")]
+#[path="wifi-state.rs"]
+pub(crate) mod wifiState;

@@ -574,3 +574,77 @@ mod deactivationChecks {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum networkManagerConnectionState {
+    unknown,
+    activating,
+    activated,
+    deactivating,
+    deactivated,
+    other(u32),
+}
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn connectionState(value: u32) -> networkManagerConnectionState {
+    match value {
+        0 => networkManagerConnectionState::unknown,
+        1 => networkManagerConnectionState::activating,
+        2 => networkManagerConnectionState::activated,
+        3 => networkManagerConnectionState::deactivating,
+        4 => networkManagerConnectionState::deactivated,
+        value => networkManagerConnectionState::other(value),
+    }
+}
+/// Read one pinned native active-connection state. Not a transition observer or Internet probe.
+/// Missing objects/owner changes remain errors, never inferred deactivated states.
+pub fn getNetworkManagerConnectionState(
+    timeout: Duration,
+    target: &networkManagerProfileReceipt,
+) -> io::Result<networkManagerConnectionState> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Invalid state query deadline")
+        })?;
+    if !validOwner(&target.nativeOwner)
+        || !numbered(
+            &target.activeConnectionPath,
+            "/org/freedesktop/NetworkManager/ActiveConnection/",
+        )
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid active connection target",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return crate::platform::linux::wifiState::read(deadline, target);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "NetworkManager state unavailable",
+        ))
+    }
+}
+#[cfg(test)]
+mod stateChecks {
+    use super::*;
+    #[test]
+    fn nativeValuesPreserveUnknown() {
+        assert_eq!(connectionState(0), networkManagerConnectionState::unknown);
+        assert_eq!(connectionState(2), networkManagerConnectionState::activated);
+        assert_eq!(
+            connectionState(4),
+            networkManagerConnectionState::deactivated
+        );
+        assert_eq!(
+            connectionState(123),
+            networkManagerConnectionState::other(123)
+        );
+    }
+}
