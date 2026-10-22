@@ -80,3 +80,7 @@ pub(crate) mod configure;
 
 #[cfg(feature = "routeControl")]
 pub(crate) mod changes;
+
+#[cfg(feature = "addressControl")]
+#[path = "address-changes.rs"]
+pub(crate) mod addressChanges;

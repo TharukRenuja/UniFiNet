@@ -90,3 +90,6 @@ mod checks {
 
 #[cfg(feature = "routeControl")]
 pub mod routes;
+
+#[cfg(feature = "addressControl")]
+pub mod addresses;
