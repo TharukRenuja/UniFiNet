@@ -26,17 +26,19 @@ pub struct interfaceMtuReceipt {
 }
 /// A failed or late request may already have changed the interface. Never retry blindly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct interfaceMtuError {
+pub struct interfaceChangeError {
     pub submissionAttempted: bool,
     pub nativeAcknowledged: bool,
     pub nativeOsError: Option<i32>,
 }
-impl std::fmt::Display for interfaceMtuError {
+impl std::fmt::Display for interfaceChangeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Native interface MTU operation failed or exceeded its deadline")
+        formatter.write_str("Native interface operation failed or exceeded its deadline")
     }
 }
-impl std::error::Error for interfaceMtuError {}
+impl std::error::Error for interfaceChangeError {}
+/// Compatibility name for MTU callers; both names identify the same concrete error.
+pub type interfaceMtuError = interfaceChangeError;
 /// Change exactly one native MTU, without elevation, retries or automatic rollback.
 ///
 /// Linux uses one RTM_SETLINK/IFLA_MTU request and validates its kernel acknowledgement.
@@ -133,10 +135,10 @@ pub fn setInterfaceMtu(
 fn unsupported() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        "MTU target requires its native operating system",
+        "Interface target requires its native operating system",
     )
 }
-pub(crate) fn finishMtu(
+pub(crate) fn finishInterfaceChange(
     deadline: Instant,
     result: io::Result<()>,
     attempted: bool,
@@ -146,7 +148,7 @@ pub(crate) fn finishMtu(
     let result = match result {
         Ok(()) if expired => Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            "MTU operation deadline expired",
+            "Interface operation deadline expired",
         )),
         result => result,
     };
@@ -157,7 +159,7 @@ pub(crate) fn finishMtu(
             } else {
                 error.kind()
             },
-            interfaceMtuError {
+            interfaceChangeError {
                 submissionAttempted: attempted,
                 nativeAcknowledged: acknowledged,
                 nativeOsError: error.raw_os_error(),
@@ -173,7 +175,7 @@ mod checks {
     fn lateNativeFailurePreservesCodeAndAcknowledgement() {
         let deadline = Instant::now();
         for acknowledged in [false, true] {
-            let error = finishMtu(
+            let error = finishInterfaceChange(
                 deadline,
                 Err(io::Error::from_raw_os_error(5)),
                 true,
@@ -190,7 +192,7 @@ mod checks {
             assert_eq!(detail.nativeAcknowledged, acknowledged);
             assert_eq!(detail.nativeOsError, Some(5));
         }
-        let error = finishMtu(deadline, Ok(()), true, true).unwrap_err();
+        let error = finishInterfaceChange(deadline, Ok(()), true, true).unwrap_err();
         assert!(
             error
                 .get_ref()
@@ -200,4 +202,99 @@ mod checks {
                 .nativeAcknowledged
         );
     }
+}
+
+/// Native administrative state, not carrier, Internet access, Wi-Fi power or device removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum interfaceAdminState {
+    up,
+    down,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum interfaceLinkTarget {
+    linuxLink { interfaceIndex: u32 },
+    windowsLink { interfaceIndex: u32 },
+    macosLink { interfaceName: String },
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct interfaceAdminReceipt {
+    pub target: interfaceLinkTarget,
+    pub requestedState: interfaceAdminState,
+}
+/// Set only native administrative up/down state. May disrupt connections, addresses,
+/// routes and protocol state as native side effects. No auto-elevation, persistence,
+/// retry, manager coordination or rollback. Native acknowledgement is not operational
+/// connectivity or proof of later state. Target names/indices are not retained lifetimes.
+/// macOS reads/patches native flags; concurrent writers can lose updates. Host must
+/// authorize the operation and coordinate writers. Errors are interfaceChangeError.
+pub fn setInterfaceAdminState(
+    timeout: Duration,
+    target: &interfaceLinkTarget,
+    state: interfaceAdminState,
+) -> io::Result<interfaceAdminReceipt> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid interface operation timeout",
+            )
+        })?;
+    let enabled = state == interfaceAdminState::up;
+    match target {
+        interfaceLinkTarget::linuxLink { interfaceIndex } => {
+            if *interfaceIndex == 0 || *interfaceIndex > i32::MAX as u32 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Invalid native interface index",
+                ));
+            }
+            #[cfg(target_os = "linux")]
+            crate::platform::linux::configure::setAdminState(deadline, *interfaceIndex, enabled)?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (deadline, enabled);
+                return Err(unsupported());
+            }
+        }
+        interfaceLinkTarget::windowsLink { interfaceIndex } => {
+            if *interfaceIndex == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Interface index must be nonzero",
+                ));
+            }
+            #[cfg(windows)]
+            crate::platform::windows::configure::setAdminState(deadline, *interfaceIndex, enabled)?;
+            #[cfg(not(windows))]
+            {
+                let _ = (deadline, enabled);
+                return Err(unsupported());
+            }
+        }
+        interfaceLinkTarget::macosLink { interfaceName } => {
+            if interfaceName.is_empty()
+                || interfaceName.len() >= 16
+                || interfaceName.as_bytes().contains(&0)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Invalid native interface name",
+                ));
+            }
+            #[cfg(target_os = "macos")]
+            crate::platform::macos::configure::setAdminState(deadline, interfaceName, enabled)?;
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (deadline, enabled);
+                return Err(unsupported());
+            }
+        }
+    }
+    Ok(interfaceAdminReceipt {
+        target: target.clone(),
+        requestedState: state,
+    })
 }

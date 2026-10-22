@@ -1,24 +1,39 @@
-//! One explicit RTM_SETLINK attribute; no command process or implicit configuration.
+//! Explicit RTM_SETLINK MTU or masked administrative state, with checked kernel acknowledgement.
 #![allow(non_snake_case)]
 use super::netlink::receive;
-use crate::{control::interfaces::finishMtu, system::timeout::remaining};
+use crate::{control::interfaces::finishInterfaceChange, system::timeout::remaining};
 use netlink_packet_core::{
     NLM_F_ACK, NLM_F_DUMP_INTR, NLM_F_MULTIPART, NLM_F_REQUEST, NetlinkBuffer, NetlinkHeader,
     NetlinkMessage, NetlinkPayload,
 };
 use netlink_packet_route::{
     RouteNetlinkMessage,
-    link::{LinkAttribute, LinkMessage},
+    link::{LinkAttribute, LinkFlags, LinkMessage},
 };
 use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_ROUTE};
 use std::{io, time::Instant};
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "Invalid MTU acknowledgement")
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Invalid interface change acknowledgement",
+    )
 }
-fn request(index: u32, mtu: u32, port: u32) -> Vec<u8> {
+fn mtuLink(index: u32, mtu: u32) -> LinkMessage {
     let mut link = LinkMessage::default();
     link.header.index = index;
     link.attributes.push(LinkAttribute::Mtu(mtu));
+    link
+}
+fn adminLink(index: u32, enabled: bool) -> LinkMessage {
+    let mut link = LinkMessage::default();
+    link.header.index = index;
+    link.header.change_mask = LinkFlags::Up;
+    if enabled {
+        link.header.flags = LinkFlags::Up;
+    }
+    link
+}
+fn request(link: LinkMessage, port: u32) -> Vec<u8> {
     let mut header = NetlinkHeader::default();
     header.flags = NLM_F_REQUEST | NLM_F_ACK;
     header.sequence_number = 1;
@@ -56,6 +71,12 @@ fn acknowledge(bytes: &[u8], sent: &[u8], port: u32) -> io::Result<()> {
     Err(io::Error::from_raw_os_error(errno))
 }
 pub(crate) fn setMtu(deadline: Instant, index: u32, mtu: u32) -> io::Result<()> {
+    applyLink(deadline, mtuLink(index, mtu))
+}
+pub(crate) fn setAdminState(deadline: Instant, index: u32, enabled: bool) -> io::Result<()> {
+    applyLink(deadline, adminLink(index, enabled))
+}
+fn applyLink(deadline: Instant, link: LinkMessage) -> io::Result<()> {
     let mut attempted = false;
     let mut acknowledged = false;
     let result = (|| {
@@ -64,14 +85,14 @@ pub(crate) fn setMtu(deadline: Instant, index: u32, mtu: u32) -> io::Result<()> 
         let port = socket.bind_auto()?.port_number();
         socket.connect(&SocketAddr::new(0, 0))?;
         socket.set_non_blocking(true)?;
-        let bytes = request(index, mtu, port);
+        let bytes = request(link, port);
         remaining(deadline)?;
         // Mark before dispatch: a failed/late transport result cannot establish no change.
         attempted = true;
         if socket.send(&bytes, 0)? != bytes.len() {
             return Err(io::Error::new(
                 io::ErrorKind::WriteZero,
-                "Incomplete MTU request",
+                "Incomplete interface change request",
             ));
         }
         let reply = receive(&socket, deadline)?;
@@ -81,7 +102,7 @@ pub(crate) fn setMtu(deadline: Instant, index: u32, mtu: u32) -> io::Result<()> 
         remaining(deadline)?;
         Ok(())
     })();
-    finishMtu(deadline, result, attempted, acknowledged)
+    finishInterfaceChange(deadline, result, attempted, acknowledged)
 }
 #[cfg(test)]
 mod checks {
@@ -98,7 +119,7 @@ mod checks {
     }
     #[test]
     fn onlyMtuAttributeAndNoFlagChanges() {
-        let bytes = request(7, 1400, 41);
+        let bytes = request(mtuLink(7, 1400), 41);
         let packet = NetlinkMessage::<RouteNetlinkMessage>::deserialize(&bytes).unwrap();
         assert_eq!(packet.header.flags, NLM_F_REQUEST | NLM_F_ACK);
         match packet.payload {
@@ -113,7 +134,7 @@ mod checks {
     }
     #[test]
     fn acknowledgementRequiresKernelRequestIdentityAndValidErrno() {
-        let sent = request(7, 1400, 41);
+        let sent = request(mtuLink(7, 1400), 41);
         let good = reply(&sent, 0);
         acknowledge(&good, &sent, 41).unwrap();
         for offset in [0, 4, 8, 12, 20, 24, 28, 32] {
@@ -141,5 +162,27 @@ mod checks {
         let mut duplicate = good.clone();
         duplicate.extend_from_slice(&good);
         assert!(acknowledge(&duplicate, &sent, 41).is_err());
+    }
+}
+
+#[cfg(test)]
+mod adminChecks {
+    use super::*;
+    #[test]
+    fn adminFlagMaskChangesOnlyUpAndCarriesNoAttributes() {
+        for enabled in [false, true] {
+            let bytes = request(adminLink(7, enabled), 41);
+            let packet = NetlinkMessage::<RouteNetlinkMessage>::deserialize(&bytes).unwrap();
+            assert_eq!(packet.header.flags, NLM_F_REQUEST | NLM_F_ACK);
+            let NetlinkPayload::InnerMessage(RouteNetlinkMessage::SetLink(link)) = packet.payload
+            else {
+                panic!("wrong operation")
+            };
+            assert_eq!(link.header.index, 7);
+            assert_eq!(link.header.change_mask, LinkFlags::Up);
+            assert_eq!(link.header.flags.contains(LinkFlags::Up), enabled);
+            assert_eq!(link.header.flags.bits() & !LinkFlags::Up.bits(), 0);
+            assert!(link.attributes.is_empty());
+        }
     }
 }

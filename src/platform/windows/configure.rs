@@ -1,7 +1,7 @@
-//! Current native row read-modify-write; not an atomic isolated-field operation.
+//! Native MTU row update and administrative state setter; distinct native scopes.
 #![allow(non_snake_case)]
 use crate::{
-    control::interfaces::finishMtu,
+    control::interfaces::finishInterfaceChange,
     system::{addressFamily, timeout::remaining},
 };
 use std::{io, mem::MaybeUninit, ptr, time::Instant};
@@ -47,7 +47,7 @@ pub(crate) fn setMtu(
         remaining(deadline)?;
         Ok(())
     })();
-    finishMtu(deadline, result, attempted, acknowledged)
+    finishInterfaceChange(deadline, result, attempted, acknowledged)
 }
 
 // Row points to the live, initialized native output allocation; no Rust bool reads.
@@ -124,6 +124,60 @@ mod checks {
             }
             assert_eq!(unsafe { ptr::addr_of!((*row).NlMtu).read() }, 1400);
             assert!(unsafe { prepareRow(row, 42, family, 1400) }.is_err());
+        }
+    }
+}
+
+fn adminRow(
+    index: u32,
+    enabled: bool,
+) -> windows_sys::Win32::NetworkManagement::IpHelper::MIB_IFROW {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        MIB_IF_ADMIN_STATUS_DOWN, MIB_IF_ADMIN_STATUS_UP, MIB_IFROW,
+    };
+    let mut row = MIB_IFROW::default();
+    row.dwIndex = index;
+    row.dwAdminStatus = if enabled {
+        MIB_IF_ADMIN_STATUS_UP
+    } else {
+        MIB_IF_ADMIN_STATUS_DOWN
+    };
+    row
+}
+pub(crate) fn setAdminState(deadline: Instant, index: u32, enabled: bool) -> io::Result<()> {
+    let mut attempted = false;
+    let mut acknowledged = false;
+    let result = (|| {
+        let row = adminRow(index, enabled);
+        remaining(deadline)?;
+        attempted = true;
+        let status = unsafe { windows_sys::Win32::NetworkManagement::IpHelper::SetIfEntry(&row) };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        acknowledged = true;
+        Ok(())
+    })();
+    finishInterfaceChange(deadline, result, attempted, acknowledged)
+}
+#[cfg(test)]
+mod adminChecks {
+    use super::*;
+    #[test]
+    fn administrativeMappingUsesNativeUpDownOnly() {
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            MIB_IF_ADMIN_STATUS_DOWN, MIB_IF_ADMIN_STATUS_UP,
+        };
+        for (enabled, expected) in [
+            (true, MIB_IF_ADMIN_STATUS_UP),
+            (false, MIB_IF_ADMIN_STATUS_DOWN),
+        ] {
+            let row = adminRow(7, enabled);
+            assert_eq!(row.dwIndex, 7);
+            assert_eq!(row.dwAdminStatus, expected);
+            assert_eq!(row.dwMtu, 0);
+            assert_eq!(row.dwPhysAddrLen, 0);
+            assert_eq!(row.dwDescrLen, 0);
         }
     }
 }
