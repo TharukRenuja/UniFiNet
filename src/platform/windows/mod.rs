@@ -46,3 +46,6 @@ pub(crate) mod wifi;
 
 #[cfg(feature = "wifiScanAsync")]
 pub(crate) mod identity;
+
+#[cfg(feature = "interfaceControl")]
+pub(crate) mod configure;

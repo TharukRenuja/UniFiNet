@@ -1,12 +1,24 @@
 //! Bounded native netlink framing and datagram transport shared by inspection readers.
 #![allow(non_snake_case, non_camel_case_types)]
 use crate::system::timeout::remaining;
+#[cfg(any(
+    feature = "socketInfo",
+    feature = "neighborInfo",
+    feature = "routeInfo",
+    feature = "counterInfo"
+))]
 use netlink_packet_core::{
     NLM_F_DUMP_INTR, NLM_F_MULTIPART, NetlinkBuffer, NetlinkDeserializable, NetlinkMessage,
     NetlinkPayload,
 };
 use netlink_sys::Socket;
 use std::{io, os::fd::AsRawFd, time::Instant};
+#[cfg(any(
+    feature = "socketInfo",
+    feature = "neighborInfo",
+    feature = "routeInfo",
+    feature = "counterInfo"
+))]
 pub(super) struct dumpIdentity {
     pub sequence: u32,
     pub port: u32,
@@ -15,12 +27,24 @@ pub(super) struct dumpIdentity {
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
+#[cfg(any(
+    feature = "socketInfo",
+    feature = "neighborInfo",
+    feature = "routeInfo",
+    feature = "counterInfo"
+))]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum dumpProgress {
     more,
     finished,
     limited,
 }
+#[cfg(any(
+    feature = "socketInfo",
+    feature = "neighborInfo",
+    feature = "routeInfo",
+    feature = "counterInfo"
+))]
 fn kernelResult(code: i32) -> io::Result<()> {
     if code == 0 {
         return Ok(());
@@ -31,6 +55,12 @@ fn kernelResult(code: i32) -> io::Result<()> {
         .ok_or_else(|| invalid("Invalid native netlink result code"))?;
     Err(io::Error::from_raw_os_error(errno))
 }
+#[cfg(any(
+    feature = "socketInfo",
+    feature = "neighborInfo",
+    feature = "routeInfo",
+    feature = "counterInfo"
+))]
 pub(super) fn decodeFrames<I: NetlinkDeserializable, R>(
     data: &[u8],
     query: &dumpIdentity,

@@ -47,3 +47,6 @@ pub(crate) mod wifi;
 
 #[cfg(feature = "wifiAccess")]
 pub(crate) mod access;
+
+#[cfg(feature = "interfaceControl")]
+pub(crate) mod configure;

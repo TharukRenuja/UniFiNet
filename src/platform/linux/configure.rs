@@ -1,0 +1,145 @@
+//! One explicit RTM_SETLINK attribute; no command process or implicit configuration.
+#![allow(non_snake_case)]
+use super::netlink::receive;
+use crate::{control::interfaces::finishMtu, system::timeout::remaining};
+use netlink_packet_core::{
+    NLM_F_ACK, NLM_F_DUMP_INTR, NLM_F_MULTIPART, NLM_F_REQUEST, NetlinkBuffer, NetlinkHeader,
+    NetlinkMessage, NetlinkPayload,
+};
+use netlink_packet_route::{
+    RouteNetlinkMessage,
+    link::{LinkAttribute, LinkMessage},
+};
+use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_ROUTE};
+use std::{io, time::Instant};
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "Invalid MTU acknowledgement")
+}
+fn request(index: u32, mtu: u32, port: u32) -> Vec<u8> {
+    let mut link = LinkMessage::default();
+    link.header.index = index;
+    link.attributes.push(LinkAttribute::Mtu(mtu));
+    let mut header = NetlinkHeader::default();
+    header.flags = NLM_F_REQUEST | NLM_F_ACK;
+    header.sequence_number = 1;
+    header.port_number = port;
+    let mut packet = NetlinkMessage::new(
+        header,
+        NetlinkPayload::InnerMessage(RouteNetlinkMessage::SetLink(link)),
+    );
+    packet.finalize();
+    let mut bytes = vec![0; packet.buffer_len()];
+    packet.serialize(&mut bytes);
+    bytes
+}
+fn acknowledge(bytes: &[u8], sent: &[u8], port: u32) -> io::Result<()> {
+    let frame = NetlinkBuffer::new_checked(bytes).map_err(|_| invalid())?;
+    let length = frame.length() as usize;
+    if length < 36
+        || bytes.len() != ((length + 3) & !3)
+        || frame.message_type() != 2
+        || frame.sequence_number() != 1
+        || ![0, port].contains(&frame.port_number())
+        || frame.flags() & (NLM_F_MULTIPART | NLM_F_DUMP_INTR) != 0
+        || bytes[20..36] != sent[..16]
+    {
+        return Err(invalid());
+    }
+    let code = i32::from_ne_bytes(bytes[16..20].try_into().map_err(|_| invalid())?);
+    if code == 0 {
+        return Ok(());
+    }
+    let errno = code
+        .checked_neg()
+        .filter(|code| *code > 0)
+        .ok_or_else(invalid)?;
+    Err(io::Error::from_raw_os_error(errno))
+}
+pub(crate) fn setMtu(deadline: Instant, index: u32, mtu: u32) -> io::Result<()> {
+    let mut attempted = false;
+    let mut acknowledged = false;
+    let result = (|| {
+        remaining(deadline)?;
+        let mut socket = Socket::new(NETLINK_ROUTE)?;
+        let port = socket.bind_auto()?.port_number();
+        socket.connect(&SocketAddr::new(0, 0))?;
+        socket.set_non_blocking(true)?;
+        let bytes = request(index, mtu, port);
+        remaining(deadline)?;
+        // Mark before dispatch: a failed/late transport result cannot establish no change.
+        attempted = true;
+        if socket.send(&bytes, 0)? != bytes.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "Incomplete MTU request",
+            ));
+        }
+        let reply = receive(&socket, deadline)?;
+        acknowledge(&reply, &bytes, port)?;
+        acknowledged = true;
+        drop(socket);
+        remaining(deadline)?;
+        Ok(())
+    })();
+    finishMtu(deadline, result, attempted, acknowledged)
+}
+#[cfg(test)]
+mod checks {
+    use super::*;
+    fn reply(sent: &[u8], code: i32) -> Vec<u8> {
+        let mut bytes = vec![0; 36];
+        bytes[0..4].copy_from_slice(&36u32.to_ne_bytes());
+        bytes[4..6].copy_from_slice(&2u16.to_ne_bytes());
+        bytes[8..12].copy_from_slice(&1u32.to_ne_bytes());
+        bytes[12..16].copy_from_slice(&41u32.to_ne_bytes());
+        bytes[16..20].copy_from_slice(&code.to_ne_bytes());
+        bytes[20..36].copy_from_slice(&sent[..16]);
+        bytes
+    }
+    #[test]
+    fn onlyMtuAttributeAndNoFlagChanges() {
+        let bytes = request(7, 1400, 41);
+        let packet = NetlinkMessage::<RouteNetlinkMessage>::deserialize(&bytes).unwrap();
+        assert_eq!(packet.header.flags, NLM_F_REQUEST | NLM_F_ACK);
+        match packet.payload {
+            NetlinkPayload::InnerMessage(RouteNetlinkMessage::SetLink(link)) => {
+                assert_eq!(link.header.index, 7);
+                assert_eq!(link.header.flags.bits(), 0);
+                assert_eq!(link.header.change_mask.bits(), 0);
+                assert_eq!(link.attributes, vec![LinkAttribute::Mtu(1400)]);
+            }
+            _ => panic!("incorrect native operation"),
+        }
+    }
+    #[test]
+    fn acknowledgementRequiresKernelRequestIdentityAndValidErrno() {
+        let sent = request(7, 1400, 41);
+        let good = reply(&sent, 0);
+        acknowledge(&good, &sent, 41).unwrap();
+        for offset in [0, 4, 8, 12, 20, 24, 28, 32] {
+            let mut bad = good.clone();
+            bad[offset] ^= 1;
+            assert!(acknowledge(&bad, &sent, 41).is_err());
+        }
+        for code in [1, i32::MIN] {
+            assert_eq!(
+                acknowledge(&reply(&sent, code), &sent, 41)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        assert_eq!(
+            acknowledge(&reply(&sent, -libc::EPERM), &sent, 41)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EPERM)
+        );
+        for length in 0..36 {
+            assert!(acknowledge(&good[..length], &sent, 41).is_err());
+        }
+        let mut duplicate = good.clone();
+        duplicate.extend_from_slice(&good);
+        assert!(acknowledge(&duplicate, &sent, 41).is_err());
+    }
+}

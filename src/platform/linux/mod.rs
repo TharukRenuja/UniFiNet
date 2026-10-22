@@ -17,6 +17,7 @@ mod descriptors;
 pub(crate) use descriptors::{getProcessSocket, listSocketDescriptors};
 
 #[cfg(any(
+    feature = "interfaceControl",
     feature = "socketInfo",
     feature = "neighborInfo",
     feature = "routeInfo",
@@ -73,3 +74,6 @@ pub(crate) mod wifi;
 
 #[cfg(feature = "wifiScanAsync")]
 pub(crate) mod scan;
+
+#[cfg(feature = "interfaceControl")]
+pub(crate) mod configure;

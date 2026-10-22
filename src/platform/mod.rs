@@ -1,6 +1,7 @@
 //! Private native backends; public operations live in responsibility-based modules.
 #[cfg(all(
     any(
+        feature = "interfaceControl",
         feature = "interfaces",
         feature = "systemDns",
         feature = "socketInfo",
@@ -19,6 +20,7 @@
 pub(crate) mod linux;
 #[cfg(all(
     any(
+        feature = "interfaceControl",
         feature = "interfaces",
         feature = "systemDns",
         feature = "socketInfo",
@@ -37,6 +39,7 @@ pub(crate) mod macos;
 mod macosDnsModel;
 #[cfg(all(
     any(
+        feature = "interfaceControl",
         feature = "interfaces",
         feature = "systemDns",
         feature = "socketInfo",
