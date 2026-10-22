@@ -1,4 +1,4 @@
-//! Passive Wi-Fi inspection. Provider scope is explicit; no discovery or control.
+//! Native Wi-Fi inspection; active scan requests require the separate wifiScan feature.
 #![allow(non_snake_case, non_camel_case_types)]
 use std::{
     io,
@@ -244,7 +244,7 @@ impl std::fmt::Debug for networkManagerAccessPointSnapshot {
             .finish()
     }
 }
-/// Sanitized cached-network failure. Native error names/OS codes are retained without
+/// Sanitized sensitive NetworkManager failure. Native error names/OS codes are retained without
 /// keeping provider messages or their raw reply, which can expose network identities.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct networkManagerQueryError {
@@ -253,7 +253,7 @@ pub struct networkManagerQueryError {
 }
 impl std::fmt::Display for networkManagerQueryError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("NetworkManager cached-network query failed")
+        formatter.write_str("NetworkManager query failed")
     }
 }
 impl std::error::Error for networkManagerQueryError {}
@@ -792,4 +792,72 @@ pub fn listWifiLinks(timeout: Duration, maxRecords: usize) -> io::Result<wifiLin
         ))
     };
     result
+}
+
+/// Acknowledged request only; NetworkManager may finish scanning later or fail afterward.
+#[cfg(feature = "wifiScan")]
+#[derive(Clone, PartialEq, Eq)]
+pub struct networkManagerScanReceipt {
+    pub nativeOwner: String,
+    pub nativeDevicePath: String,
+    /// Earlier CLOCK_BOOTTIME scan timestamp; -1 means never. Not this request's result.
+    pub previousLastScanBootMs: i64,
+}
+#[cfg(feature = "wifiScan")]
+impl std::fmt::Debug for networkManagerScanReceipt {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("networkManagerScanReceipt")
+            .field("target", &"<redacted>")
+            .field("previousLastScanBootMs", &self.previousLastScanBootMs)
+            .finish()
+    }
+}
+/// Sanitized request failure. An attempted submission may have affected the radio even
+/// when the reply times out or is lost; never blindly retry or interpret it as cancelled.
+#[cfg(feature = "wifiScan")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerScanError {
+    pub submissionAttempted: bool,
+    pub cause: networkManagerQueryError,
+}
+#[cfg(feature = "wifiScan")]
+impl std::fmt::Display for networkManagerScanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("NetworkManager scan request failed")
+    }
+}
+#[cfg(feature = "wifiScan")]
+impl std::error::Error for networkManagerScanError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+/// Explicit active scan request, with no directed-SSID options. Use the nativeOwner and
+/// device path from a recent NM snapshot; owner mismatch fails before submission.
+/// Success is acknowledgment, not scan completion or fresh cache. No automatic retries,
+/// radio/settings changes, profile/secret lookups, elevation or consent bypass.
+/// The OS controls scan/probe scheduling and authorization; call from an ordinary-user
+/// worker after a user action. Timeout is cooperative and cannot retract a sent request.
+/// Backend failures contain networkManagerScanError; invalid timeout/Unsupported errors
+/// occur before submission. Completion/lifecycle and non-Linux providers remain separate.
+#[cfg(feature = "wifiScan")]
+pub fn requestNetworkManagerWifiScan(
+    timeout: Duration,
+    nativeOwner: &str,
+    nativeDevicePath: &str,
+) -> io::Result<networkManagerScanReceipt> {
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::wifi::requestScan(deadline, nativeOwner, nativeDevicePath)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (deadline, nativeOwner, nativeDevicePath);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "NetworkManager scan requests require Linux",
+        ))
+    }
 }

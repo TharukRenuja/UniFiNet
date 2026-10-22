@@ -336,7 +336,7 @@ fn decodeBssid(value: &str) -> io::Result<Option<[u8; 6]>> {
     }
     Ok(Some(address))
 }
-fn cachedError(error: io::Error) -> io::Error {
+fn queryError(error: &io::Error) -> networkManagerQueryError {
     let mut detail = networkManagerQueryError {
         nativeErrorName: None,
         nativeOsError: error.raw_os_error(),
@@ -370,7 +370,10 @@ fn cachedError(error: io::Error) -> io::Error {
         }
         source = current.source();
     }
-    io::Error::new(error.kind(), detail)
+    detail
+}
+fn cachedError(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), queryError(&error))
 }
 pub(crate) fn listAccessPoints(
     deadline: Instant,
@@ -415,4 +418,92 @@ pub(crate) fn listLinks(
     reader::connect(deadline)
         .and_then(|mut reader| reader.links(maxRecords))
         .map_err(cachedError)
+}
+
+#[cfg(feature = "wifiScan")]
+fn scanFailure(error: io::Error, submissionAttempted: bool) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        crate::system::wifi::networkManagerScanError {
+            submissionAttempted,
+            cause: queryError(&error),
+        },
+    )
+}
+#[cfg(feature = "wifiScan")]
+impl reader {
+    fn requestScan(
+        &mut self,
+        nativeOwner: &str,
+        nativeDevicePath: &str,
+        submissionAttempted: &mut bool,
+    ) -> io::Result<crate::system::wifi::networkManagerScanReceipt> {
+        if self.owner.as_str() != nativeOwner {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Scan target owner has changed",
+            ));
+        }
+        let wireless = "org.freedesktop.NetworkManager.Device.Wireless";
+        if self.typed::<u32>(
+            nativeDevicePath,
+            "org.freedesktop.NetworkManager.Device",
+            "DeviceType",
+        )? != 2
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Scan target is not an ordinary Wi-Fi device",
+            ));
+        }
+        let previousLastScanBootMs: i64 = self.typed(nativeDevicePath, wireless, "LastScan")?;
+        if previousLastScanBootMs < -1 {
+            return Err(invalid("Invalid NetworkManager scan timestamp"));
+        }
+        remaining(self.deadline)?;
+        let options = std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new();
+        *submissionAttempted = true;
+        let result = self.connection.call_method(
+            Some(self.owner.as_str()),
+            nativeDevicePath,
+            Some(wireless),
+            "RequestScan",
+            &(options,),
+        );
+        let message = self.reply(result, 4096)?;
+        message
+            .body()
+            .deserialize::<()>()
+            .map_err(io::Error::other)?;
+        remaining(self.deadline)?;
+        Ok(crate::system::wifi::networkManagerScanReceipt {
+            nativeOwner: self.owner.as_str().to_owned(),
+            nativeDevicePath: nativeDevicePath.to_owned(),
+            previousLastScanBootMs,
+        })
+    }
+}
+#[cfg(feature = "wifiScan")]
+pub(crate) fn requestScan(
+    deadline: Instant,
+    nativeOwner: &str,
+    nativeDevicePath: &str,
+) -> io::Result<crate::system::wifi::networkManagerScanReceipt> {
+    let mut attempted = false;
+    let result = (|| {
+        if nativeOwner.len() > 255 || nativeDevicePath.len() > 1024 || nativeDevicePath == "/" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid scan target size or root path",
+            ));
+        }
+        zbus::names::UniqueName::try_from(nativeOwner).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Invalid scan target owner")
+        })?;
+        zbus::zvariant::ObjectPath::try_from(nativeDevicePath)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid scan target path"))?;
+        let mut reader = reader::connect(deadline)?;
+        reader.requestScan(nativeOwner, nativeDevicePath, &mut attempted)
+    })();
+    result.map_err(|error| scanFailure(error, attempted))
 }

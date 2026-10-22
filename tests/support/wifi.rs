@@ -534,3 +534,7 @@ mod accessPointChecks;
 
 #[path = "links.rs"]
 mod linkChecks;
+
+#[cfg(feature = "wifiScan")]
+#[path = "scan.rs"]
+mod scanChecks;

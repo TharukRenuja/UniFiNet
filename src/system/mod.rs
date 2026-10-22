@@ -1,4 +1,4 @@
-//! OS network inspection.
+//! OS network inspection and explicitly requested management operations.
 pub mod dns;
 #[cfg(feature = "interfaces")]
 pub mod interfaces;
