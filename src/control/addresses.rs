@@ -111,9 +111,10 @@ pub fn addInterfaceAddress(timeout: Duration, spec: &addressSpec) -> io::Result<
         "Native address target not implemented on this platform",
     ))
 }
-/// Remove one matching manual infinite-lifetime address (currently Windows only).
-/// Prefix/origin/lifetime checks happen before deletion and race other writers.
-/// Native deletion keys are address and interface, not prefix or origin. Caller must
+/// Remove one matching simple infinite-lifetime address (Linux and Windows).
+/// Linux refuses primary IPv4 deletion with observed same-prefix secondary addresses.
+/// Native shape checks happen before deletion and race other writers.
+/// Windows deletion keys exclude prefix/origin; Linux submits local/address/prefix selectors. Caller must
 /// coordinate writers and authorize the target; this is not an ownership proof or CAS.
 /// No DHCP/profile changes, retry or rollback; acknowledgement is not a future-state guarantee.
 pub fn removeInterfaceAddress(timeout: Duration, spec: &addressSpec) -> io::Result<addressReceipt> {
@@ -127,6 +128,18 @@ pub fn removeInterfaceAddress(timeout: Duration, spec: &addressSpec) -> io::Resu
             )
         })?;
     validate(spec)?;
+    #[cfg(target_os = "linux")]
+    if let addressTarget::linux { interfaceIndex } = spec.target {
+        crate::platform::linux::addressChanges::removeAddress(
+            deadline,
+            interfaceIndex,
+            spec.address,
+            spec.prefixLength,
+        )?;
+        return Ok(addressReceipt {
+            requested: spec.clone(),
+        });
+    }
     #[cfg(windows)]
     if let addressTarget::windows { interfaceLuid } = spec.target {
         crate::platform::windows::addressChanges::removeAddress(

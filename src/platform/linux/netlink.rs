@@ -5,7 +5,8 @@ use crate::system::timeout::remaining;
     feature = "socketInfo",
     feature = "neighborInfo",
     feature = "routeInfo",
-    feature = "counterInfo"
+    feature = "counterInfo",
+    feature = "addressControl"
 ))]
 use netlink_packet_core::{
     NLM_F_DUMP_INTR, NLM_F_MULTIPART, NetlinkBuffer, NetlinkDeserializable, NetlinkMessage,
@@ -17,7 +18,8 @@ use std::{io, os::fd::AsRawFd, time::Instant};
     feature = "socketInfo",
     feature = "neighborInfo",
     feature = "routeInfo",
-    feature = "counterInfo"
+    feature = "counterInfo",
+    feature = "addressControl"
 ))]
 pub(super) struct dumpIdentity {
     pub sequence: u32,
@@ -31,7 +33,8 @@ fn invalid(message: &str) -> io::Error {
     feature = "socketInfo",
     feature = "neighborInfo",
     feature = "routeInfo",
-    feature = "counterInfo"
+    feature = "counterInfo",
+    feature = "addressControl"
 ))]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum dumpProgress {
@@ -43,7 +46,8 @@ pub(super) enum dumpProgress {
     feature = "socketInfo",
     feature = "neighborInfo",
     feature = "routeInfo",
-    feature = "counterInfo"
+    feature = "counterInfo",
+    feature = "addressControl"
 ))]
 fn kernelResult(code: i32) -> io::Result<()> {
     if code == 0 {
@@ -59,7 +63,8 @@ fn kernelResult(code: i32) -> io::Result<()> {
     feature = "socketInfo",
     feature = "neighborInfo",
     feature = "routeInfo",
-    feature = "counterInfo"
+    feature = "counterInfo",
+    feature = "addressControl"
 ))]
 pub(super) fn decodeFrames<I: NetlinkDeserializable, R>(
     data: &[u8],
