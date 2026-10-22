@@ -7,6 +7,7 @@ use unifinet::system::wifi::{
     listWindowsWifiLinks, readNetworkManagerRadioState, readWifiRadioState, wifiRadioSnapshot,
     windowsWifiInterface,
 };
+use unifinet::system::wifi::{listMacosWifiLinks, listWifiLinks, wifiLinkSnapshot};
 #[test]
 fn invalidRadioDeadlines() {
     for (timeout, maxRecords) in [
@@ -19,6 +20,14 @@ fn invalidRadioDeadlines() {
             listNetworkManagerWifiLinks(timeout, maxRecords)
                 .unwrap_err()
                 .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            listMacosWifiLinks(timeout, maxRecords).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            listWifiLinks(timeout, maxRecords).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
         assert_eq!(
@@ -281,7 +290,11 @@ fn nativeMacosWifiCacheRead() {
 #[test]
 #[ignore = "explicit ordinary-user current NetworkManager link read; counts only"]
 fn nativeWifiLinksRead() {
-    let snapshot = listNetworkManagerWifiLinks(Duration::from_secs(5), 1024).unwrap();
+    let wifiLinkSnapshot::networkManager(snapshot) =
+        listWifiLinks(Duration::from_secs(5), 1024).unwrap()
+    else {
+        panic!("wrong link provider");
+    };
     assert!(snapshot.links.len() <= 1024);
     for link in &snapshot.links {
         assert!(
@@ -307,13 +320,43 @@ fn windowsLinksAreExplicitlyUnsupported() {
 #[test]
 #[ignore = "explicit sensitive Windows current-link query; OS may prompt for location"]
 fn nativeWindowsWifiLinksRead() {
-    let snapshot = listWindowsWifiLinks(Duration::from_secs(5), 1024).unwrap();
+    let wifiLinkSnapshot::windowsNative(snapshot) =
+        listWifiLinks(Duration::from_secs(5), 1024).unwrap()
+    else {
+        panic!("wrong link provider");
+    };
     assert!(snapshot.links.len() <= 1024);
     for link in &snapshot.links {
         if let Some(connection) = &link.connection {
             assert!(connection.ssid.len() <= 32);
             assert!(connection.signalQualityPercent <= 100);
         }
+    }
+    println!("links={}; identities omitted", snapshot.links.len());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn macosLinksAreExplicitlyUnsupported() {
+    assert_eq!(
+        listMacosWifiLinks(Duration::from_secs(1), 1)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "explicit sensitive CoreWLAN current-link read; native consent/signing context"]
+fn nativeMacosWifiLinksRead() {
+    let wifiLinkSnapshot::coreWlan(snapshot) = listWifiLinks(Duration::from_secs(5), 1024).unwrap()
+    else {
+        panic!("wrong link provider");
+    };
+    assert!(snapshot.links.len() <= 1024);
+    for link in &snapshot.links {
+        assert!(link.ssid.as_ref().is_none_or(|ssid| ssid.len() <= 32));
+        assert!(link.transmitRateMbps.is_finite() && link.transmitRateMbps >= 0.0);
     }
     println!("links={}; identities omitted", snapshot.links.len());
 }

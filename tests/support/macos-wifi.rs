@@ -114,3 +114,44 @@ fn nativeFoundationCopiesAreBoundedAndNonlossy() {
         assert!(copyData(Some(&raw), 32, &mut used).is_err());
     });
 }
+
+#[test]
+fn currentLinkRateAndIdentitySemantics() {
+    use crate::system::wifi::{macosWifiLink, macosWifiLinkSnapshot, wifiLinkSnapshot};
+    for rate in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+        assert!(validateRate(rate).is_err());
+    }
+    for rate in [0.0, -0.0, 123.75, f64::MAX] {
+        assert_eq!(validateRate(rate).unwrap().to_bits(), rate.to_bits());
+    }
+    let mut link = macosWifiLink {
+        interfaceName: "privateInterface".into(),
+        power: macosWifiPower::offOrError,
+        reportedServiceActive: false,
+        nativeMode: -7,
+        nativePhyMode: 999,
+        nativeSecurity: 123,
+        ssid: None,
+        bssid: None,
+        channel: None,
+        rssiDbm: 0,
+        noiseDbm: 0,
+        transmitRateMbps: 0.0,
+    };
+    let unavailable = link.clone();
+    link.ssid = Some(vec![]);
+    link.bssid = Some([0; 6]);
+    assert_ne!(link, unavailable);
+    assert_eq!(link.nativePhyMode, 999);
+    link.ssid = Some(b"privateNetwork".to_vec());
+    link.bssid = Some([1, 2, 3, 4, 5, 6]);
+    let debug = format!("{link:?}");
+    for secret in ["privateInterface", "privateNetwork", "[1, 2, 3, 4, 5, 6]"] {
+        assert!(!debug.contains(secret));
+    }
+    let snapshot = wifiLinkSnapshot::coreWlan(macosWifiLinkSnapshot {
+        links: vec![link],
+        truncated: true,
+    });
+    assert!(!format!("{snapshot:?}").contains("privateInterface"));
+}

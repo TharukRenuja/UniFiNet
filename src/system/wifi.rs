@@ -682,3 +682,114 @@ pub fn listWindowsWifiLinks(
     super::timeout::remaining(deadline)?;
     result
 }
+
+/// CoreWLAN current-interface evidence. Nil/zero/false can reflect native query errors.
+#[derive(Clone, PartialEq)]
+pub struct macosWifiLink {
+    pub interfaceName: String,
+    pub power: macosWifiPower,
+    /// False also means native error; not a connection/reachability verdict.
+    pub reportedServiceActive: bool,
+    pub nativeMode: i64,
+    pub nativePhyMode: i64,
+    pub nativeSecurity: i64,
+    /// Native nil is unavailable; it does not distinguish denial, error or nonparticipation.
+    pub ssid: Option<Vec<u8>>,
+    pub bssid: Option<[u8; 6]>,
+    pub channel: Option<macosWifiChannel>,
+    /// Native zero is also returned for errors or nonparticipation.
+    pub rssiDbm: i64,
+    pub noiseDbm: i64,
+    /// Native Mbps report, not measured throughput; zero also means error/nonparticipation.
+    pub transmitRateMbps: f64,
+}
+impl std::fmt::Debug for macosWifiLink {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("macosWifiLink")
+            .field("identity", &"<redacted>")
+            .field("power", &self.power)
+            .field("nativeMode", &self.nativeMode)
+            .field("rssiDbm", &self.rssiDbm)
+            .field("noiseDbm", &self.noiseDbm)
+            .finish()
+    }
+}
+#[derive(Clone, PartialEq)]
+pub struct macosWifiLinkSnapshot {
+    pub links: Vec<macosWifiLink>,
+    pub truncated: bool,
+}
+impl std::fmt::Debug for macosWifiLinkSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("macosWifiLinkSnapshot")
+            .field("linkCount", &self.links.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+/// Explicit sensitive current-link read via client-vended CoreWLAN interfaces.
+/// Native unavailable identities/zero/false are retained without inferring their cause.
+/// No cache enumeration, IE/profile/keychain/credential, scan or control calls.
+/// Host app owns consent/signing/lifecycle. Use an ordinary-user worker; deadline is
+/// cooperative. Copies: 1024 interfaces, 255 UTF-16 name units, 32 SSID bytes, 17 BSSID
+/// units, 16MiB total NSData bytes, all after native allocation. Other OSes Unsupported.
+pub fn listMacosWifiLinks(
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<macosWifiLinkSnapshot> {
+    if !(1..=1024).contains(&maxRecords) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Wi-Fi link query needs 1..=1024 records",
+        ));
+    }
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(target_os = "macos")]
+    let result = crate::platform::macos::wifi::listLinks(deadline, maxRecords);
+    #[cfg(not(target_os = "macos"))]
+    let result = Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "CoreWLAN link inspection requires macOS",
+    ));
+    super::timeout::remaining(deadline)?;
+    result
+}
+/// Native current-link scopes remain explicit; no fabricated universal connected boolean.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum wifiLinkSnapshot {
+    networkManager(networkManagerWifiLinkSnapshot),
+    windowsNative(windowsWifiLinkSnapshot),
+    coreWlan(macosWifiLinkSnapshot),
+}
+/// Selects NetworkManager on Linux, Native Wi-Fi on Windows, CoreWLAN on macOS.
+/// Explicit sensitive read: Windows may prompt for location; native errors fail the query.
+/// Use an ordinary-user worker after a relevant action. No scans, credentials or writes.
+/// Native states, units, unavailable data and sequential/racy scope remain provider-specific.
+pub fn listWifiLinks(timeout: Duration, maxRecords: usize) -> io::Result<wifiLinkSnapshot> {
+    #[cfg(target_os = "linux")]
+    let result =
+        listNetworkManagerWifiLinks(timeout, maxRecords).map(wifiLinkSnapshot::networkManager);
+    #[cfg(windows)]
+    let result = listWindowsWifiLinks(timeout, maxRecords).map(wifiLinkSnapshot::windowsNative);
+    #[cfg(target_os = "macos")]
+    let result = listMacosWifiLinks(timeout, maxRecords).map(wifiLinkSnapshot::coreWlan);
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    let result = {
+        if !(1..=1024).contains(&maxRecords) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Wi-Fi link query needs 1..=1024 records",
+            ));
+        }
+        let deadline = radioDeadline(timeout)?;
+        super::timeout::remaining(deadline)?;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native Wi-Fi link inspection is unavailable",
+        ))
+    };
+    result
+}

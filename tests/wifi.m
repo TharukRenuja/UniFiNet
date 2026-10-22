@@ -9,6 +9,18 @@ void checkWifiApi(void) {
             BOOL reportedOn = [interface powerOn];
             (void)name;
             (void)reportedOn;
+            NSData *linkSsid = [interface ssidData];
+            NSString *linkBssid = [interface bssid];
+            CWChannel *linkChannel = [interface wlanChannel];
+            CWInterfaceMode mode = [interface interfaceMode];
+            CWPHYMode phy = [interface activePHYMode];
+            CWSecurity security = [interface security];
+            BOOL service = [interface serviceActive];
+            NSInteger linkRssi = [interface rssiValue];
+            NSInteger linkNoise = [interface noiseMeasurement];
+            double rate = [interface transmitRate];
+            (void)linkSsid; (void)linkBssid; (void)linkChannel; (void)mode;
+            (void)phy; (void)security; (void)service; (void)linkRssi; (void)linkNoise; (void)rate;
             NSSet<CWNetwork *> *cache = [interface cachedScanResults];
             for (CWNetwork *network in cache) {
                 NSData *ssid = [network ssidData];

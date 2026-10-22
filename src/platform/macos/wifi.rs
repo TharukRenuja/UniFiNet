@@ -167,15 +167,9 @@ pub(crate) fn listCache(
 ) -> io::Result<crate::system::wifi::macosWifiCacheSnapshot> {
     use crate::system::{timeout::remaining, wifi::macosWifiCacheSnapshot};
     use objc2::rc::autoreleasepool;
-    use objc2_core_wlan::CWWiFiClient;
     remaining(deadline)?;
     autoreleasepool(|_| {
-        let client = unsafe { CWWiFiClient::sharedWiFiClient() };
-        remaining(deadline)?;
-        let native = unsafe { client.interfaces() }.ok_or_else(|| {
-            io::Error::other("CoreWLAN interface query failed without a native error code")
-        })?;
-        remaining(deadline)?;
+        let native = nativeInterfaces(deadline)?;
         let count = interfaceCount(native.count())?;
         let mut seen = std::collections::HashSet::new();
         let mut records = Vec::new();
@@ -221,16 +215,9 @@ pub(crate) fn readRadio(
         wifi::{macosWifiInterface, wifiRadioSnapshot},
     };
     use objc2::rc::autoreleasepool;
-    use objc2_core_wlan::CWWiFiClient;
     remaining(deadline)?;
     autoreleasepool(|_| {
-        // Use Apple's shared client and client-vended interfaces for its sandbox contract.
-        let client = unsafe { CWWiFiClient::sharedWiFiClient() };
-        remaining(deadline)?;
-        let native = unsafe { client.interfaces() }.ok_or_else(|| {
-            io::Error::other("CoreWLAN interface query failed without a native error code")
-        })?;
-        remaining(deadline)?;
+        let native = nativeInterfaces(deadline)?;
         let count = interfaceCount(native.count())?;
         let mut interfaces: Vec<macosWifiInterface> = Vec::with_capacity(count);
         for index in 0..count {
@@ -280,3 +267,103 @@ mod checks {
 #[cfg(test)]
 #[path = "../../../tests/support/macos-wifi.rs"]
 mod cacheChecks;
+
+fn validateRate(rate: f64) -> io::Result<f64> {
+    if !rate.is_finite() || rate < 0.0 {
+        return Err(invalid("Invalid CoreWLAN transmit rate"));
+    }
+    Ok(rate)
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn listLinks(
+    deadline: std::time::Instant,
+    maxRecords: usize,
+) -> io::Result<crate::system::wifi::macosWifiLinkSnapshot> {
+    use crate::system::{
+        timeout::remaining,
+        wifi::{macosWifiChannel, macosWifiLink, macosWifiLinkSnapshot},
+    };
+    use objc2::rc::autoreleasepool;
+    remaining(deadline)?;
+    autoreleasepool(|_| {
+        let native = nativeInterfaces(deadline)?;
+        let count = interfaceCount(native.count())?;
+        let mut links = Vec::with_capacity(count.min(maxRecords));
+        let mut seen = std::collections::HashSet::new();
+        let mut copiedBytes = 0usize;
+        for index in 0..count.min(maxRecords) {
+            remaining(deadline)?;
+            let interface = native.objectAtIndex(index);
+            let name = unsafe { interface.interfaceName() }
+                .ok_or_else(|| invalid("CoreWLAN returned no interface name"))?;
+            let interfaceName = decodeName(&copyUnits(&name, 255)?)?;
+            if !seen.insert(interfaceName.clone()) {
+                return Err(invalid("Duplicate CoreWLAN interface name"));
+            }
+            remaining(deadline)?;
+            let nativeSsid = unsafe { interface.ssidData() };
+            remaining(deadline)?;
+            let ssid = copyData(nativeSsid.as_deref(), 32, &mut copiedBytes)?;
+            let nativeBssid = unsafe { interface.bssid() };
+            remaining(deadline)?;
+            let bssidUnits = nativeBssid
+                .as_ref()
+                .map(|value| copyUnits(value, 17))
+                .transpose()?;
+            let bssid = decodeBssid(bssidUnits.as_deref())?;
+            let nativeChannel = unsafe { interface.wlanChannel() };
+            remaining(deadline)?;
+            let channel = nativeChannel.map(|value| macosWifiChannel {
+                nativeNumber: unsafe { value.channelNumber() } as i64,
+                nativeBand: unsafe { value.channelBand() }.0 as i64,
+                nativeWidth: unsafe { value.channelWidth() }.0 as i64,
+            });
+            let power = powerState(unsafe { interface.powerOn() });
+            let reportedServiceActive = unsafe { interface.serviceActive() };
+            remaining(deadline)?;
+            let nativeMode = unsafe { interface.interfaceMode() }.0 as i64;
+            let nativePhyMode = unsafe { interface.activePHYMode() }.0 as i64;
+            let nativeSecurity = unsafe { interface.security() }.0 as i64;
+            remaining(deadline)?;
+            let rssiDbm = unsafe { interface.rssiValue() } as i64;
+            let noiseDbm = unsafe { interface.noiseMeasurement() } as i64;
+            let transmitRateMbps = validateRate(unsafe { interface.transmitRate() })?;
+            remaining(deadline)?;
+            links.push(macosWifiLink {
+                interfaceName,
+                power,
+                reportedServiceActive,
+                nativeMode,
+                nativePhyMode,
+                nativeSecurity,
+                ssid,
+                bssid,
+                channel,
+                rssiDbm,
+                noiseDbm,
+                transmitRateMbps,
+            });
+        }
+        remaining(deadline)?;
+        Ok(macosWifiLinkSnapshot {
+            links,
+            truncated: count > maxRecords,
+        })
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn nativeInterfaces(
+    deadline: std::time::Instant,
+) -> io::Result<objc2::rc::Retained<objc2_foundation::NSArray<objc2_core_wlan::CWInterface>>> {
+    use crate::system::timeout::remaining;
+    remaining(deadline)?;
+    // Client-vended interfaces preserve Apple's sandbox contract for every reader.
+    let client = unsafe { objc2_core_wlan::CWWiFiClient::sharedWiFiClient() };
+    remaining(deadline)?;
+    let native = unsafe { client.interfaces() }.ok_or_else(|| {
+        io::Error::other("CoreWLAN interface query failed without a native error code")
+    })?;
+    remaining(deadline)?;
+    Ok(native)
+}
