@@ -15,7 +15,7 @@ use std::{io, time::Instant};
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Invalid interface change acknowledgement",
+        "Invalid native change acknowledgement",
     )
 }
 fn mtuLink(index: u32, mtu: u32) -> LinkMessage {
@@ -33,15 +33,16 @@ fn adminLink(index: u32, enabled: bool) -> LinkMessage {
     }
     link
 }
+#[cfg(test)]
 fn request(link: LinkMessage, port: u32) -> Vec<u8> {
+    messageRequest(RouteNetlinkMessage::SetLink(link), port, 0)
+}
+fn messageRequest(message: RouteNetlinkMessage, port: u32, extraFlags: u16) -> Vec<u8> {
     let mut header = NetlinkHeader::default();
-    header.flags = NLM_F_REQUEST | NLM_F_ACK;
+    header.flags = NLM_F_REQUEST | NLM_F_ACK | extraFlags;
     header.sequence_number = 1;
     header.port_number = port;
-    let mut packet = NetlinkMessage::new(
-        header,
-        NetlinkPayload::InnerMessage(RouteNetlinkMessage::SetLink(link)),
-    );
+    let mut packet = NetlinkMessage::new(header, NetlinkPayload::InnerMessage(message));
     packet.finalize();
     let mut bytes = vec![0; packet.buffer_len()];
     packet.serialize(&mut bytes);
@@ -71,12 +72,24 @@ fn acknowledge(bytes: &[u8], sent: &[u8], port: u32) -> io::Result<()> {
     Err(io::Error::from_raw_os_error(errno))
 }
 pub(crate) fn setMtu(deadline: Instant, index: u32, mtu: u32) -> io::Result<()> {
-    applyLink(deadline, mtuLink(index, mtu))
+    applyMessage(
+        deadline,
+        RouteNetlinkMessage::SetLink(mtuLink(index, mtu)),
+        0,
+    )
 }
 pub(crate) fn setAdminState(deadline: Instant, index: u32, enabled: bool) -> io::Result<()> {
-    applyLink(deadline, adminLink(index, enabled))
+    applyMessage(
+        deadline,
+        RouteNetlinkMessage::SetLink(adminLink(index, enabled)),
+        0,
+    )
 }
-fn applyLink(deadline: Instant, link: LinkMessage) -> io::Result<()> {
+pub(super) fn applyMessage(
+    deadline: Instant,
+    message: RouteNetlinkMessage,
+    extraFlags: u16,
+) -> io::Result<()> {
     let mut attempted = false;
     let mut acknowledged = false;
     let result = (|| {
@@ -85,14 +98,14 @@ fn applyLink(deadline: Instant, link: LinkMessage) -> io::Result<()> {
         let port = socket.bind_auto()?.port_number();
         socket.connect(&SocketAddr::new(0, 0))?;
         socket.set_non_blocking(true)?;
-        let bytes = request(link, port);
+        let bytes = messageRequest(message, port, extraFlags);
         remaining(deadline)?;
         // Mark before dispatch: a failed/late transport result cannot establish no change.
         attempted = true;
         if socket.send(&bytes, 0)? != bytes.len() {
             return Err(io::Error::new(
                 io::ErrorKind::WriteZero,
-                "Incomplete interface change request",
+                "Incomplete native change request",
             ));
         }
         let reply = receive(&socket, deadline)?;

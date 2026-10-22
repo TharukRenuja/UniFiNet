@@ -24,21 +24,11 @@ pub struct interfaceMtuReceipt {
     pub target: interfaceMtuTarget,
     pub requestedMtuBytes: u32,
 }
-/// A failed or late request may already have changed the interface. Never retry blindly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct interfaceChangeError {
-    pub submissionAttempted: bool,
-    pub nativeAcknowledged: bool,
-    pub nativeOsError: Option<i32>,
-}
-impl std::fmt::Display for interfaceChangeError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Native interface operation failed or exceeded its deadline")
-    }
-}
-impl std::error::Error for interfaceChangeError {}
-/// Compatibility name for MTU callers; both names identify the same concrete error.
+/// Common native change evidence; retained compatibility name for interface callers.
+pub use super::networkChangeError as interfaceChangeError;
+/// Compatibility name for existing MTU callers, including typed error downcasts.
 pub type interfaceMtuError = interfaceChangeError;
+pub(crate) use super::finishChange as finishInterfaceChange;
 /// Change exactly one native MTU, without elevation, retries or automatic rollback.
 ///
 /// Linux uses one RTM_SETLINK/IFLA_MTU request and validates its kernel acknowledgement.
@@ -138,72 +128,6 @@ fn unsupported() -> io::Error {
         "Interface target requires its native operating system",
     )
 }
-pub(crate) fn finishInterfaceChange(
-    deadline: Instant,
-    result: io::Result<()>,
-    attempted: bool,
-    acknowledged: bool,
-) -> io::Result<()> {
-    let expired = crate::system::timeout::remaining(deadline).is_err();
-    let result = match result {
-        Ok(()) if expired => Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "Interface operation deadline expired",
-        )),
-        result => result,
-    };
-    result.map_err(|error| {
-        io::Error::new(
-            if expired {
-                io::ErrorKind::TimedOut
-            } else {
-                error.kind()
-            },
-            interfaceChangeError {
-                submissionAttempted: attempted,
-                nativeAcknowledged: acknowledged,
-                nativeOsError: error.raw_os_error(),
-            },
-        )
-    })
-}
-
-#[cfg(test)]
-mod checks {
-    use super::*;
-    #[test]
-    fn lateNativeFailurePreservesCodeAndAcknowledgement() {
-        let deadline = Instant::now();
-        for acknowledged in [false, true] {
-            let error = finishInterfaceChange(
-                deadline,
-                Err(io::Error::from_raw_os_error(5)),
-                true,
-                acknowledged,
-            )
-            .unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-            let detail = error
-                .get_ref()
-                .unwrap()
-                .downcast_ref::<interfaceMtuError>()
-                .unwrap();
-            assert!(detail.submissionAttempted);
-            assert_eq!(detail.nativeAcknowledged, acknowledged);
-            assert_eq!(detail.nativeOsError, Some(5));
-        }
-        let error = finishInterfaceChange(deadline, Ok(()), true, true).unwrap_err();
-        assert!(
-            error
-                .get_ref()
-                .unwrap()
-                .downcast_ref::<interfaceMtuError>()
-                .unwrap()
-                .nativeAcknowledged
-        );
-    }
-}
-
 /// Native administrative state, not carrier, Internet access, Wi-Fi power or device removal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum interfaceAdminState {

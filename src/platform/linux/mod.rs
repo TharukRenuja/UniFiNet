@@ -77,3 +77,6 @@ pub(crate) mod scan;
 
 #[cfg(feature = "interfaceControl")]
 pub(crate) mod configure;
+
+#[cfg(feature = "routeControl")]
+pub(crate) mod changes;

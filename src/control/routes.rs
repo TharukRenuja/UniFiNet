@@ -1,0 +1,146 @@
+//! Explicit single-path route changes. Native selectors are not ownership/lifetime handles.
+#![allow(non_snake_case, non_camel_case_types)]
+pub use super::networkChangeError as routeChangeError;
+use std::{
+    io,
+    net::IpAddr,
+    time::{Duration, Instant},
+};
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum routeChangeContext {
+    /// Current network namespace. Nonzero priority avoids Linux deletion wildcard semantics.
+    linux {
+        interfaceIndex: u32,
+        tableId: u32,
+        priority: u32,
+    },
+    /// Current process compartment. Metric is a route offset; it is NOT a deletion key.
+    windows { interfaceLuid: u64, metric: u32 },
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct routeSpec {
+    /// Canonical network prefix; host bits are rejected rather than silently masked.
+    pub destination: IpAddr,
+    pub prefixLength: u8,
+    /// None is an on-link route, not a wildcard gateway selector.
+    pub nextHop: Option<IpAddr>,
+    pub context: routeChangeContext,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum routeAction {
+    add,
+    delete,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct routeChangeReceipt {
+    pub route: routeSpec,
+    pub action: routeAction,
+}
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "Invalid route selector or noncanonical prefix",
+    )
+}
+pub(crate) fn validateRoute(route: &routeSpec) -> io::Result<()> {
+    let (bits, width) = match route.destination {
+        IpAddr::V4(value) => (u128::from(u32::from(value)), 32),
+        IpAddr::V6(value) => (u128::from(value), 128),
+    };
+    if u32::from(route.prefixLength) > width {
+        return Err(invalid());
+    }
+    let hostBits = width - u32::from(route.prefixLength);
+    let mask = if hostBits == 128 {
+        u128::MAX
+    } else {
+        (1u128 << hostBits) - 1
+    };
+    if bits & mask != 0 {
+        return Err(invalid());
+    }
+    if let Some(gateway) = route.nextHop {
+        if gateway.is_ipv4() != route.destination.is_ipv4()
+            || gateway.is_unspecified()
+            || gateway.is_multicast()
+        {
+            return Err(invalid());
+        }
+    }
+    match route.context {
+        routeChangeContext::linux {
+            interfaceIndex,
+            tableId,
+            priority,
+        } => {
+            if interfaceIndex == 0
+                || interfaceIndex > i32::MAX as u32
+                || tableId == 0
+                || priority == 0
+            {
+                return Err(invalid());
+            }
+        }
+        routeChangeContext::windows { interfaceLuid, .. } => {
+            if interfaceLuid == 0 {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+/// Add a new static single-path route without replacement, or delete using native keys.
+/// No elevation, retries, persistence, flush, implicit interface creation or rollback.
+/// Caller owns authorization and concurrent route-manager coordination. Receipt means
+/// native acknowledgement only, not future state/reachability or exclusive ownership.
+/// Windows delete uses prefix+next-hop+interface; metric is ignored by the native key.
+/// Linux first requires a complete bounded snapshot with one matching supported route,
+/// then sends explicit table/priority/static protocol/OIF and on-link or gateway scope.
+/// This preflight cannot eliminate concurrent-writer races; host coordination is required.
+/// Indices/LUIDs are not retained lifetimes. Expiry cannot retract an attempted change.
+/// Raw route/receipt Debug exposes addresses. macOS support is not yet implemented.
+pub fn changeRoute(
+    timeout: Duration,
+    route: &routeSpec,
+    action: routeAction,
+) -> io::Result<routeChangeReceipt> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(invalid)?;
+    validateRoute(route)?;
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = action;
+    match route.context {
+        routeChangeContext::linux { .. } => {
+            #[cfg(target_os = "linux")]
+            crate::platform::linux::changes::changeRoute(deadline, route, action)?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = deadline;
+                return Err(unsupported());
+            }
+        }
+        routeChangeContext::windows { .. } => {
+            #[cfg(windows)]
+            crate::platform::windows::changes::changeRoute(deadline, route, action)?;
+            #[cfg(not(windows))]
+            {
+                let _ = deadline;
+                return Err(unsupported());
+            }
+        }
+    }
+    #[cfg(any(target_os = "linux", windows))]
+    return Ok(routeChangeReceipt {
+        route: route.clone(),
+        action,
+    });
+}
+fn unsupported() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Route change context requires its native platform",
+    )
+}
