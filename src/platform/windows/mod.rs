@@ -59,3 +59,7 @@ mod nativeAddress;
 #[cfg(feature = "addressControl")]
 #[path = "address-changes.rs"]
 pub(crate) mod addressChanges;
+
+#[cfg(feature="dnsControl")]
+#[path="dns-changes.rs"]
+pub(crate) mod dnsChanges;

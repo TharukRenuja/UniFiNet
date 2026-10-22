@@ -22,6 +22,7 @@ pub(crate) mod linux;
 #[cfg(all(
     any(
         feature = "interfaceControl",
+        feature = "dnsControl",
         feature = "interfaces",
         feature = "systemDns",
         feature = "socketInfo",
@@ -41,6 +42,7 @@ mod macosDnsModel;
 #[cfg(all(
     any(
         feature = "interfaceControl",
+        feature = "dnsControl",
         feature = "interfaces",
         feature = "systemDns",
         feature = "socketInfo",

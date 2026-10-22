@@ -830,3 +830,9 @@ Optional `addressControl` exports `control::addresses::addInterfaceAddress`, `ad
 Optional `dnsControl` exposes `control::dns::setResolvedDnsServers` with a `resolvedDnsRequest` containing an explicit Linux interface index and one to64 unicast server addresses. It replaces that link’s runtime systemd-resolved server list, pinned to the existing service owner. It does not activate a missing service or edit resolver files. Domains, routing policy and encrypted-DNS settings are separate. Other network managers can overwrite the list; acknowledgement does not establish effective resolver policy.
 
 One total deadline covers connection, owner lookup and request waiting. Timeout stops waiting; an attempted request can still apply. Inspect `networkChangeError` before deciding recovery, and never blindly retry or reset the link. No automatic elevation, retry or rollback. Non-Linux hosts return Unsupported for this provider. Debug includes server addresses; apply host logging controls.
+
+### Windows static adapter DNS servers
+
+`dnsControl` also provides `setWindowsDnsServers` with `windowsDnsRequest`:explicit interface LUID, `windowsDnsFamily` and one to64 same-family numeric servers. Link-local IPv6 servers are currently rejected because no native scope syntax is exported. The adapter converts LUID to native GUID and dynamically detects the setter; missing exports return Unsupported. Only static NameServer and family flags are selected. Domains, search lists and registration settings are not explicitly changed. This is a Windows native static setting, not the Linux runtime-only contract.
+
+Synchronous native calls cannot be cancelled; a late successful call reports acknowledged change evidence. No implicit reset, elevation, retry or rollback. Coordinate configuration writers. Windows live mutation/recovery qualification remains pending; use a disposable test environment.

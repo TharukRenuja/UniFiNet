@@ -1,6 +1,6 @@
 //! Explicit native changes; callers must authenticate and authorize control requests.
 #![allow(non_snake_case, non_camel_case_types)]
-#[cfg(any(feature = "interfaceControl", all(feature = "dnsControl", target_os = "linux")))]
+#[cfg(any(feature = "interfaceControl", feature = "dnsControl"))]
 use std::{io, time::Instant};
 #[cfg(feature = "firewall")]
 pub mod firewall;
@@ -21,7 +21,7 @@ impl std::fmt::Display for networkChangeError {
 }
 impl std::error::Error for networkChangeError {}
 
-#[cfg(any(feature = "interfaceControl", all(feature = "dnsControl", target_os = "linux")))]
+#[cfg(any(feature = "interfaceControl", feature = "dnsControl"))]
 pub(crate) fn finishChange(
     deadline: Instant,
     result: io::Result<()>,
