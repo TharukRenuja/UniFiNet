@@ -15,8 +15,13 @@ pub enum routeChangeContext {
         tableId: u32,
         priority: u32,
     },
-    /// Current process compartment. Metric is a route offset; it is NOT a deletion key.
+    /// Caller’s native compartment. Metric is a route offset; it is NOT a deletion key.
     windows { interfaceLuid: u64, metric: u32 },
+    /// Runtime routing table. Scope is explicit; no Linux table/Windows metric emulation.
+    macos {
+        interfaceIndex: u32,
+        interfaceScoped: bool,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct routeSpec {
@@ -87,10 +92,23 @@ pub(crate) fn validateRoute(route: &routeSpec) -> io::Result<()> {
                 return Err(invalid());
             }
         }
+        routeChangeContext::macos {
+            interfaceIndex,
+            interfaceScoped,
+        } => {
+            if interfaceIndex == 0 || interfaceIndex > u16::MAX as u32 {
+                return Err(invalid());
+            }
+            if matches!(route.destination, IpAddr::V6(value) if value.is_unicast_link_local() || (value.octets()[0] == 0xff && [1,2].contains(&(value.octets()[1] & 0xf))))
+                && !interfaceScoped
+            {
+                return Err(invalid());
+            }
+        }
     }
     Ok(())
 }
-/// Add a new static single-path route without replacement, or delete using native keys.
+/// Request static single-path route creation or deletion using native keys.
 /// No elevation, retries, persistence, flush, implicit interface creation or rollback.
 /// Caller owns authorization and concurrent route-manager coordination. Receipt means
 /// native acknowledgement only, not future state/reachability or exclusive ownership.
@@ -99,7 +117,8 @@ pub(crate) fn validateRoute(route: &routeSpec) -> io::Result<()> {
 /// then sends explicit table/priority/static protocol/OIF and on-link or gateway scope.
 /// This preflight cannot eliminate concurrent-writer races; host coordination is required.
 /// Indices/LUIDs are not retained lifetimes. Expiry cannot retract an attempted change.
-/// Raw route/receipt Debug exposes addresses. macOS support is not yet implemented.
+/// macOS uses an explicit interface scope and a guarded native routing-socket write.
+/// Raw route/receipt Debug exposes addresses.
 pub fn changeRoute(
     timeout: Duration,
     route: &routeSpec,
@@ -110,7 +129,7 @@ pub fn changeRoute(
         .filter(|_| !timeout.is_zero())
         .ok_or_else(invalid)?;
     validateRoute(route)?;
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     let _ = action;
     match route.context {
         routeChangeContext::linux { .. } => {
@@ -131,8 +150,17 @@ pub fn changeRoute(
                 return Err(unsupported());
             }
         }
+        routeChangeContext::macos { .. } => {
+            #[cfg(target_os = "macos")]
+            crate::platform::macos::changes::changeRoute(deadline, route, action)?;
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = deadline;
+                return Err(unsupported());
+            }
+        }
     }
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     return Ok(routeChangeReceipt {
         route: route.clone(),
         action,

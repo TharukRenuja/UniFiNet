@@ -56,6 +56,14 @@ fn malformedSelectorsCannotReachNativeChanges() {
             interfaceLuid: 0,
             metric: 0,
         },
+        routeChangeContext::macos {
+            interfaceIndex: 0,
+            interfaceScoped: true,
+        },
+        routeChangeContext::macos {
+            interfaceIndex: 65536,
+            interfaceScoped: false,
+        },
     ] {
         let mut row = fixture();
         row.context = context;
@@ -103,6 +111,20 @@ fn foreignContextsAreExplicitlyUnsupported() {
             .kind(),
         io::ErrorKind::Unsupported
     );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut row = fixture();
+        row.context = routeChangeContext::macos {
+            interfaceIndex: 7,
+            interfaceScoped: true,
+        };
+        assert_eq!(
+            changeRoute(Duration::from_secs(1), &row, routeAction::add)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
 }
 #[cfg(target_os = "linux")]
 #[test]
@@ -266,10 +288,8 @@ fn isolatedRouteRoundtrip() {
     ip(&["link", "del", "routea"]);
 }
 
-#[cfg(windows)]
-#[test]
-#[ignore = "Explicit disposable Windows VM/dedicated adapter route add/delete; read reports/route-control.md"]
-fn nativeWindowsRouteRoundtrip() {
+#[cfg(any(windows, target_os = "macos"))]
+fn nativeRouteRoundtrip(context: routeChangeContext, expectedIndex: u32) {
     use unifinet::system::{addressFamily, routes::listRoutes};
     assert_eq!(
         std::env::var("unifinetRouteProof").as_deref(),
@@ -288,10 +308,7 @@ fn nativeWindowsRouteRoundtrip() {
             .ok()
             .filter(|value| !value.is_empty())
             .map(|value| value.parse().unwrap()),
-        context: routeChangeContext::windows {
-            interfaceLuid: std::env::var("unifinetRouteLuid").unwrap().parse().unwrap(),
-            metric: 73,
-        },
+        context,
     };
     let family = if route.destination.is_ipv4() {
         addressFamily::ipv4
@@ -330,17 +347,93 @@ fn nativeWindowsRouteRoundtrip() {
         removed.is_ok(),
         "DELETE FAILED: inspect and remove only the dedicated test route manually"
     );
-    assert!(matches(&observed.unwrap()));
+    let observed = observed.unwrap();
+    assert!(matches(&observed));
+    let selected = observed
+        .records
+        .iter()
+        .find(|row| {
+            row.destination.address == route.destination
+                && row.destination.prefixLength == route.prefixLength
+        })
+        .unwrap();
+    assert_eq!(
+        selected
+            .directNextHop
+            .as_ref()
+            .and_then(|hop| hop.interfaceIndex),
+        Some(expectedIndex)
+    );
+    if let routeChangeContext::macos {
+        interfaceScoped, ..
+    } = route.context
+    {
+        assert_eq!(
+            selected.nativeFlags.unwrap_or(0) & 0x1000000 != 0,
+            interfaceScoped
+        );
+    }
+
     let duplicate = duplicate.unwrap_err();
     let detail = duplicate
         .get_ref()
         .unwrap()
         .downcast_ref::<unifinet::control::networkChangeError>()
         .unwrap();
-    assert!(detail.submissionAttempted);
+    assert_eq!(
+        detail.submissionAttempted,
+        matches!(route.context, routeChangeContext::windows { .. })
+    );
     assert!(!detail.nativeAcknowledged);
-    assert!(detail.nativeOsError.is_some());
+    assert_eq!(
+        detail.nativeOsError.is_some(),
+        matches!(route.context, routeChangeContext::windows { .. })
+    );
     let after = listRoutes(family, Duration::from_secs(5), 16384).unwrap();
     assert!(!after.truncated);
     assert!(!matches(&after));
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Explicit disposable Windows VM/dedicated adapter route add/delete; read reports/route-control.md"]
+fn nativeWindowsRouteRoundtrip() {
+    use windows_sys::Win32::NetworkManagement::{
+        IpHelper::ConvertInterfaceLuidToIndex, Ndis::NET_LUID_LH,
+    };
+    let luid: u64 = std::env::var("unifinetRouteLuid").unwrap().parse().unwrap();
+    let mut index = 0;
+    assert_eq!(
+        unsafe { ConvertInterfaceLuidToIndex(&NET_LUID_LH { Value: luid }, &mut index) },
+        0
+    );
+    assert!(index > 0);
+    nativeRouteRoundtrip(
+        routeChangeContext::windows {
+            interfaceLuid: luid,
+            metric: 73,
+        },
+        index,
+    );
+}
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "Explicit disposable Mac/dedicated interface route add/delete; read reports/route-control.md"]
+fn nativeMacosRouteRoundtrip() {
+    let index: u32 = std::env::var("unifinetRouteIndex")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let scoped = match std::env::var("unifinetRouteScope").unwrap().as_str() {
+        "scoped" => true,
+        "global" => false,
+        _ => panic!("explicit scoped/global context required"),
+    };
+    nativeRouteRoundtrip(
+        routeChangeContext::macos {
+            interfaceIndex: index,
+            interfaceScoped: scoped,
+        },
+        index,
+    );
 }
