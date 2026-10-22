@@ -861,3 +861,59 @@ pub fn requestNetworkManagerWifiScan(
         ))
     }
 }
+
+/// A later native scan-finished timestamp was observed, without a per-request causal ID.
+#[cfg(feature = "wifiScanAsync")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerScanObservation {
+    pub receipt: networkManagerScanReceipt,
+    pub observedLastScanBootMs: i64,
+}
+#[cfg(feature = "wifiScanAsync")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerScanWaitError {
+    pub submissionAttempted: bool,
+    /// Some only after successful native acknowledgment; an error does not retract it.
+    pub receipt: Option<networkManagerScanReceipt>,
+    pub cause: networkManagerQueryError,
+}
+#[cfg(feature = "wifiScanAsync")]
+impl std::fmt::Display for networkManagerScanWaitError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("NetworkManager scan observation failed")
+    }
+}
+#[cfg(feature = "wifiScanAsync")]
+impl std::error::Error for networkManagerScanWaitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+/// Subscribes before the baseline, requests one scan, then observes a later LastScan.
+/// A later timestamp is scan-finished evidence, not proof that this request caused it.
+/// Uses the caller's Tokio runtime with time enabled; no runtime is created. One deadline
+/// covers setup, acknowledgment and observation. Dropping/timing out cannot cancel RF work.
+/// Failures preserve attempted/acknowledged state through networkManagerScanWaitError;
+/// invalid timeout/target and Unsupported return before submission. Signals/replies have
+/// bounded post-native copies; no hard native-memory or gap-free delivery guarantee.
+/// No automatic retry/reconnect, cache/SSID/secret read or permission bypass occurs.
+#[cfg(feature = "wifiScanAsync")]
+pub async fn requestNetworkManagerWifiScanAndWait(
+    timeout: Duration,
+    nativeOwner: &str,
+    nativeDevicePath: &str,
+) -> io::Result<networkManagerScanObservation> {
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::scan::requestAndWait(deadline, nativeOwner, nativeDevicePath).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (deadline, nativeOwner, nativeDevicePath);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "NetworkManager scan observation requires Linux",
+        ))
+    }
+}

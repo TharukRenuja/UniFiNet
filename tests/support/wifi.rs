@@ -538,3 +538,7 @@ mod linkChecks;
 #[cfg(feature = "wifiScan")]
 #[path = "scan.rs"]
 mod scanChecks;
+
+#[cfg(feature = "wifiScanAsync")]
+#[path = "scan-async.rs"]
+mod scanAsyncChecks;

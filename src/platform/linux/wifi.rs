@@ -336,7 +336,7 @@ fn decodeBssid(value: &str) -> io::Result<Option<[u8; 6]>> {
     }
     Ok(Some(address))
 }
-fn queryError(error: &io::Error) -> networkManagerQueryError {
+pub(super) fn queryError(error: &io::Error) -> networkManagerQueryError {
     let mut detail = networkManagerQueryError {
         nativeErrorName: None,
         nativeOsError: error.raw_os_error(),
@@ -491,19 +491,24 @@ pub(crate) fn requestScan(
 ) -> io::Result<crate::system::wifi::networkManagerScanReceipt> {
     let mut attempted = false;
     let result = (|| {
-        if nativeOwner.len() > 255 || nativeDevicePath.len() > 1024 || nativeDevicePath == "/" {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid scan target size or root path",
-            ));
-        }
-        zbus::names::UniqueName::try_from(nativeOwner).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "Invalid scan target owner")
-        })?;
-        zbus::zvariant::ObjectPath::try_from(nativeDevicePath)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid scan target path"))?;
+        validateScanTarget(nativeOwner, nativeDevicePath)?;
         let mut reader = reader::connect(deadline)?;
         reader.requestScan(nativeOwner, nativeDevicePath, &mut attempted)
     })();
     result.map_err(|error| scanFailure(error, attempted))
+}
+
+#[cfg(feature = "wifiScan")]
+pub(super) fn validateScanTarget(nativeOwner: &str, nativeDevicePath: &str) -> io::Result<()> {
+    if nativeOwner.len() > 255 || nativeDevicePath.len() > 1024 || nativeDevicePath == "/" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid scan target size or root path",
+        ));
+    }
+    zbus::names::UniqueName::try_from(nativeOwner)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid scan target owner"))?;
+    zbus::zvariant::ObjectPath::try_from(nativeDevicePath)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid scan target path"))?;
+    Ok(())
 }

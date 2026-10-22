@@ -70,3 +70,6 @@ pub(crate) use resolver::resolveProxyForUri;
 
 #[cfg(feature = "wifiInfo")]
 pub(crate) mod wifi;
+
+#[cfg(feature = "wifiScanAsync")]
+pub(crate) mod scan;
