@@ -264,34 +264,190 @@ mod native {
     ) -> io::Result<crate::system::wifi::windowsScanReceipt> {
         let mut attempted = false;
         let result = (|| {
-            let target = scan::normalizeGuid(nativeInterfaceGuid)?;
-            let session = openSession(deadline)?;
-            let (_, guid, _) = listInterfaces(&session, deadline)?
-                .into_iter()
-                .find(|item| item.0 == target)
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        "Wi-Fi scan target is not a current native interface",
-                    )
-                })?;
+            let (session, guid, target) = prepareScan(deadline, nativeInterfaceGuid)?;
             remaining(deadline)?;
             attempted = true;
-            nativeResult(unsafe {
-                windows_sys::Win32::NetworkManagement::WiFi::WlanScan(
-                    session.0,
-                    &guid,
-                    ptr::null(),
-                    ptr::null(),
-                    ptr::null(),
-                )
-            })?;
+            submitScan(&session, &guid)?;
             Ok(crate::system::wifi::windowsScanReceipt {
                 nativeInterfaceGuid: target,
             })
         })();
         // Include session cleanup in the final cooperative deadline check.
         scan::finish(result, deadline, attempted)
+    }
+    #[cfg(feature = "wifiScan")]
+    fn prepareScan(
+        deadline: Instant,
+        name: &str,
+    ) -> io::Result<(ownedSession, windows_sys::core::GUID, String)> {
+        let target = scan::normalizeGuid(name)?;
+        let session = openSession(deadline)?;
+        let guid = findScanGuid(&session, deadline, &target)?;
+        Ok((session, guid, target))
+    }
+    #[cfg(feature = "wifiScan")]
+    fn findScanGuid(
+        session: &ownedSession,
+        deadline: Instant,
+        target: &str,
+    ) -> io::Result<windows_sys::core::GUID> {
+        listInterfaces(session, deadline)?
+            .into_iter()
+            .find(|item| item.0 == target)
+            .map(|item| item.1)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Wi-Fi scan target is not a current native interface",
+                )
+            })
+    }
+    #[cfg(feature = "wifiScan")]
+    fn submitScan(session: &ownedSession, guid: &windows_sys::core::GUID) -> io::Result<()> {
+        nativeResult(unsafe {
+            windows_sys::Win32::NetworkManagement::WiFi::WlanScan(
+                session.0,
+                guid,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+            )
+        })
+    }
+    #[cfg(feature = "wifiScan")]
+    struct notificationRegistration {
+        session: std::mem::ManuallyDrop<ownedSession>,
+        state: Option<std::ptr::NonNull<scan::notificationState>>,
+        cleaned: bool,
+        registrationAttempted: bool,
+    }
+    #[cfg(feature = "wifiScan")]
+    impl notificationRegistration {
+        fn state(&self) -> io::Result<&scan::notificationState> {
+            self.state
+                .map(|pointer| unsafe { pointer.as_ref() })
+                .ok_or_else(|| invalid("Missing native scan callback state"))
+        }
+        fn register(&mut self) -> io::Result<()> {
+            let context = (self.state()? as *const scan::notificationState).cast();
+            self.registrationAttempted = true;
+            nativeResult(unsafe {
+                windows_sys::Win32::NetworkManagement::WiFi::WlanRegisterNotification(
+                    self.session.0,
+                    windows_sys::Win32::NetworkManagement::WiFi::WLAN_NOTIFICATION_SOURCE_ACM,
+                    0,
+                    Some(scan::callback),
+                    context,
+                    ptr::null(),
+                    ptr::null_mut(),
+                )
+            })
+        }
+        fn cleanup(&mut self) -> (Option<i32>, bool, bool) {
+            if self.cleaned {
+                return (None, false, false);
+            }
+            self.cleaned = true;
+            let unregister = if self.registrationAttempted {
+                unsafe {
+                    windows_sys::Win32::NetworkManagement::WiFi::WlanRegisterNotification(
+                        self.session.0,
+                        0,
+                        0,
+                        None,
+                        ptr::null(),
+                        ptr::null(),
+                        ptr::null_mut(),
+                    )
+                }
+            } else {
+                0
+            };
+            let close = unsafe { WlanCloseHandle(self.session.0, ptr::null()) };
+            let (error, retain) = scan::teardownPolicy(unregister, close);
+            let lost = self
+                .state
+                .is_some_and(|pointer| unsafe { pointer.as_ref() }.lost());
+            if let Some(state) = self.state.take() {
+                // Failed teardown retains allocation; otherwise callback quiescence permits reclaim.
+                if !retain {
+                    unsafe {
+                        drop(Box::from_raw(state.as_ptr()));
+                    }
+                }
+            }
+            (error, retain, lost)
+        }
+    }
+    #[cfg(feature = "wifiScan")]
+    impl Drop for notificationRegistration {
+        fn drop(&mut self) {
+            let _ = self.cleanup();
+        }
+    }
+    #[cfg(feature = "wifiScan")]
+    pub(crate) fn requestScanAndWait(
+        deadline: Instant,
+        name: &str,
+    ) -> io::Result<crate::system::wifi::windowsScanObservation> {
+        let mut detail = scan::emptyWaitError();
+        let result = (|| {
+            let target = scan::normalizeGuid(name)?;
+            let session = openSession(deadline)?;
+            let mut registration = notificationRegistration {
+                session: std::mem::ManuallyDrop::new(session),
+                state: None,
+                cleaned: false,
+                registrationAttempted: false,
+            };
+            let operation = (|| {
+                let guid = findScanGuid(&registration.session, deadline, &target)?;
+                let (state, receiver) = scan::notificationState::new(guid);
+                registration.state = std::ptr::NonNull::new(Box::into_raw(state));
+                remaining(deadline)?;
+                registration.register()?;
+                let state = registration.state()?;
+                remaining(deadline)?;
+                detail.submissionAttempted = true;
+                submitScan(&registration.session, &guid)?;
+                let receipt = crate::system::wifi::windowsScanReceipt {
+                    nativeInterfaceGuid: target,
+                };
+                detail.receipt = Some(receipt.clone());
+                scan::wait(&receiver, state, deadline, &mut detail.nativeReasonCode)?;
+                Ok(crate::system::wifi::windowsScanObservation { receipt })
+            })();
+            let (error, retained, lost) = registration.cleanup();
+            detail.cleanupNativeError = error;
+            detail.callbackStateRetained = retained;
+            detail.notificationLoss = lost;
+            operation
+        })();
+        scan::finishObservation(result, deadline, detail)
+    }
+    #[cfg(all(test, feature = "wifiScan"))]
+    #[test]
+    #[ignore = "explicit Windows ACM registration/teardown only; no RF scan request"]
+    fn nativeWindowsScanCallbackTeardown() {
+        for _ in 0..16 {
+            let session = openSession(Instant::now() + std::time::Duration::from_secs(5)).unwrap();
+            let (state, receiver) =
+                scan::notificationState::new(windows_sys::core::GUID::default());
+            let mut registration = notificationRegistration {
+                session: std::mem::ManuallyDrop::new(session),
+                state: std::ptr::NonNull::new(Box::into_raw(state)),
+                cleaned: false,
+                registrationAttempted: false,
+            };
+            registration.register().unwrap();
+            let (error, retained, lost) = registration.cleanup();
+            assert_eq!(error, None);
+            assert!(!retained);
+            assert!(!lost);
+            assert!(registration.state.is_none());
+            assert!(receiver.try_recv().is_err());
+        }
+        println!("native notification sessions closed=16; no RF requests");
     }
     pub(crate) fn listBss(deadline: Instant, maxRecords: usize) -> io::Result<windowsBssSnapshot> {
         let session = openSession(deadline)?;
@@ -340,10 +496,10 @@ mod native {
         Ok(windowsBssSnapshot { records, truncated })
     }
 }
-#[cfg(all(windows, feature = "wifiScan"))]
-pub(crate) use native::requestScan;
 #[cfg(windows)]
 pub(crate) use native::{listBss, listLinks, readRadio};
+#[cfg(all(windows, feature = "wifiScan"))]
+pub(crate) use native::{requestScan, requestScanAndWait};
 
 #[cfg(test)]
 mod checks {

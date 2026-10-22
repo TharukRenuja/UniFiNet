@@ -1154,3 +1154,60 @@ pub fn scanMacosWifiNetworks(
         ))
     }
 }
+
+/// ACM scan-complete notification observed after registration and one accepted request.
+/// Native notices carry no request ID; another scan may have caused the notification.
+#[cfg(feature = "wifiScan")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct windowsScanObservation {
+    pub receipt: windowsScanReceipt,
+}
+#[cfg(feature = "wifiScan")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct windowsScanWaitError {
+    pub submissionAttempted: bool,
+    pub receipt: Option<windowsScanReceipt>,
+    pub nativeOsError: Option<i32>,
+    /// WLAN_REASON_CODE from scan-fail notification, not a Win32 OS status.
+    pub nativeReasonCode: Option<u32>,
+    pub notificationLoss: bool,
+    pub cleanupNativeError: Option<i32>,
+    /// Native unregister and close both failed: state retained to avoid use-after-free.
+    pub callbackStateRetained: bool,
+}
+#[cfg(feature = "wifiScan")]
+impl std::fmt::Display for windowsScanWaitError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Windows Wi-Fi scan observation failed")
+    }
+}
+#[cfg(feature = "wifiScan")]
+impl std::error::Error for windowsScanWaitError {}
+/// Register ACM notifications, submit one native scan, then wait for selected-interface
+/// completion/failure/removal. No per-request causal completion or fresh-cache guarantee.
+/// Use an ordinary-user worker; Windows may prompt/deny location. Callbacks copy only a
+/// bounded scalar notice/reason, no profile/SSID/IE payloads, native calls or logging.
+/// One cooperative deadline includes teardown; it cannot interrupt native calls or prove
+/// RF cancellation. No retry, cache read, elevation or hidden runtime/worker is created.
+/// Never call from a native notification callback or DllMain. Teardown failures are
+/// visible; if both unregister/close fail, callback state is retained
+/// until process exit instead of freeing potentially live memory. Other OSes Unsupported.
+#[cfg(feature = "wifiScan")]
+pub fn requestWindowsWifiScanAndWait(
+    timeout: Duration,
+    nativeInterfaceGuid: &str,
+) -> io::Result<windowsScanObservation> {
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(windows)]
+    {
+        crate::platform::windows::wifi::requestScanAndWait(deadline, nativeInterfaceGuid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (deadline, nativeInterfaceGuid);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native Wi-Fi scan observation requires Windows",
+        ))
+    }
+}

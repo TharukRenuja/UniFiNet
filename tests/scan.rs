@@ -1,6 +1,7 @@
 #![cfg(feature = "wifiScan")]
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
+use unifinet::system::wifi::requestWindowsWifiScanAndWait;
 use unifinet::system::wifi::{
     requestMacosWifiScan, requestNetworkManagerWifiScan, requestWifiScan, requestWindowsWifiScan,
     scanMacosWifiNetworks, wifiScanTarget,
@@ -8,6 +9,12 @@ use unifinet::system::wifi::{
 #[test]
 fn invalidScanDeadlinesNeverSubmit() {
     for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            requestWindowsWifiScanAndWait(timeout, "01234567-89ab-cdef-0123-456789abcdef")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(
             requestMacosWifiScan(timeout, "en0").unwrap_err().kind(),
             io::ErrorKind::InvalidInput
@@ -325,5 +332,42 @@ fn nativeMacosScanResults() {
         "nativeNetworks={}; copiedNetworks={}; identities omitted",
         snapshot.receipt.returnedNetworkCount,
         snapshot.records.len()
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn windowsScanObservationIsUnsupported() {
+    assert_eq!(
+        requestWindowsWifiScanAndWait(
+            Duration::from_secs(1),
+            "01234567-89ab-cdef-0123-456789abcdef"
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+#[cfg(windows)]
+#[test]
+#[ignore = "explicit active Native Wi-Fi RF scan and ACM notification observation"]
+fn nativeWindowsScanObservation() {
+    use unifinet::system::wifi::{readWifiRadioState, wifiRadioSnapshot};
+    let wifiRadioSnapshot::windowsInterfaces { interfaces } =
+        readWifiRadioState(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("wrong provider");
+    };
+    let target = interfaces
+        .first()
+        .expect("explicit RF gate requires a native Wi-Fi interface");
+    let result =
+        requestWindowsWifiScanAndWait(Duration::from_secs(15), &target.nativeGuid).unwrap();
+    assert!(
+        result.receipt.nativeInterfaceGuid == target.nativeGuid,
+        "native scan receipt target mismatch"
+    );
+    println!(
+        "request acknowledged and scan-complete notification observed; identity omitted; causal attribution unverified"
     );
 }

@@ -25,4 +25,13 @@ _Static_assert(wlan_intf_opcode_current_connection == 7, "connection opcode");
 _Static_assert(ERROR_INVALID_STATE == 5023, "native invalid-state code");
 // Compile-only signature check; main never calls this RF operation.
 DWORD checkScanApi(HANDLE handle, const GUID *guid) { return WlanScan(handle, guid, NULL, NULL, NULL); }
+_Static_assert(sizeof(WLAN_REASON_CODE) == 4, "scan-failure reason size");
+_Static_assert(sizeof(WLAN_NOTIFICATION_DATA) == 40, "notification ABI size");
+_Static_assert(offsetof(WLAN_NOTIFICATION_DATA, InterfaceGuid) == 8, "notification GUID offset");
+_Static_assert(offsetof(WLAN_NOTIFICATION_DATA, dwDataSize) == 24, "notification payload size offset");
+_Static_assert(offsetof(WLAN_NOTIFICATION_DATA, pData) == 32, "notification payload pointer offset");
+_Static_assert(WLAN_NOTIFICATION_SOURCE_ACM == 8, "ACM source code");
+_Static_assert(wlan_notification_acm_scan_complete == 7 && wlan_notification_acm_scan_fail == 8 && wlan_notification_acm_interface_removal == 14, "notification codes");
+VOID CALLBACK checkScanCallback(PWLAN_NOTIFICATION_DATA data, PVOID context) { (void)data; (void)context; }
+DWORD checkNotificationApi(HANDLE handle) { return WlanRegisterNotification(handle, WLAN_NOTIFICATION_SOURCE_ACM, FALSE, checkScanCallback, NULL, NULL, NULL); }
 int main(void) { return 0; }
