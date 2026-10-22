@@ -51,11 +51,12 @@ fn validate(spec: &addressSpec) -> io::Result<()> {
     }
     Ok(())
 }
-/// Add without replacement. Native source selection/prefix routes may change; no profile or
+/// Add a runtime address. Linux/Windows reject duplicates natively; macOS preflights them. Native source selection/prefix routes may change; no profile or
 /// DHCP operation is requested. Infinite native lifetime is requested, not reboot persistence.
 /// No retry, elevation or rollback. A late/error outcome can follow an attempted mutation;
 /// inspect networkChangeError and never retry blindly. Host bits are preserved.
-/// Linux and Windows creation supported; macOS currently returns Unsupported.
+/// macOS preflight is not atomic: a concurrent alias can be updated by its native ioctl.
+/// The host must coordinate writers. No exclusive ownership is established.
 /// Interface indices are reusable, and successful submission does not establish ownership.
 pub fn addInterfaceAddress(timeout: Duration, spec: &addressSpec) -> io::Result<addressReceipt> {
     let deadline = Instant::now()
@@ -85,6 +86,18 @@ pub fn addInterfaceAddress(timeout: Duration, spec: &addressSpec) -> io::Result<
         crate::platform::windows::addressChanges::addAddress(
             deadline,
             interfaceLuid,
+            spec.address,
+            spec.prefixLength,
+        )?;
+        return Ok(addressReceipt {
+            requested: spec.clone(),
+        });
+    }
+    #[cfg(target_os = "macos")]
+    if let addressTarget::macos { ref interfaceName } = spec.target {
+        crate::platform::macos::addressChanges::addAddress(
+            deadline,
+            interfaceName,
             spec.address,
             spec.prefixLength,
         )?;

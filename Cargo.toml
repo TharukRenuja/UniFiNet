@@ -6,7 +6,7 @@ publish = false
 
 [features]
 default = []
-addressControl = ["interfaceControl"]
+addressControl = ["interfaceControl", "interfaces"]
 routeControl = ["routeInfo", "interfaceControl"]
 interfaceControl = ["dep:netlink-sys", "dep:netlink-packet-core", "dep:netlink-packet-route", "dep:libc", "dep:windows-sys"]
 wifiScan = ["wifiInfo", "objc2-core-wlan?/CoreWLANConstants"]
