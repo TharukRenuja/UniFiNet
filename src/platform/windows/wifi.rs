@@ -331,6 +331,39 @@ mod native {
             }
         }
     }
+    #[cfg(feature = "wifiControl")]
+    pub(crate) fn disconnect(deadline: Instant, target: &str) -> io::Result<()> {
+        let mut attempted = false;
+        let mut acknowledged = false;
+        let result = (|| {
+            let session = openSession(deadline)?;
+            let operation = (|| {
+                let guid = listInterfaces(&session, deadline)?
+                    .into_iter()
+                    .find(|row| row.0.eq_ignore_ascii_case(target))
+                    .map(|row| row.1)
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::NotFound, "Native WLAN interface missing")
+                    })?;
+                remaining(deadline)?;
+                attempted = true;
+                nativeResult(unsafe {
+                    windows_sys::Win32::NetworkManagement::WiFi::WlanDisconnect(
+                        session.0,
+                        &guid,
+                        ptr::null(),
+                    )
+                })?;
+                acknowledged = true;
+                Ok(())
+            })();
+            let handle = session.0;
+            std::mem::forget(session);
+            let cleanup = nativeResult(unsafe { WlanCloseHandle(handle, ptr::null()) });
+            operation.and(cleanup)
+        })();
+        crate::control::finishChange(deadline, result, attempted, acknowledged)
+    }
     #[cfg(feature = "wifiScan")]
     pub(crate) fn requestScan(
         deadline: Instant,
@@ -632,3 +665,6 @@ mod checks {
 
 #[cfg(all(windows, feature = "wifiControl"))]
 pub(crate) use native::connectProfile;
+
+#[cfg(all(windows, feature = "wifiControl"))]
+pub(crate) use native::disconnect;

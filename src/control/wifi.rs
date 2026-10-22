@@ -375,3 +375,65 @@ mod associationErrorChecks {
         assert_eq!(detail.nativeDomain, None);
     }
 }
+
+/// Explicitly request disconnect on one current Windows WLAN interface.
+/// This can interrupt connectivity. It is never invoked implicitly after a timeout.
+/// Native acknowledgement is not a completed-disconnection observation; no retry/rollback.
+pub fn disconnectWindowsWifi(timeout: Duration, nativeInterfaceGuid: &str) -> io::Result<()> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Invalid disconnect deadline")
+        })?;
+    if nativeInterfaceGuid.len() != 36
+        || nativeInterfaceGuid
+            .bytes()
+            .enumerate()
+            .any(|(index, byte)| {
+                if matches!(index, 8 | 13 | 18 | 23) {
+                    byte != b'-'
+                } else {
+                    !byte.is_ascii_hexdigit()
+                }
+            })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid native interface GUID",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        return crate::platform::windows::wifi::disconnect(deadline, nativeInterfaceGuid);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows WLAN disconnect unavailable",
+        ))
+    }
+}
+#[cfg(test)]
+mod disconnectChecks {
+    use super::*;
+    #[test]
+    fn invalidTargetAndBudgetNeverSubmit() {
+        for target in ["", "invalid", "00000000-0000-0000-0000-00000000000g"] {
+            assert_eq!(
+                disconnectWindowsWifi(Duration::from_secs(1), target)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        assert_eq!(
+            disconnectWindowsWifi(Duration::ZERO, "00000000-0000-0000-0000-000000000001")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
