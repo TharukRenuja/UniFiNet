@@ -1,5 +1,6 @@
 //! Explicit native route keys, without persistence, replacement or route ownership inference.
 #![allow(non_snake_case)]
+use super::nativeAddress::address;
 use crate::{
     control::{
         finishChange,
@@ -22,25 +23,8 @@ use windows_sys::Win32::{
         },
         Ndis::NET_LUID_LH,
     },
-    Networking::WinSock::{AF_INET, AF_INET6, MIB_IPPROTO_NETMGMT, SOCKADDR_INET},
+    Networking::WinSock::MIB_IPPROTO_NETMGMT,
 };
-fn address(value: IpAddr, index: u32) -> SOCKADDR_INET {
-    let mut result = SOCKADDR_INET::default();
-    match value {
-        IpAddr::V4(value) => {
-            result.Ipv4.sin_family = AF_INET;
-            result.Ipv4.sin_addr.S_un.S_addr = u32::from_ne_bytes(value.octets());
-        }
-        IpAddr::V6(value) => {
-            result.Ipv6.sin6_family = AF_INET6;
-            result.Ipv6.sin6_addr.u.Byte = value.octets();
-            if value.is_unicast_link_local() {
-                result.Ipv6.Anonymous.sin6_scope_id = index;
-            }
-        }
-    }
-    result
-}
 // Native storage must remain live/initialized; avoid materializing native BOOLEAN fields.
 unsafe fn fillRow(row: *mut MIB_IPFORWARD_ROW2, index: u32, route: &routeSpec) -> io::Result<()> {
     let routeChangeContext::windows {
@@ -123,6 +107,7 @@ pub(crate) fn changeRoute(
 }
 #[cfg(test)]
 mod checks {
+    use windows_sys::Win32::Networking::WinSock::{AF_INET,AF_INET6};
     use super::*;
     #[test]
     fn prefixNextHopAndLinkLocalZoneUseNativeKeys() {

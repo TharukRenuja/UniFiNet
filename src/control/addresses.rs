@@ -55,7 +55,7 @@ fn validate(spec: &addressSpec) -> io::Result<()> {
 /// DHCP operation is requested. Infinite native lifetime is requested, not reboot persistence.
 /// No retry, elevation or rollback. A late/error outcome can follow an attempted mutation;
 /// inspect networkChangeError and never retry blindly. Host bits are preserved.
-/// Linux currently supported; Windows/macOS adapters remain pending and return Unsupported.
+/// Linux and Windows creation supported; macOS currently returns Unsupported.
 /// Interface indices are reusable, and successful submission does not establish ownership.
 pub fn addInterfaceAddress(timeout: Duration, spec: &addressSpec) -> io::Result<addressReceipt> {
     let deadline = Instant::now()
@@ -73,6 +73,18 @@ pub fn addInterfaceAddress(timeout: Duration, spec: &addressSpec) -> io::Result<
         crate::platform::linux::addressChanges::addAddress(
             deadline,
             interfaceIndex,
+            spec.address,
+            spec.prefixLength,
+        )?;
+        return Ok(addressReceipt {
+            requested: spec.clone(),
+        });
+    }
+    #[cfg(windows)]
+    if let addressTarget::windows { interfaceLuid } = spec.target {
+        crate::platform::windows::addressChanges::addAddress(
+            deadline,
+            interfaceLuid,
             spec.address,
             spec.prefixLength,
         )?;

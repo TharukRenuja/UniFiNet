@@ -52,3 +52,10 @@ pub(crate) mod configure;
 
 #[cfg(feature = "routeControl")]
 pub(crate) mod changes;
+
+#[cfg(any(feature = "routeControl", feature = "addressControl"))]
+#[path = "native-address.rs"]
+mod nativeAddress;
+#[cfg(feature = "addressControl")]
+#[path = "address-changes.rs"]
+pub(crate) mod addressChanges;
