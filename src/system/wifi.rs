@@ -484,3 +484,42 @@ pub fn listMacosWifiCache(
     super::timeout::remaining(deadline)?;
     result
 }
+
+/// Core Location native authorization status; not an effective Wi-Fi permission verdict.
+#[cfg(feature = "wifiAccess")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum macosLocationAuthorization {
+    notDetermined,
+    restricted,
+    denied,
+    authorizedAlways,
+    authorizedWhenInUse,
+    unknown(i32),
+}
+#[cfg(feature = "wifiAccess")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct macosWifiLocationAccess {
+    pub servicesEnabled: bool,
+    pub authorization: macosLocationAuthorization,
+}
+/// Optional one-shot current-process location status without coordinates, permission
+/// requests, manager/delegate creation, tracking or Wi-Fi data queries. Use a worker:
+/// native calls are synchronous, sequential and only cooperatively deadline-bounded.
+/// A snapshot is not an authorization token or proof of effective/future Wi-Fi access,
+/// app foreground state or precise accuracy. Unknown status codes remain explicit.
+/// Uses the compatibility class status getter; live GUI hosts should prefer their
+/// manager delegate's current status. Other OSes are Unsupported for this provider.
+#[cfg(feature = "wifiAccess")]
+pub fn readMacosWifiLocationAccess(timeout: Duration) -> io::Result<macosWifiLocationAccess> {
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(target_os = "macos")]
+    let result = crate::platform::macos::access::readLocationAccess(deadline);
+    #[cfg(not(target_os = "macos"))]
+    let result = Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Core Location status inspection requires macOS",
+    ));
+    super::timeout::remaining(deadline)?;
+    result
+}

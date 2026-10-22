@@ -137,3 +137,7 @@ mod windowsWifiChecks;
 #[cfg(all(test, feature = "wifiInfo", not(target_os = "macos")))]
 #[path = "macos/wifi.rs"]
 mod macosWifiChecks;
+
+#[cfg(all(test, feature = "wifiAccess", not(target_os = "macos")))]
+#[path = "macos/access.rs"]
+mod macosAccessChecks;

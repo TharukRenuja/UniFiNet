@@ -124,7 +124,7 @@ fn copyNetwork(
         .map(|value| copyUnits(value, 17))
         .transpose()?;
     let bssid = decodeBssid(bssidUnits.as_deref())?;
-    // shortcut: withhold alternate identity-bearing data until independent native authorization is available.
+    // shortcut: withhold alternate identity-bearing data until effective access and revocation are verified.
     let informationElementsWithheld = !canReadIes(ssid.as_deref(), bssid);
     let informationElements = if informationElementsWithheld {
         None

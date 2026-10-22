@@ -44,3 +44,6 @@ pub(crate) use proxies::readProxyConfiguration;
 
 #[cfg(feature = "wifiInfo")]
 pub(crate) mod wifi;
+
+#[cfg(feature = "wifiAccess")]
+pub(crate) mod access;
