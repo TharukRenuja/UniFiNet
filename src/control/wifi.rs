@@ -20,14 +20,18 @@ pub(crate) fn numbered(path: &str, prefix: &str) -> bool {
         !value.is_empty() && value.len() <= 20 && value.bytes().all(|value| value.is_ascii_digit())
     })
 }
-pub(crate) fn validate(request: &networkManagerProfileRequest) -> io::Result<()> {
-    let owner = request.nativeOwner.strip_prefix(':').is_some_and(|value| {
+pub(crate) fn validOwner(value: &str) -> bool {
+    let owner = value.strip_prefix(':').is_some_and(|value| {
         value.len() <= 128
             && value.split('.').count() >= 2
             && value
                 .split('.')
                 .all(|part| !part.is_empty() && part.bytes().all(|value| value.is_ascii_digit()))
     });
+    owner
+}
+pub(crate) fn validate(request: &networkManagerProfileRequest) -> io::Result<()> {
+    let owner = validOwner(&request.nativeOwner);
     if !owner
         || !numbered(
             &request.profilePath,
@@ -501,5 +505,72 @@ mod disassociationChecks {
                 .kind(),
             io::ErrorKind::InvalidInput
         );
+    }
+}
+
+/// Explicit deactivation of a pinned native active-connection object, not device shutdown.
+/// Acknowledgement does not confirm completed disconnection. No profile deletion or retry.
+pub fn deactivateNetworkManagerConnection(
+    timeout: Duration,
+    target: &networkManagerProfileReceipt,
+) -> io::Result<()> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Invalid deactivation deadline")
+        })?;
+    if !validOwner(&target.nativeOwner)
+        || !numbered(
+            &target.activeConnectionPath,
+            "/org/freedesktop/NetworkManager/ActiveConnection/",
+        )
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid active connection target",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return crate::platform::linux::wifiChanges::deactivate(deadline, target);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "NetworkManager deactivation unavailable",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod deactivationChecks {
+    use super::*;
+    #[test]
+    fn invalidTargetNeverSubmits() {
+        for (owner, path) in [
+            (
+                "org.freedesktop.NetworkManager",
+                "/org/freedesktop/NetworkManager/ActiveConnection/9",
+            ),
+            (":1.7", "/"),
+            (
+                ":1.7",
+                "/org/freedesktop/NetworkManager/ActiveConnection/notNumeric",
+            ),
+        ] {
+            let target = networkManagerProfileReceipt {
+                nativeOwner: owner.into(),
+                activeConnectionPath: path.into(),
+            };
+            assert_eq!(
+                deactivateNetworkManagerConnection(Duration::from_secs(1), &target)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
     }
 }

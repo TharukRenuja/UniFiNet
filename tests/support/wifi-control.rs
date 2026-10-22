@@ -19,6 +19,19 @@ struct fixture {
 }
 #[zbus::interface(name = "org.freedesktop.NetworkManager")]
 impl fixture {
+    #[zbus(name = "DeactivateConnection")]
+    fn deactivateConnection(&self, path: zbus::zvariant::ObjectPath<'_>) -> zbus::fdo::Result<()> {
+        assert_eq!(
+            path.as_str(),
+            "/org/freedesktop/NetworkManager/ActiveConnection/9"
+        );
+        if self.deny {
+            Err(zbus::fdo::Error::AccessDenied("private detail".into()))
+        } else {
+            Ok(())
+        }
+    }
+
     #[zbus(name = "ActivateConnection")]
     fn activateConnection(
         &self,
@@ -107,6 +120,20 @@ fn privateActivationEvidence() {
             assert!(!format!("{error:?}").contains("private native detail"));
         } else {
             assert!(result.unwrap().activeConnectionPath.ends_with("/9"));
+        }
+        let target = networkManagerProfileReceipt {
+            nativeOwner: request.nativeOwner.clone(),
+            activeConnectionPath: "/org/freedesktop/NetworkManager/ActiveConnection/9".into(),
+        };
+        let result = run(
+            Instant::now() + Duration::from_secs(2),
+            profileOperation::deactivate(&target),
+            std::future::ready(Ok(client.inner().clone())),
+        );
+        if deny {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        } else {
+            assert_eq!(result.unwrap(), target);
         }
         assert!(
             service
