@@ -9,4 +9,11 @@ _Static_assert(offsetof(WLAN_PHY_RADIO_STATE, dot11SoftwareRadioState) == 4, "so
 _Static_assert(offsetof(WLAN_PHY_RADIO_STATE, dot11HardwareRadioState) == 8, "hardware state offset");
 _Static_assert(dot11_radio_state_on == 1 && dot11_radio_state_off == 2 && dot11_radio_state_unknown == 0, "native radio values");
 _Static_assert(wlan_intf_opcode_radio_state == 4, "native radio opcode");
+_Static_assert(sizeof(WLAN_BSS_ENTRY) == 360, "BSS ABI size");
+_Static_assert(offsetof(WLAN_BSS_LIST, wlanBssEntries) == 8, "BSS list alignment");
+_Static_assert(offsetof(WLAN_BSS_ENTRY, bInRegDomain) == 64, "native BOOLEAN offset");
+_Static_assert(sizeof(((WLAN_BSS_ENTRY *)0)->bInRegDomain) == 1, "native BOOLEAN size");
+_Static_assert(offsetof(WLAN_BSS_ENTRY, ulIeOffset) == 352, "BSS IE relative offset field");
+_Static_assert(offsetof(WLAN_BSS_ENTRY, ulIeSize) == 356, "BSS IE size field");
+_Static_assert(sizeof(WLAN_RATE_SET) == 256, "native rate-set storage size");
 int main(void) { return 0; }

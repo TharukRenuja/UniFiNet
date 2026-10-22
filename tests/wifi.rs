@@ -2,8 +2,9 @@
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
 use unifinet::system::wifi::{
-    listNetworkManagerAccessPoints, listNetworkManagerWifiDevices, readNetworkManagerRadioState,
-    readWifiRadioState, wifiRadioSnapshot, windowsWifiInterface,
+    listCachedWifiNetworks, listNetworkManagerAccessPoints, listNetworkManagerWifiDevices,
+    listWindowsWifiBss, readNetworkManagerRadioState, readWifiRadioState, wifiRadioSnapshot,
+    windowsWifiInterface,
 };
 #[test]
 fn invalidRadioDeadlines() {
@@ -13,6 +14,16 @@ fn invalidRadioDeadlines() {
         (Duration::from_secs(1), 0),
         (Duration::from_secs(1), 1025),
     ] {
+        assert_eq!(
+            listCachedWifiNetworks(timeout, maxRecords)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            listWindowsWifiBss(timeout, maxRecords).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(
             listNetworkManagerAccessPoints(timeout, maxRecords)
                 .unwrap_err()
@@ -152,7 +163,10 @@ fn nativeWifiDeviceRead() {
 #[test]
 #[ignore = "explicit sensitive ordinary-user cached Wi-Fi read; count-only output"]
 fn nativeWifiCacheRead() {
-    let snapshot = listNetworkManagerAccessPoints(Duration::from_secs(5), 1024).unwrap();
+    let snapshot = listCachedWifiNetworks(Duration::from_secs(5), 1024).unwrap();
+    let unifinet::system::wifi::wifiNetworkSnapshot::networkManager(snapshot) = snapshot else {
+        panic!("wrong native provider")
+    };
     assert_eq!(snapshot.provider, "networkManager");
     assert!(snapshot.records.len() <= 1024);
     for record in &snapshot.records {
@@ -163,5 +177,45 @@ fn nativeWifiCacheRead() {
     println!(
         "cachedRecords={}; identities omitted; no requested scan",
         snapshot.records.len()
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn windowsBssIsExplicitlyUnsupported() {
+    assert_eq!(
+        listWindowsWifiBss(Duration::from_secs(1), 1)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+#[cfg(windows)]
+#[test]
+#[ignore = "explicit sensitive Native Wi-Fi BSS read; OS may prompt for location"]
+fn nativeWindowsBssRead() {
+    let snapshot = listCachedWifiNetworks(Duration::from_secs(5), 1024).unwrap();
+    let unifinet::system::wifi::wifiNetworkSnapshot::windowsNative(snapshot) = snapshot else {
+        panic!("wrong native provider")
+    };
+    assert!(snapshot.records.len() <= 1024);
+    for record in &snapshot.records {
+        assert!(record.ssid.len() <= 32);
+        assert!(record.informationElements.len() <= 2324);
+    }
+    println!(
+        "BSS records={}; identities and IE content omitted",
+        snapshot.records.len()
+    );
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+#[test]
+fn cachedNetworkProviderUnsupportedIsExplicit() {
+    assert_eq!(
+        listCachedWifiNetworks(Duration::from_secs(1), 1)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
     );
 }

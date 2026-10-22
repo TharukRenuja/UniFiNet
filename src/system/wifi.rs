@@ -288,3 +288,117 @@ pub fn listNetworkManagerAccessPoints(
     super::timeout::remaining(deadline)?;
     result
 }
+
+/// Untrusted native beacon/probe-response observation. This is not an association,
+/// authenticated identity, current-presence or security-policy assertion.
+#[derive(Clone, PartialEq, Eq)]
+pub struct windowsBssRecord {
+    pub nativeInterfaceGuid: String,
+    pub ssid: Vec<u8>,
+    pub bssid: [u8; 6],
+    pub nativePhyId: u32,
+    pub nativeBssType: i32,
+    pub nativePhyType: i32,
+    pub rssiDbm: i32,
+    pub signalQualityPercent: u32,
+    /// Raw native BOOLEAN byte; nonzero is true, with driver fallback semantics.
+    pub nativeInRegDomain: u8,
+    /// Beacon interval in 1024-microsecond time units.
+    pub beaconPeriodTu: u16,
+    pub nativeBeaconTimestamp: u64,
+    /// Received-frame host timestamp, 100ns intervals since 1601-01-01.
+    pub hostTimestampFiletime100ns: u64,
+    pub nativeCapabilityInformation: u16,
+    /// Raw kHz field; not valid for frequency-hopping PHYs.
+    pub nativeCenterFrequencyKhz: u32,
+    /// Raw reported rate-set length; the rate array is not copied/interpreted.
+    pub nativeRateSetLength: u32,
+    /// Bounded opaque beacon information elements, not validated IEEE TLVs.
+    /// May contain private identifiers; callers must validate before parsing or storing.
+    pub informationElements: Vec<u8>,
+}
+impl std::fmt::Debug for windowsBssRecord {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("windowsBssRecord")
+            .field("identityAndInformationElements", &"<redacted>")
+            .field("nativePhyType", &self.nativePhyType)
+            .field("rssiDbm", &self.rssiDbm)
+            .field("signalQualityPercent", &self.signalQualityPercent)
+            .finish()
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+pub struct windowsBssSnapshot {
+    pub records: Vec<windowsBssRecord>,
+    pub truncated: bool,
+}
+impl std::fmt::Debug for windowsBssSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("windowsBssSnapshot")
+            .field("recordCount", &self.records.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+/// Explicit Native Wi-Fi BSS cache read; can cause the OS location-consent prompt.
+/// Call in ordinary-user context after a relevant user action. Native access-denied,
+/// radio-off/service errors remain errors; no elevation, scan, connect or profile calls.
+/// Bounds: 1..=1024 copied records, 1024 interfaces, 4096 BSS rows per native table,
+/// 16MiB/table and aggregate, 32 SSID bytes and 2324 IE bytes/record, after allocation.
+/// The deadline is cooperative; use a worker. Other OSes are Unsupported.
+pub fn listWindowsWifiBss(timeout: Duration, maxRecords: usize) -> io::Result<windowsBssSnapshot> {
+    if !(1..=1024).contains(&maxRecords) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "BSS query needs 1..=1024 records",
+        ));
+    }
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(windows)]
+    let result = crate::platform::windows::wifi::listBss(deadline, maxRecords);
+    #[cfg(not(windows))]
+    let result = Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Native Wi-Fi BSS inspection requires Windows",
+    ));
+    super::timeout::remaining(deadline)?;
+    result
+}
+/// Native scopes remain explicit instead of inventing equivalent timestamps or security fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum wifiNetworkSnapshot {
+    networkManager(networkManagerAccessPointSnapshot),
+    windowsNative(windowsBssSnapshot),
+}
+/// Explicit sensitive cached-network inspection. Linux selects NetworkManager, Windows
+/// Native Wi-Fi (which may prompt for location). Does not request a scan. macOS is Unsupported.
+/// Use a worker and handle native denial; raw fields remain sensitive despite Debug redaction.
+pub fn listCachedWifiNetworks(
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<wifiNetworkSnapshot> {
+    #[cfg(target_os = "linux")]
+    let result = listNetworkManagerAccessPoints(timeout, maxRecords)
+        .map(wifiNetworkSnapshot::networkManager);
+    #[cfg(windows)]
+    let result = listWindowsWifiBss(timeout, maxRecords).map(wifiNetworkSnapshot::windowsNative);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let result = {
+        if !(1..=1024).contains(&maxRecords) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Cached Wi-Fi query needs 1..=1024 records",
+            ));
+        }
+        let deadline = radioDeadline(timeout)?;
+        super::timeout::remaining(deadline)?;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Cached Wi-Fi inspection is unavailable",
+        ))
+    };
+    result
+}

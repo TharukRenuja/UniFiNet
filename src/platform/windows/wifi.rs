@@ -1,7 +1,9 @@
-//! Native Wi-Fi radio queries; no profiles, association identities or location requests.
+//! Native Wi-Fi radio and explicit sensitive BSS queries; no profile or scan/control calls.
 #![allow(non_snake_case, non_camel_case_types)]
 use crate::system::wifi::{wifiRadioState, windowsWifiPhy};
 use std::io;
+#[path = "bss.rs"]
+mod bss;
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -53,15 +55,16 @@ mod native {
     use super::*;
     use crate::system::{
         timeout::remaining,
-        wifi::{wifiRadioSnapshot, windowsWifiInterface},
+        wifi::{wifiRadioSnapshot, windowsBssSnapshot, windowsWifiInterface},
     };
     use std::{ffi::c_void, ptr, time::Instant};
     use windows_sys::Win32::{
         Foundation::HANDLE,
         NetworkManagement::WiFi::{
-            WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WLAN_PHY_RADIO_STATE, WLAN_RADIO_STATE,
-            WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle,
-            WlanQueryInterface, wlan_intf_opcode_radio_state,
+            WLAN_BSS_LIST, WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WLAN_PHY_RADIO_STATE,
+            WLAN_RADIO_STATE, WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory,
+            WlanGetNetworkBssList, WlanOpenHandle, WlanQueryInterface, dot11_BSS_type_any,
+            wlan_intf_opcode_radio_state,
         },
     };
     const _: () = {
@@ -96,7 +99,7 @@ mod native {
             Err(io::Error::from_raw_os_error(status as i32))
         }
     }
-    pub(crate) fn readRadio(deadline: Instant) -> io::Result<wifiRadioSnapshot> {
+    fn openSession(deadline: Instant) -> io::Result<ownedSession> {
         remaining(deadline)?;
         let mut handle = ptr::null_mut();
         let mut version = 0;
@@ -109,13 +112,20 @@ mod native {
         if version & 0xffff < 2 {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Native Wi-Fi API version does not support radio query",
+                "Native Wi-Fi API version 2 is required",
             ));
         }
+        Ok(session)
+    }
+    fn listInterfaces(
+        session: &ownedSession,
+        deadline: Instant,
+    ) -> io::Result<Vec<(String, windows_sys::core::GUID, i32)>> {
+        remaining(deadline)?;
         let mut pointer: *mut WLAN_INTERFACE_INFO_LIST = ptr::null_mut();
         let status = unsafe { WlanEnumInterfaces(session.0, ptr::null(), &mut pointer) };
-        let allocation = ownedMemory(pointer.cast());
         nativeResult(status)?;
+        let allocation = ownedMemory(pointer.cast());
         remaining(deadline)?;
         if allocation.0.is_null() {
             return Err(invalid("Native Wi-Fi returned a null interface list"));
@@ -123,7 +133,7 @@ mod native {
         // The OS owns the returned allocation contract; the count cap bounds our copy.
         let count = interfaceCount(unsafe { (*pointer).dwNumberOfItems })?;
         let rows = unsafe { ptr::addr_of!((*pointer).InterfaceInfo).cast::<WLAN_INTERFACE_INFO>() };
-        let mut interfaces: Vec<windowsWifiInterface> = Vec::with_capacity(count);
+        let mut interfaces: Vec<(String, windows_sys::core::GUID, i32)> = Vec::with_capacity(count);
         for index in 0..count {
             remaining(deadline)?;
             let row = unsafe { rows.add(index).read() };
@@ -142,9 +152,18 @@ mod native {
                 guid.data4[6],
                 guid.data4[7]
             );
-            if interfaces.iter().any(|item| item.nativeGuid == nativeGuid) {
+            if interfaces.iter().any(|item| item.0 == nativeGuid) {
                 return Err(invalid("Duplicate native Wi-Fi interface GUID"));
             }
+            interfaces.push((nativeGuid, guid, row.isState));
+        }
+        Ok(interfaces)
+    }
+    pub(crate) fn readRadio(deadline: Instant) -> io::Result<wifiRadioSnapshot> {
+        let session = openSession(deadline)?;
+        let mut interfaces = Vec::new();
+        for (nativeGuid, guid, nativeState) in listInterfaces(&session, deadline)? {
+            remaining(deadline)?;
             let mut data = ptr::null_mut();
             let mut length = 0;
             let status = unsafe {
@@ -158,8 +177,8 @@ mod native {
                     ptr::null_mut(),
                 )
             };
-            let radioAllocation = ownedMemory(data);
             nativeResult(status)?;
+            let radioAllocation = ownedMemory(data);
             remaining(deadline)?;
             if data.is_null() || !(4..=1024 * 1024).contains(&length) {
                 return Err(invalid("Invalid native Wi-Fi radio allocation"));
@@ -169,16 +188,62 @@ mod native {
             })?;
             interfaces.push(windowsWifiInterface {
                 nativeGuid,
-                nativeState: row.isState,
+                nativeState,
                 phys,
             });
         }
         remaining(deadline)?;
         Ok(wifiRadioSnapshot::windowsInterfaces { interfaces })
     }
+    pub(crate) fn listBss(deadline: Instant, maxRecords: usize) -> io::Result<windowsBssSnapshot> {
+        let session = openSession(deadline)?;
+        let mut records = Vec::new();
+        let mut truncated = false;
+        let mut receivedBytes = 0usize;
+        for (nativeGuid, guid, _) in listInterfaces(&session, deadline)? {
+            remaining(deadline)?;
+            let mut pointer: *mut WLAN_BSS_LIST = ptr::null_mut();
+            let status = unsafe {
+                WlanGetNetworkBssList(
+                    session.0,
+                    &guid,
+                    ptr::null(),
+                    dot11_BSS_type_any,
+                    0,
+                    ptr::null(),
+                    &mut pointer,
+                )
+            };
+            nativeResult(status)?;
+            let allocation = ownedMemory(pointer.cast());
+            remaining(deadline)?;
+            if allocation.0.is_null() {
+                return Err(invalid("Native Wi-Fi returned a null BSS list"));
+            }
+            let total = unsafe { ptr::addr_of!((*pointer).dwTotalSize).read_unaligned() } as usize;
+            if !(8..=16 * 1024 * 1024).contains(&total) {
+                return Err(invalid("Native BSS allocation exceeds byte limit"));
+            }
+            receivedBytes = receivedBytes
+                .checked_add(total)
+                .ok_or_else(|| invalid("Native BSS reply size overflow"))?;
+            if receivedBytes > 16 * 1024 * 1024 {
+                return Err(invalid("Native BSS replies exceed aggregate byte limit"));
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(allocation.0.cast::<u8>(), total) };
+            let (mut batch, more) = bss::decode(bytes, &nativeGuid, maxRecords - records.len())?;
+            records.append(&mut batch);
+            if more {
+                truncated = true;
+                break;
+            }
+        }
+        remaining(deadline)?;
+        Ok(windowsBssSnapshot { records, truncated })
+    }
 }
 #[cfg(windows)]
-pub(crate) use native::readRadio;
+pub(crate) use native::{listBss, readRadio};
 
 #[cfg(test)]
 mod checks {
