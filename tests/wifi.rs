@@ -2,8 +2,8 @@
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
 use unifinet::system::wifi::{
-    listNetworkManagerWifiDevices, readNetworkManagerRadioState, readWifiRadioState,
-    wifiRadioSnapshot, windowsWifiInterface,
+    listNetworkManagerAccessPoints, listNetworkManagerWifiDevices, readNetworkManagerRadioState,
+    readWifiRadioState, wifiRadioSnapshot, windowsWifiInterface,
 };
 #[test]
 fn invalidRadioDeadlines() {
@@ -13,6 +13,12 @@ fn invalidRadioDeadlines() {
         (Duration::from_secs(1), 0),
         (Duration::from_secs(1), 1025),
     ] {
+        assert_eq!(
+            listNetworkManagerAccessPoints(timeout, maxRecords)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(
             listNetworkManagerWifiDevices(timeout, maxRecords)
                 .unwrap_err()
@@ -47,6 +53,12 @@ fn nativeRadioRead() {
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn explicitUnsupportedProvider() {
+    assert_eq!(
+        listNetworkManagerAccessPoints(Duration::from_secs(1), 1)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
     assert_eq!(
         listNetworkManagerWifiDevices(Duration::from_secs(1), 1)
             .unwrap_err()
@@ -133,5 +145,23 @@ fn nativeWifiDeviceRead() {
     println!(
         "wifiDevices={}; passive metadata only",
         snapshot.devices.len()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "explicit sensitive ordinary-user cached Wi-Fi read; count-only output"]
+fn nativeWifiCacheRead() {
+    let snapshot = listNetworkManagerAccessPoints(Duration::from_secs(5), 1024).unwrap();
+    assert_eq!(snapshot.provider, "networkManager");
+    assert!(snapshot.records.len() <= 1024);
+    for record in &snapshot.records {
+        assert!(record.ssid.len() <= 32);
+        assert!(record.signalQualityPercent <= 100);
+        assert!(record.lastSeenBootSeconds >= -1);
+    }
+    println!(
+        "cachedRecords={}; identities omitted; no requested scan",
+        snapshot.records.len()
     );
 }

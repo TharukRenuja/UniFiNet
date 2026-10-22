@@ -171,7 +171,7 @@ fn existingOwnerIsPinnedAcrossReplacementAndLoss() {
             .release_name("org.freedesktop.NetworkManager")
             .unwrap()
     );
-    let (_replacement, replacementCalls) = manager(&bus, false, true, false, Duration::ZERO);
+    let (replacement, replacementCalls) = manager(&bus, false, true, false, Duration::ZERO);
     let state = pinned.radio().unwrap();
     assert!(state.softwareEnabled);
     assert!(!state.hardwareEnabled);
@@ -180,6 +180,7 @@ fn existingOwnerIsPinnedAcrossReplacementAndLoss() {
     original.close().unwrap();
     assert!(pinned.radio().is_err());
     assert_eq!(replacementCalls.load(Ordering::SeqCst), 0);
+    drop(replacement);
 }
 #[test]
 fn nativeDenialAndCooperativeDeadlineRemainErrors() {
@@ -191,7 +192,7 @@ fn nativeDenialAndCooperativeDeadlineRemainErrors() {
         "{error:?}"
     );
     service.close().unwrap();
-    let (_service, calls) = manager(&bus, true, true, false, Duration::from_millis(150));
+    let (service, calls) = manager(&bus, true, true, false, Duration::from_millis(150));
     let mut client = bus.reader(Duration::from_secs(2));
     client.deadline = Instant::now();
     assert_eq!(client.radio().unwrap_err().kind(), io::ErrorKind::TimedOut);
@@ -199,6 +200,7 @@ fn nativeDenialAndCooperativeDeadlineRemainErrors() {
     let mut client = bus.reader(Duration::from_millis(50));
     assert_eq!(client.radio().unwrap_err().kind(), io::ErrorKind::TimedOut);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    drop(service);
 }
 
 struct wrongTypeFixture;
@@ -268,7 +270,7 @@ fn malformedNativeRepliesAndBudgetsAreRejected() {
         io::ErrorKind::InvalidData
     );
     service.close().unwrap();
-    let _service = Builder::address(bus.address.as_str())
+    let service = Builder::address(bus.address.as_str())
         .unwrap()
         .serve_at("/org/freedesktop/NetworkManager", oversizedErrorFixture)
         .unwrap()
@@ -283,6 +285,7 @@ fn malformedNativeRepliesAndBudgetsAreRejected() {
             .kind(),
         io::ErrorKind::InvalidData
     );
+    drop(service);
 }
 
 struct deviceFixture {
@@ -480,10 +483,11 @@ fn invalidInventoryPathsAndDisappearingDevicesFail() {
         io::ErrorKind::InvalidData
     );
     service.close().unwrap();
-    let (_service, _, _) = inventory(&bus, &[], -1);
+    let (service, _, _) = inventory(&bus, &[], -1);
     let empty = bus.reader(Duration::from_secs(2)).devices(2).unwrap();
     assert!(empty.devices.is_empty());
     assert!(!empty.truncated);
+    drop(service);
 }
 #[test]
 fn pathNameAndAggregateLimits() {
@@ -501,7 +505,7 @@ fn pathNameAndAggregateLimits() {
     }
     assert!(validateName("wifi\\377").is_ok());
     let bus = privateBus::new();
-    let (_service, _) = manager(&bus, true, false, false, Duration::ZERO);
+    let (service, _) = manager(&bus, true, false, false, Duration::ZERO);
     let mut client = bus.reader(Duration::from_secs(2));
     client.receivedBytes = 16 * 1024 * 1024;
     assert_eq!(
@@ -522,4 +526,8 @@ fn pathNameAndAggregateLimits() {
         client.checkReply(&message, 1024 * 1024).unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
+    drop(service);
 }
+
+#[path = "access-points.rs"]
+mod accessPointChecks;

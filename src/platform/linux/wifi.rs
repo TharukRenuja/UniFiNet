@@ -1,7 +1,10 @@
 #![allow(non_snake_case, non_camel_case_types)]
 use crate::system::{
     timeout::remaining,
-    wifi::{networkManagerRadioState, networkManagerWifiDevice, networkManagerWifiSnapshot},
+    wifi::{
+        networkManagerAccessPoint, networkManagerAccessPointSnapshot, networkManagerQueryError,
+        networkManagerRadioState, networkManagerWifiDevice, networkManagerWifiSnapshot,
+    },
 };
 use std::{collections::HashSet, io, time::Instant};
 use zbus::{
@@ -113,19 +116,99 @@ impl reader {
             self.property(path, interface, "WirelessHardwareEnabled")?,
         )
     }
-    fn devicePaths(&mut self) -> io::Result<Vec<OwnedObjectPath>> {
+    fn paths(
+        &mut self,
+        path: &str,
+        interface: &str,
+        method: &str,
+    ) -> io::Result<Vec<OwnedObjectPath>> {
         remaining(self.deadline)?;
         let result = self.connection.call_method(
             Some(self.owner.as_str()),
-            "/org/freedesktop/NetworkManager",
-            Some("org.freedesktop.NetworkManager"),
-            "GetDevices",
+            path,
+            Some(interface),
+            method,
             &(),
         );
         let message = self.reply(result, 1024 * 1024)?;
         let paths: Vec<OwnedObjectPath> = message.body().deserialize().map_err(io::Error::other)?;
         validatePaths(&paths)?;
         Ok(paths)
+    }
+    fn devicePaths(&mut self) -> io::Result<Vec<OwnedObjectPath>> {
+        self.paths(
+            "/org/freedesktop/NetworkManager",
+            "org.freedesktop.NetworkManager",
+            "GetDevices",
+        )
+    }
+    fn optionalU32(&mut self, path: &str, interface: &str, name: &str) -> io::Result<Option<u32>> {
+        match self.typed::<u32>(path, interface, name) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => {
+                let missing = matches!(error.get_ref().and_then(|source| source.downcast_ref::<zbus::Error>()),
+                    Some(zbus::Error::MethodError(name, _, _)) if name.as_str() == "org.freedesktop.DBus.Error.UnknownProperty");
+                if missing { Ok(None) } else { Err(error) }
+            }
+        }
+    }
+    fn accessPoints(&mut self, maxRecords: usize) -> io::Result<networkManagerAccessPointSnapshot> {
+        let mut records = Vec::new();
+        let mut truncated = false;
+        'devices: for devicePath in self.devicePaths()? {
+            let device = "org.freedesktop.NetworkManager.Device";
+            if self.typed::<u32>(devicePath.as_str(), device, "DeviceType")? != 2 {
+                continue;
+            }
+            let paths = self.paths(
+                devicePath.as_str(),
+                "org.freedesktop.NetworkManager.Device.Wireless",
+                "GetAllAccessPoints",
+            )?;
+            for path in paths {
+                if records.len() == maxRecords {
+                    truncated = true;
+                    break 'devices;
+                }
+                let interface = "org.freedesktop.NetworkManager.AccessPoint";
+                let path = path.as_str();
+                let ssid: Vec<u8> = self.typed(path, interface, "Ssid")?;
+                if ssid.len() > 32 {
+                    return Err(invalid("Cached SSID exceeds 32 bytes"));
+                }
+                let bssid = decodeBssid(&self.typed::<String>(path, interface, "HwAddress")?)?;
+                let signalQualityPercent: u8 = self.typed(path, interface, "Strength")?;
+                if signalQualityPercent > 100 {
+                    return Err(invalid("Invalid cached signal quality"));
+                }
+                let lastSeenBootSeconds: i32 = self.typed(path, interface, "LastSeen")?;
+                if lastSeenBootSeconds < -1 {
+                    return Err(invalid("Invalid cached last-seen timestamp"));
+                }
+                records.push(networkManagerAccessPoint {
+                    nativeDevicePath: devicePath.as_str().to_owned(),
+                    nativeObjectPath: path.to_owned(),
+                    ssid,
+                    bssid,
+                    signalQualityPercent,
+                    lastSeenBootSeconds,
+                    frequencyMhz: self.typed(path, interface, "Frequency")?,
+                    maxBitrateKbps: self.typed(path, interface, "MaxBitrate")?,
+                    bandwidthMhz: self.optionalU32(path, interface, "Bandwidth")?,
+                    nativeMode: self.typed(path, interface, "Mode")?,
+                    nativeFlags: self.typed(path, interface, "Flags")?,
+                    nativeWpaFlags: self.typed(path, interface, "WpaFlags")?,
+                    nativeRsnFlags: self.typed(path, interface, "RsnFlags")?,
+                });
+            }
+        }
+        remaining(self.deadline)?;
+        Ok(networkManagerAccessPointSnapshot {
+            provider: "networkManager",
+            nativeOwner: self.owner.as_str().to_owned(),
+            records,
+            truncated,
+        })
     }
     fn devices(&mut self, maxRecords: usize) -> io::Result<networkManagerWifiSnapshot> {
         let mut devices = Vec::new();
@@ -175,7 +258,7 @@ fn validateName(name: &str) -> io::Result<()> {
 }
 fn validatePaths(paths: &[OwnedObjectPath]) -> io::Result<()> {
     if paths.len() > 4096 {
-        return Err(invalid("NetworkManager device count exceeds 4096"));
+        return Err(invalid("NetworkManager path count exceeds 4096"));
     }
     let mut seen = HashSet::new();
     for path in paths {
@@ -194,6 +277,71 @@ pub(crate) fn listDevices(
     maxRecords: usize,
 ) -> io::Result<networkManagerWifiSnapshot> {
     reader::connect(deadline)?.devices(maxRecords)
+}
+
+fn decodeBssid(value: &str) -> io::Result<Option<[u8; 6]>> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if value.len() != 17 || !value.is_ascii() {
+        return Err(invalid("Invalid cached BSSID format"));
+    }
+    let mut address = [0; 6];
+    let parts: Vec<_> = value.split(':').collect();
+    if parts.len() != 6 {
+        return Err(invalid("Invalid cached BSSID components"));
+    }
+    for (output, part) in address.iter_mut().zip(parts) {
+        if part.len() != 2 || !part.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(invalid("Invalid cached BSSID component"));
+        }
+        *output = u8::from_str_radix(part, 16).map_err(|_| invalid("Invalid cached BSSID byte"))?;
+    }
+    Ok(Some(address))
+}
+fn cachedError(error: io::Error) -> io::Error {
+    let mut detail = networkManagerQueryError {
+        nativeErrorName: None,
+        nativeOsError: error.raw_os_error(),
+    };
+    let mut source: Option<&(dyn std::error::Error + 'static)> =
+        error.get_ref().map(|inner| inner as _);
+    for _ in 0..8 {
+        let Some(current) = source else {
+            break;
+        };
+        if let Some(native) = current.downcast_ref::<zbus::Error>() {
+            if let zbus::Error::MethodError(name, _, _) = native {
+                detail.nativeErrorName = Some(name.as_str().to_owned());
+                break;
+            }
+        }
+        if let Some(native) = current.downcast_ref::<zbus::fdo::Error>() {
+            if let zbus::fdo::Error::ZBus(inner) = native {
+                source = Some(inner);
+                continue;
+            }
+            detail.nativeErrorName = Some(zbus::DBusError::name(native).as_str().to_owned());
+            break;
+        }
+        if let Some(native) = current.downcast_ref::<io::Error>() {
+            detail.nativeOsError = native.raw_os_error().or(detail.nativeOsError);
+        }
+        // zbus wraps native I/O in Arc, whose error source skips the inner io::Error itself.
+        if let Some(zbus::Error::InputOutput(native)) = current.downcast_ref::<zbus::Error>() {
+            detail.nativeOsError = native.raw_os_error().or(detail.nativeOsError);
+        }
+        source = current.source();
+    }
+    io::Error::new(error.kind(), detail)
+}
+pub(crate) fn listAccessPoints(
+    deadline: Instant,
+    maxRecords: usize,
+) -> io::Result<networkManagerAccessPointSnapshot> {
+    reader::connect(deadline)
+        .and_then(|mut reader| reader.accessPoints(maxRecords))
+        .map_err(cachedError)
 }
 
 #[cfg(test)]

@@ -185,3 +185,106 @@ pub fn listNetworkManagerWifiDevices(
     super::timeout::remaining(deadline)?;
     result
 }
+
+/// Cached access-point data as reported by NetworkManager, not proof of current presence,
+/// a completed connection, safe security configuration or authenticated radio identity.
+#[derive(Clone, PartialEq, Eq)]
+pub struct networkManagerAccessPoint {
+    pub nativeDevicePath: String,
+    pub nativeObjectPath: String,
+    /// Raw 0..=32 bytes; no UTF-8 conversion. Empty may mean the name is unknown.
+    pub ssid: Vec<u8>,
+    /// Empty native BSSID becomes None; all-zero native addresses stay explicit Some.
+    pub bssid: Option<[u8; 6]>,
+    pub frequencyMhz: u32,
+    /// Native signal quality, 0..=100 percent; not RSSI dBm.
+    pub signalQualityPercent: u8,
+    pub maxBitrateKbps: u32,
+    /// Announced channel bandwidth; None only for native UnknownProperty on older NM.
+    pub bandwidthMhz: Option<u32>,
+    pub nativeMode: u32,
+    pub nativeFlags: u32,
+    pub nativeWpaFlags: u32,
+    pub nativeRsnFlags: u32,
+    /// CLOCK_BOOTTIME seconds; -1 means never seen in scan results.
+    pub lastSeenBootSeconds: i32,
+}
+impl std::fmt::Debug for networkManagerAccessPoint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("networkManagerAccessPoint")
+            .field("identity", &"<redacted>")
+            .field("frequencyMhz", &self.frequencyMhz)
+            .field("signalQualityPercent", &self.signalQualityPercent)
+            .field("maxBitrateKbps", &self.maxBitrateKbps)
+            .field("bandwidthMhz", &self.bandwidthMhz)
+            .field("nativeMode", &self.nativeMode)
+            .field("nativeFlags", &self.nativeFlags)
+            .field("nativeWpaFlags", &self.nativeWpaFlags)
+            .field("nativeRsnFlags", &self.nativeRsnFlags)
+            .field("lastSeenBootSeconds", &self.lastSeenBootSeconds)
+            .finish()
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+pub struct networkManagerAccessPointSnapshot {
+    pub provider: &'static str,
+    /// Unique peer within this bus lifetime; paths are not durable hardware identities.
+    pub nativeOwner: String,
+    pub records: Vec<networkManagerAccessPoint>,
+    pub truncated: bool,
+}
+impl std::fmt::Debug for networkManagerAccessPointSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("networkManagerAccessPointSnapshot")
+            .field("provider", &self.provider)
+            .field("recordCount", &self.records.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+/// Sanitized cached-network failure. Native error names/OS codes are retained without
+/// keeping provider messages or their raw reply, which can expose network identities.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerQueryError {
+    pub nativeErrorName: Option<String>,
+    pub nativeOsError: Option<i32>,
+}
+impl std::fmt::Display for networkManagerQueryError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("NetworkManager cached-network query failed")
+    }
+}
+impl std::error::Error for networkManagerQueryError {}
+
+/// Explicit sensitive read of existing ordinary Wi-Fi device caches, without RequestScan.
+/// Reads no saved profiles/passwords and makes no association or radio changes. Use an
+/// ordinary-user worker: sequential calls are not atomic and the deadline is cooperative.
+/// SSIDs/BSSIDs remain raw public data; Debug redaction is not encryption or zeroization.
+/// 1..=1024 records, 4096 paths per list, 1MiB per path reply, 4096 bytes per property and
+/// 16MiB aggregate replies, checked after native receipt. Native failures fail the result.
+/// Provider failures use sanitized networkManagerQueryError sources with names/codes only.
+/// Validation and expired deadlines remain local errors.
+/// Other OSes are Unsupported for this explicit provider; they have different privacy APIs.
+pub fn listNetworkManagerAccessPoints(
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<networkManagerAccessPointSnapshot> {
+    if !(1..=1024).contains(&maxRecords) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Cached Wi-Fi query needs 1..=1024 records",
+        ));
+    }
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(target_os = "linux")]
+    let result = crate::platform::linux::wifi::listAccessPoints(deadline, maxRecords);
+    #[cfg(not(target_os = "linux"))]
+    let result = Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "NetworkManager cached Wi-Fi inspection requires Linux",
+    ));
+    super::timeout::remaining(deadline)?;
+    result
+}
