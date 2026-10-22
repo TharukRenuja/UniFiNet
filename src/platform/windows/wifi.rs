@@ -257,6 +257,80 @@ mod native {
         remaining(deadline)?;
         Ok(windowsWifiLinkSnapshot { links, truncated })
     }
+    #[cfg(feature = "wifiControl")]
+    fn profileParameters(
+        profile: &[u16],
+    ) -> windows_sys::Win32::NetworkManagement::WiFi::WLAN_CONNECTION_PARAMETERS {
+        use windows_sys::Win32::NetworkManagement::WiFi::*;
+        let mut value = WLAN_CONNECTION_PARAMETERS::default();
+        value.wlanConnectionMode = wlan_connection_mode_profile;
+        value.strProfile = profile.as_ptr();
+        value.dot11BssType = dot11_BSS_type_infrastructure;
+        value
+    }
+    #[cfg(all(test, feature = "wifiControl"))]
+    #[test]
+    fn profileRequestFields() {
+        let profile = vec![116u16, 0];
+        let value = profileParameters(&profile);
+        assert_eq!(value.strProfile, profile.as_ptr());
+        assert_eq!(value.wlanConnectionMode, 0);
+        assert_eq!(value.dot11BssType, 1);
+        assert_eq!(value.dwFlags, 0);
+        assert!(value.pDot11Ssid.is_null() && value.pDesiredBssidList.is_null());
+    }
+    #[cfg(feature = "wifiControl")]
+    pub(crate) fn connectProfile(
+        deadline: Instant,
+        request: &crate::control::wifi::windowsProfileRequest,
+    ) -> io::Result<crate::control::wifi::windowsProfileReceipt> {
+        use windows_sys::Win32::NetworkManagement::WiFi::WlanConnect;
+        let mut attempted = false;
+        let mut acknowledged = false;
+        let result = (|| {
+            let session = openSession(deadline)?;
+            let operation = (|| {
+                let target = request.nativeInterfaceGuid.to_ascii_lowercase();
+                let guid = listInterfaces(&session, deadline)?
+                    .into_iter()
+                    .find(|row| row.0 == target)
+                    .map(|row| row.1)
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::NotFound, "Native WLAN interface missing")
+                    })?;
+                let profile: Vec<u16> = request.profileName.encode_utf16().chain(Some(0)).collect();
+                let parameters = profileParameters(&profile);
+                remaining(deadline)?;
+                attempted = true;
+                nativeResult(unsafe { WlanConnect(session.0, &guid, &parameters, ptr::null()) })?;
+                acknowledged = true;
+
+                Ok(crate::control::wifi::windowsProfileReceipt {
+                    nativeInterfaceGuid: target,
+                })
+            })();
+            let handle = session.0;
+            std::mem::forget(session);
+            let cleanup = nativeResult(unsafe { WlanCloseHandle(handle, ptr::null()) });
+            match operation {
+                Ok(receipt) => {
+                    cleanup?;
+                    Ok(receipt)
+                }
+                Err(error) => Err(error),
+            }
+        })();
+        match result {
+            Ok(receipt) => {
+                crate::control::finishChange(deadline, Ok(()), attempted, acknowledged)?;
+                Ok(receipt)
+            }
+            Err(error) => {
+                crate::control::finishChange(deadline, Err(error), attempted, acknowledged)?;
+                unreachable!()
+            }
+        }
+    }
     #[cfg(feature = "wifiScan")]
     pub(crate) fn requestScan(
         deadline: Instant,
@@ -555,3 +629,6 @@ mod checks {
         assert!(interfaceCount(1025).is_err());
     }
 }
+
+#[cfg(all(windows, feature = "wifiControl"))]
+pub(crate) use native::connectProfile;

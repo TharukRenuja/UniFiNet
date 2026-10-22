@@ -107,3 +107,82 @@ mod checks {
         );
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct windowsProfileRequest {
+    pub nativeInterfaceGuid: String,
+    pub profileName: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct windowsProfileReceipt {
+    pub nativeInterfaceGuid: String,
+}
+pub(crate) fn validateWindows(request: &windowsProfileRequest) -> io::Result<()> {
+    let guid = &request.nativeInterfaceGuid;
+    if guid.len() != 36
+        || guid.bytes().enumerate().any(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte != b'-'
+            } else {
+                !byte.is_ascii_hexdigit()
+            }
+        })
+        || request.profileName.is_empty()
+        || request.profileName.encode_utf16().count() > 255
+        || request.profileName.contains('\0')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid explicit Windows profile target",
+        ));
+    }
+    Ok(())
+}
+/// Submit an existing native WLAN profile. Acknowledgement is not connection completion.
+/// Native profile permissions apply; no XML/credential read, profile creation or retry.
+/// Deadline cannot cancel a native request. This can replace an active connection.
+pub fn connectWindowsProfile(
+    timeout: Duration,
+    request: &windowsProfileRequest,
+) -> io::Result<windowsProfileReceipt> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Invalid connection deadline")
+        })?;
+    validateWindows(request)?;
+    #[cfg(windows)]
+    {
+        return crate::platform::windows::wifi::connectProfile(deadline, request);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows WLAN connection unavailable",
+        ))
+    }
+}
+#[cfg(test)]
+mod windowsChecks {
+    use super::*;
+    #[test]
+    fn rejectsMalformedNativeProfile() {
+        let request = windowsProfileRequest {
+            nativeInterfaceGuid: "00000000-0000-0000-0000-000000000001".into(),
+            profileName: "test".into(),
+        };
+        validateWindows(&request).unwrap();
+        for name in ["".into(), "bad\0profile".into(), "x".repeat(256)] {
+            assert!(
+                validateWindows(&windowsProfileRequest {
+                    profileName: name,
+                    ..request.clone()
+                })
+                .is_err()
+            );
+        }
+    }
+}
