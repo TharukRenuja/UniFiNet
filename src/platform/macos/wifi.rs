@@ -373,3 +373,173 @@ fn nativeInterfaces(
 mod scan;
 #[cfg(all(target_os = "macos", feature = "wifiScan"))]
 pub(crate) use scan::{requestScan, scanNetworks};
+
+#[cfg(feature = "wifiControl")]
+fn associationCandidate(
+    request: &crate::control::wifi::macosAssociationRequest,
+    ssid: Option<&[u8]>,
+    bssid: Option<[u8; 6]>,
+    supports: bool,
+    alreadySelected: bool,
+) -> io::Result<bool> {
+    if ssid != Some(request.ssid.as_slice()) || bssid != Some(request.bssid) {
+        return Ok(false);
+    }
+    if !supports {
+        return Err(invalid("Native network security differs"));
+    }
+    if alreadySelected {
+        return Err(invalid("Ambiguous native network"));
+    }
+    Ok(true)
+}
+#[cfg(all(test, feature = "wifiControl"))]
+mod associationChecks {
+    use super::*;
+    #[test]
+    fn refusesAmbiguityAndNeverMatchesMissingIdentity() {
+        let request = crate::control::wifi::macosAssociationRequest {
+            interfaceName: "en0".into(),
+            ssid: vec![0, 255],
+            bssid: [2, 1, 2, 3, 4, 5],
+            security: crate::control::wifi::macosPersonalSecurity::open,
+        };
+        assert!(
+            associationCandidate(
+                &request,
+                Some(&request.ssid),
+                Some(request.bssid),
+                true,
+                false
+            )
+            .unwrap()
+        );
+        assert!(!associationCandidate(&request, None, Some(request.bssid), true, false).unwrap());
+        assert!(!associationCandidate(&request, Some(&request.ssid), None, true, false).unwrap());
+        assert!(
+            !associationCandidate(
+                &request,
+                Some(b"different"),
+                Some(request.bssid),
+                true,
+                false
+            )
+            .unwrap()
+        );
+        assert!(
+            associationCandidate(
+                &request,
+                Some(&request.ssid),
+                Some(request.bssid),
+                false,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            associationCandidate(
+                &request,
+                Some(&request.ssid),
+                Some(request.bssid),
+                true,
+                true
+            )
+            .is_err()
+        );
+    }
+}
+#[cfg(all(target_os = "macos", feature = "wifiControl"))]
+pub(crate) fn associate(
+    deadline: std::time::Instant,
+    request: &crate::control::wifi::macosAssociationRequest,
+    password: Option<&str>,
+) -> io::Result<()> {
+    use crate::{
+        control::wifi::{finishMacosAssociation, macosPersonalSecurity},
+        system::timeout::remaining,
+    };
+    use objc2_core_wlan::CWSecurity;
+    let mut nativeDomain = None;
+    let mut nativeCode = None;
+    let mut attempted = false;
+    let mut acknowledged = false;
+    let result = objc2::rc::autoreleasepool(|_| {
+        let interfaces = nativeInterfaces(deadline)?;
+        let count = interfaceCount(interfaces.count())?;
+        let mut selected = None;
+        for index in 0..count {
+            remaining(deadline)?;
+            let interface = interfaces.objectAtIndex(index);
+            let name = unsafe { interface.interfaceName() }
+                .ok_or_else(|| invalid("Missing native interface name"))?;
+            if decodeName(&copyUnits(&name, 255)?)? != request.interfaceName {
+                continue;
+            }
+            if selected.is_some() {
+                return Err(invalid("Ambiguous native interface"));
+            }
+            selected = Some(interface);
+        }
+        let interface = selected
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Native interface not found"))?;
+        let cache = unsafe { interface.cachedScanResults() }
+            .ok_or_else(|| io::Error::other("Native network cache unavailable"))?;
+        if cache.count() > 4096 {
+            return Err(invalid("Native network cache exceeds bound"));
+        }
+        let security = match request.security {
+            macosPersonalSecurity::open => CWSecurity::None,
+            macosPersonalSecurity::wpa2Personal => CWSecurity::WPA2Personal,
+            macosPersonalSecurity::wpa3Personal => CWSecurity::WPA3Personal,
+        };
+        let mut selected = None;
+        let mut copied = 0usize;
+        for network in cache.iter() {
+            remaining(deadline)?;
+            let ssid = unsafe { network.ssidData() };
+            let ssid = copyData(ssid.as_deref(), 32, &mut copied)?;
+            let bssid = unsafe { network.bssid() };
+            let units = bssid
+                .as_ref()
+                .map(|value| copyUnits(value, 17))
+                .transpose()?;
+            let bssid = decodeBssid(units.as_deref())?;
+            if !associationCandidate(
+                request,
+                ssid.as_deref(),
+                bssid,
+                unsafe { network.supportsSecurity(security) },
+                selected.is_some(),
+            )? {
+                continue;
+            }
+            selected = Some(network);
+        }
+        let network = selected.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "Exact cached network unavailable")
+        })?;
+        let password = password.map(objc2_foundation::NSString::from_str);
+        remaining(deadline)?;
+        attempted = true;
+        unsafe { interface.associateToNetwork_password_error(&network, password.as_deref()) }
+            .map_err(|error| {
+                // Do not export localized descriptions or userInfo containing credentials/identifiers.
+                nativeCode = Some(error.code() as i64);
+                let domain = error.domain();
+                nativeDomain = copyUnits(&domain, 256)
+                    .ok()
+                    .and_then(|units| String::from_utf16(&units).ok());
+                io::Error::other("Native association failed")
+            })?;
+        acknowledged = true;
+        Ok(())
+    });
+    finishMacosAssociation(
+        deadline,
+        result,
+        attempted,
+        acknowledged,
+        nativeDomain,
+        nativeCode,
+    )
+}

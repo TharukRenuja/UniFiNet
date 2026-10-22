@@ -186,3 +186,192 @@ mod windowsChecks {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum macosPersonalSecurity {
+    open,
+    wpa2Personal,
+    wpa3Personal,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct macosAssociationRequest {
+    pub interfaceName: String,
+    pub ssid: Vec<u8>,
+    pub bssid: [u8; 6],
+    pub security: macosPersonalSecurity,
+}
+pub(crate) fn validateMacos(
+    request: &macosAssociationRequest,
+    password: Option<&str>,
+) -> io::Result<()> {
+    let credential = match request.security {
+        macosPersonalSecurity::open => password.is_none(),
+        macosPersonalSecurity::wpa2Personal => password.is_some_and(|value| {
+            !value.contains('\0')
+                && ((8..=63).contains(&value.len()) && value.is_ascii()
+                    || value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        }),
+        macosPersonalSecurity::wpa3Personal => {
+            password.is_some_and(|value| !value.contains('\0') && (1..=63).contains(&value.len()))
+        }
+    };
+    if !credential
+        || request.interfaceName.is_empty()
+        || request.interfaceName.len() > 255
+        || request.interfaceName.contains('\0')
+        || request.ssid.is_empty()
+        || request.ssid.len() > 32
+        || request.bssid == [0; 6]
+        || request.bssid[0] & 1 != 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid explicit association target or credential",
+        ));
+    }
+    Ok(())
+}
+/// Associate to one exact cached native network. No active scan or security downgrade.
+/// Password is borrowed separately and excluded from receipts/errors. Native NSString/framework
+/// copies are not guaranteed zeroized. This may replace the current association and prompt
+/// for native administrator approval. Synchronous call cannot be cancelled by deadline;
+/// acknowledgement means native association result, not IP/Internet readiness. No rollback.
+pub fn associateMacosNetwork(
+    timeout: Duration,
+    request: &macosAssociationRequest,
+    password: Option<&str>,
+) -> io::Result<()> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Invalid association deadline")
+        })?;
+    validateMacos(request, password)?;
+    #[cfg(target_os = "macos")]
+    {
+        return crate::platform::macos::wifi::associate(deadline, request, password);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "CoreWLAN association unavailable",
+        ))
+    }
+}
+#[cfg(test)]
+mod macosChecks {
+    use super::*;
+    #[test]
+    fn credentialsAndExactIdentityBoundaries() {
+        let mut request = macosAssociationRequest {
+            interfaceName: "en0".into(),
+            ssid: vec![0, 255],
+            bssid: [2, 1, 2, 3, 4, 5],
+            security: macosPersonalSecurity::open,
+        };
+        validateMacos(&request, None).unwrap();
+        assert!(validateMacos(&request, Some("secret")).is_err());
+        request.security = macosPersonalSecurity::wpa2Personal;
+        assert!(validateMacos(&request, Some("short")).is_err());
+        validateMacos(&request, Some("testpass")).unwrap();
+        request.bssid[0] = 1;
+        assert!(validateMacos(&request, Some("testpass")).is_err());
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct macosAssociationError {
+    pub submissionAttempted: bool,
+    pub nativeAcknowledged: bool,
+    pub nativeDomain: Option<String>,
+    pub nativeCode: Option<i64>,
+}
+impl std::fmt::Display for macosAssociationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Native association failed or exceeded its deadline")
+    }
+}
+impl std::error::Error for macosAssociationError {}
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn finishMacosAssociation(
+    deadline: Instant,
+    result: io::Result<()>,
+    attempted: bool,
+    acknowledged: bool,
+    domain: Option<String>,
+    code: Option<i64>,
+) -> io::Result<()> {
+    let expired = Instant::now() >= deadline;
+    if result.is_ok() && !expired {
+        return Ok(());
+    }
+    let kind = if expired {
+        io::ErrorKind::TimedOut
+    } else {
+        result
+            .as_ref()
+            .err()
+            .map_or(io::ErrorKind::Other, io::Error::kind)
+    };
+    let domain = domain.filter(|value| {
+        !value.is_empty()
+            && value.len() <= 256
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    });
+    Err(io::Error::new(
+        kind,
+        macosAssociationError {
+            submissionAttempted: attempted,
+            nativeAcknowledged: acknowledged,
+            nativeDomain: domain,
+            nativeCode: code,
+        },
+    ))
+}
+#[cfg(test)]
+mod associationErrorChecks {
+    use super::*;
+    #[test]
+    fn lateNativeDomainAndPrivacy() {
+        let error = finishMacosAssociation(
+            Instant::now(),
+            Err(io::Error::other("private password text")),
+            true,
+            false,
+            Some("CWErrorDomain".into()),
+            Some(7),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        let detail = error
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<macosAssociationError>()
+            .unwrap();
+        assert_eq!(detail.nativeDomain.as_deref(), Some("CWErrorDomain"));
+        assert_eq!(detail.nativeCode, Some(7));
+        assert!(detail.submissionAttempted);
+        assert!(!format!("{error:?}").contains("password"));
+        let error = finishMacosAssociation(
+            Instant::now(),
+            Ok(()),
+            true,
+            true,
+            Some("bad domain text".into()),
+            None,
+        )
+        .unwrap_err();
+        let detail = error
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<macosAssociationError>()
+            .unwrap();
+        assert!(detail.nativeAcknowledged);
+        assert_eq!(detail.nativeDomain, None);
+    }
+}
