@@ -17,6 +17,8 @@ _Static_assert(IpPrefixOriginManual == 1 && IpSuffixOriginManual == 1, "manual o
 void checkApi(void) {
     VOID (WINAPI *initialize)(PMIB_UNICASTIPADDRESS_ROW) = InitializeUnicastIpAddressEntry;
     DWORD (WINAPI *create)(const MIB_UNICASTIPADDRESS_ROW *) = CreateUnicastIpAddressEntry;
-    (void)initialize; (void)create;
+    DWORD (WINAPI *get)(PMIB_UNICASTIPADDRESS_ROW) = GetUnicastIpAddressEntry;
+    DWORD (WINAPI *remove)(const MIB_UNICASTIPADDRESS_ROW *) = DeleteUnicastIpAddressEntry;
+    (void)initialize; (void)create; (void)get; (void)remove;
 }
 int main(void) { return 0; }

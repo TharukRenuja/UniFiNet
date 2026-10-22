@@ -111,9 +111,74 @@ pub fn addInterfaceAddress(timeout: Duration, spec: &addressSpec) -> io::Result<
         "Native address target not implemented on this platform",
     ))
 }
+/// Remove one matching manual infinite-lifetime address (currently Windows only).
+/// Prefix/origin/lifetime checks happen before deletion and race other writers.
+/// Native deletion keys are address and interface, not prefix or origin. Caller must
+/// coordinate writers and authorize the target; this is not an ownership proof or CAS.
+/// No DHCP/profile changes, retry or rollback; acknowledgement is not a future-state guarantee.
+pub fn removeInterfaceAddress(timeout: Duration, spec: &addressSpec) -> io::Result<addressReceipt> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid address operation timeout",
+            )
+        })?;
+    validate(spec)?;
+    #[cfg(windows)]
+    if let addressTarget::windows { interfaceLuid } = spec.target {
+        crate::platform::windows::addressChanges::removeAddress(
+            deadline,
+            interfaceLuid,
+            spec.address,
+            spec.prefixLength,
+        )?;
+        return Ok(addressReceipt {
+            requested: spec.clone(),
+        });
+    }
+    let _ = deadline;
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Native address removal not implemented for this target",
+    ))
+}
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn removalValidatesBeforeDispatch() {
+        let spec = addressSpec {
+            target: addressTarget::windows { interfaceLuid: 0 },
+            address: "192.0.2.17".parse().unwrap(),
+            prefixLength: 24,
+        };
+        assert_eq!(
+            removeInterfaceAddress(Duration::from_secs(1), &spec)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        let spec = addressSpec {
+            target: addressTarget::windows { interfaceLuid: 1 },
+            ..spec
+        };
+        assert_eq!(
+            removeInterfaceAddress(Duration::ZERO, &spec)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            removeInterfaceAddress(Duration::from_secs(1), &spec)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
     #[test]
     fn hostBitsAndBoundaries() {
         for (address, max) in [("192.0.2.17", 32), ("2001:db8::17", 128)] {
