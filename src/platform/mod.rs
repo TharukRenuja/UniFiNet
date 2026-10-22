@@ -4,6 +4,7 @@
         feature = "interfaceControl",
         feature = "interfaces",
         feature = "systemDns",
+        feature = "dnsControl",
         feature = "socketInfo",
         feature = "processInfo",
         feature = "neighborInfo",

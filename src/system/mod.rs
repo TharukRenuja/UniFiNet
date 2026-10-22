@@ -11,6 +11,7 @@ pub mod sockets;
 
 #[cfg(any(
     feature = "interfaceControl",
+    all(feature = "dnsControl", target_os = "linux"),
     feature = "socketInfo",
     feature = "neighborInfo",
     feature = "routeInfo",
