@@ -48,12 +48,39 @@ fn request(name: &str, address: IpAddr, prefix: u8, index: u32) -> io::Result<Ve
     }
     Ok(bytes)
 }
+fn maskMatches(bytes: &[u8], prefix: u8) -> bool {
+    usize::from(prefix) <= bytes.len() * 8
+        && (0..bytes.len() * 8)
+            .all(|bit| (bytes[bit / 8] & (1 << (7 - bit % 8)) != 0) == (bit < usize::from(prefix)))
+}
+fn ipv6Removable(flags: i32, valid: u32, preferred: u32) -> bool {
+    flags & !2 == 0 && valid == u32::MAX && preferred == u32::MAX
+}
 #[cfg(target_os = "macos")]
 pub(crate) fn addAddress(
     deadline: std::time::Instant,
     name: &str,
     address: IpAddr,
     prefix: u8,
+) -> io::Result<()> {
+    changeAddress(deadline, name, address, prefix, false)
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn removeAddress(
+    deadline: std::time::Instant,
+    name: &str,
+    address: IpAddr,
+    prefix: u8,
+) -> io::Result<()> {
+    changeAddress(deadline, name, address, prefix, true)
+}
+#[cfg(target_os = "macos")]
+fn changeAddress(
+    deadline: std::time::Instant,
+    name: &str,
+    address: IpAddr,
+    prefix: u8,
+    remove: bool,
 ) -> io::Result<()> {
     use crate::{control::finishChange, system::timeout::remaining};
     use std::{
@@ -80,14 +107,19 @@ pub(crate) fn addAddress(
                 "Incomplete native address preflight",
             ));
         }
-        if snapshot
+        let count = snapshot
             .records
             .iter()
-            .any(|row| row.name == name && row.address == address)
-        {
+            .filter(|row| row.name == name && row.index == Some(index) && row.address == address)
+            .count();
+        if (!remove && count > 0) || (remove && count != 1) {
             return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "Native address already exists",
+                if remove {
+                    io::ErrorKind::NotFound
+                } else {
+                    io::ErrorKind::AlreadyExists
+                },
+                "Native address presence preflight refused request",
             ));
         }
         drop(snapshot);
@@ -112,8 +144,63 @@ pub(crate) fn addAddress(
                 "Native interface changed during preflight",
             ));
         }
-        // Darwin _IOW: input bit + request size + group i + operation 26.
-        let operation = 0x80000000u64 | ((bytes.len() as u64) << 16) | (u64::from(b'i') << 8) | 26;
+        let operation = if remove {
+            let size = if address.is_ipv4() {
+                std::mem::size_of::<libc::ifreq>()
+            } else {
+                std::mem::size_of::<libc::in6_ifreq>()
+            };
+            let mut base = vec![0u8; size];
+            let copied = if address.is_ipv4() { 32 } else { 44 };
+            base[..copied].copy_from_slice(&bytes[..copied]);
+            let query = |number: u64| -> io::Result<Vec<u8>> {
+                remaining(deadline)?;
+                let mut output = base.clone();
+                let operation =
+                    0xc0000000u64 | ((size as u64) << 16) | (u64::from(b'i') << 8) | number;
+                if unsafe {
+                    libc::ioctl(
+                        socket.as_raw_fd(),
+                        operation as libc::c_ulong,
+                        output.as_mut_ptr(),
+                    )
+                } < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(output)
+            };
+            let mask = query(37)?;
+            let maskBytes = if address.is_ipv4() {
+                &mask[20..24]
+            } else {
+                &mask[24..40]
+            };
+            if !maskMatches(maskBytes, prefix) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Native address prefix differs",
+                ));
+            }
+            if address.is_ipv6() {
+                let flags = query(73)?;
+                let flags = i32::from_ne_bytes(flags[16..20].try_into().unwrap());
+                let lifetime = query(81)?;
+                let valid = u32::from_ne_bytes(lifetime[32..36].try_into().unwrap());
+                let preferred = u32::from_ne_bytes(lifetime[36..40].try_into().unwrap());
+                if !ipv6Removable(flags, valid, preferred) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Unsupported native IPv6 address policy",
+                    ));
+                }
+            }
+            bytes = base;
+            0x80000000u64 | ((size as u64) << 16) | (u64::from(b'i') << 8) | 25
+        } else {
+            0x80000000u64 | ((bytes.len() as u64) << 16) | (u64::from(b'i') << 8) | 26
+        };
+        remaining(deadline)?;
         attempted = true;
         if unsafe {
             libc::ioctl(
@@ -133,6 +220,20 @@ pub(crate) fn addAddress(
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn deletionMaskAndPolicyGuards() {
+        assert!(maskMatches(&[255, 255, 255, 0], 24));
+        assert!(!maskMatches(&[255, 255, 254, 0], 24));
+        assert!(!maskMatches(&[255, 255, 255, 1], 24));
+        assert!(!maskMatches(&[0; 4], 33));
+        assert!(ipv6Removable(0, u32::MAX, u32::MAX));
+        assert!(ipv6Removable(2, u32::MAX, u32::MAX));
+        for flags in [1, 4, 8, 16, 32, 64, 128, 256, 512, 1024] {
+            assert!(!ipv6Removable(flags, u32::MAX, u32::MAX));
+        }
+        assert!(!ipv6Removable(0, 3600, u32::MAX));
+        assert!(!ipv6Removable(0, u32::MAX, 3600));
+    }
     #[test]
     fn masksHostAddressesAndNativeLifetimes() {
         for (text, max, maskStart, size) in

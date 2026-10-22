@@ -19,4 +19,8 @@ _Static_assert(offsetof(struct in6_addrlifetime,ia6t_vltime)==16,"valid lifetime
 _Static_assert(offsetof(struct in6_addrlifetime,ia6t_pltime)==20,"preferred lifetime offset");
 _Static_assert(SIOCAIFADDR==0x8040691aUL,"IPv4 ioctl");
 _Static_assert(SIOCAIFADDR_IN6==0x8080691aUL,"IPv6 ioctl");
+_Static_assert(SIOCDIFADDR == (0x80000000UL | (sizeof(struct ifreq)<<16) | 0x6919), "IPv4 delete ioctl");
+_Static_assert(SIOCDIFADDR_IN6 == (0x80000000UL | (sizeof(struct in6_ifreq)<<16) | 0x6919), "IPv6 delete ioctl");
+_Static_assert(offsetof(struct in6_ifreq,ifr_ifru)==16,"IPv6 query union offset");
+_Static_assert(IN6_IFF_TENTATIVE==2,"tentative flag");
 int main(void) {return 0;}

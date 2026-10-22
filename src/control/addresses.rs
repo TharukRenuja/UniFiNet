@@ -111,7 +111,9 @@ pub fn addInterfaceAddress(timeout: Duration, spec: &addressSpec) -> io::Result<
         "Native address target not implemented on this platform",
     ))
 }
-/// Remove one matching simple infinite-lifetime address (Linux and Windows).
+/// Remove one matching native address with provider-specific preflight guards.
+/// macOS IPv4 checks presence/prefix; it has no creator/lifetime evidence.
+/// macOS IPv6 also requires known manual flags and infinite lifetimes.
 /// Linux refuses primary IPv4 deletion with observed same-prefix secondary addresses.
 /// Native shape checks happen before deletion and race other writers.
 /// Windows deletion keys exclude prefix/origin; Linux submits local/address/prefix selectors. Caller must
@@ -145,6 +147,18 @@ pub fn removeInterfaceAddress(timeout: Duration, spec: &addressSpec) -> io::Resu
         crate::platform::windows::addressChanges::removeAddress(
             deadline,
             interfaceLuid,
+            spec.address,
+            spec.prefixLength,
+        )?;
+        return Ok(addressReceipt {
+            requested: spec.clone(),
+        });
+    }
+    #[cfg(target_os = "macos")]
+    if let addressTarget::macos { ref interfaceName } = spec.target {
+        crate::platform::macos::addressChanges::removeAddress(
+            deadline,
+            interfaceName,
             spec.address,
             spec.prefixLength,
         )?;
