@@ -2,9 +2,9 @@
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
 use unifinet::system::wifi::{
-    listCachedWifiNetworks, listNetworkManagerAccessPoints, listNetworkManagerWifiDevices,
-    listWindowsWifiBss, readNetworkManagerRadioState, readWifiRadioState, wifiRadioSnapshot,
-    windowsWifiInterface,
+    listCachedWifiNetworks, listMacosWifiCache, listNetworkManagerAccessPoints,
+    listNetworkManagerWifiDevices, listWindowsWifiBss, readNetworkManagerRadioState,
+    readWifiRadioState, wifiRadioSnapshot, windowsWifiInterface,
 };
 #[test]
 fn invalidRadioDeadlines() {
@@ -14,6 +14,10 @@ fn invalidRadioDeadlines() {
         (Duration::from_secs(1), 0),
         (Duration::from_secs(1), 1025),
     ] {
+        assert_eq!(
+            listMacosWifiCache(timeout, maxRecords).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(
             listCachedWifiNetworks(timeout, maxRecords)
                 .unwrap_err()
@@ -209,7 +213,7 @@ fn nativeWindowsBssRead() {
     );
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 #[test]
 fn cachedNetworkProviderUnsupportedIsExplicit() {
     assert_eq!(
@@ -217,5 +221,39 @@ fn cachedNetworkProviderUnsupportedIsExplicit() {
             .unwrap_err()
             .kind(),
         io::ErrorKind::Unsupported
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn coreWlanCacheIsExplicitlyUnsupported() {
+    assert_eq!(
+        listMacosWifiCache(Duration::from_secs(1), 1)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "explicit sensitive CoreWLAN cache read; ordinary signed-user context"]
+fn nativeMacosWifiCacheRead() {
+    let snapshot = listCachedWifiNetworks(Duration::from_secs(5), 1024).unwrap();
+    let unifinet::system::wifi::wifiNetworkSnapshot::coreWlan(snapshot) = snapshot else {
+        panic!("wrong native provider")
+    };
+    assert!(snapshot.records.len() <= 1024);
+    for record in &snapshot.records {
+        assert!(record.ssid.as_ref().is_none_or(|ssid| ssid.len() <= 32));
+        assert!(
+            record
+                .informationElements
+                .as_ref()
+                .is_none_or(|data| data.len() <= 65536)
+        );
+    }
+    println!(
+        "cachedNetworks={}; unavailable identities retained; no requested scan",
+        snapshot.records.len()
     );
 }

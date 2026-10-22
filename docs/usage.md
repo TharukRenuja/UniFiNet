@@ -663,10 +663,20 @@ Use an ordinary-user worker, a cooperative timeout and 1..=1024 output records. 
 
 ### Unified cached Wi-Fi query
 
-`system::wifi::listCachedWifiNetworks(timeout, maxRecords)` selects the native cache provider with `wifiInfo`: NetworkManager on Linux, Native Wi-Fi on Windows. Match `wifiNetworkSnapshot` for provider-specific metadata and time/security semantics. macOS is currently Unsupported. This operation is an explicit sensitive read, not a requested scan or connection.
+`system::wifi::listCachedWifiNetworks(timeout, maxRecords)` selects the native cache provider with `wifiInfo`: NetworkManager on Linux, Native Wi-Fi on Windows. macOS uses CoreWLAN. Match `wifiNetworkSnapshot` for provider-specific metadata and time/security semantics. This operation is an explicit sensitive read, not a requested scan or connection.
 
 Windows can show its location-consent prompt and return access denied. Call from an ordinary-user worker after a relevant user action; the library does not elevate, impersonate, change consent/settings or retry through a privileged account. Native errors, including radio-off/service-unavailable errors, fail the snapshot. The native call is synchronous with a cooperative deadline.
 
 Windows records retain raw SSID bytes, BSSID, interface GUID, driver signal metrics, PHY/type codes, timestamps, capability bits and opaque information-element bytes. Snapshot Debug is count-only; record Debug hides identities and IE contents. These fields remain sensitive raw data; neither redaction nor this library encrypts or erases them. Do not treat cached radio data as authenticated identity, current presence, or a security verdict. Validate IE contents before interpreting them.
 
 The Windows copy is capped at 1024 total records across at most 1024 interfaces, with 4096 native BSS rows per table, 16MiB per BSS table/cumulative BSS replies, 32 SSID bytes and 2324 IE bytes per copied record. Native allocation precedes these checks. Truncation limits copied records, while Windows still returns a full native table. Unknown native type/flag values remain raw. The reported rate-set length is retained but its array is not copied/interpreted pending Windows runtime calibration. Native Windows execution and permission/lifecycle behavior remain unverified.
+
+### macOS cached Wi-Fi observations
+
+`listCachedWifiNetworks` selects CoreWLAN on macOS; `system::wifi::listMacosWifiCache` is also available explicitly. Both read client-vended interface caches without scans, profiles, keychain, association, radio changes or an explicit permission-request API. Use an ordinary-user worker following a relevant user action. The host app owns location consent, signing/sandbox and usage-description setup. Real Mac behavior remains unverified.
+
+A nil cache is an error; an empty set is an empty native cache, without proving nearby-network absence or authorization. SSID bytes and BSSID are optional: unavailable fields do not establish the reason. Some(empty SSID) stays distinct from None. Driver signal/noise, raw channel number/band/width, beacon interval and IBSS response retain their native meaning. No percentage, observation timestamp or security verdict is invented. Native set order is unspecified.
+
+Raw IE data can carry identifiers. The reader deliberately withholds it when SSID is absent/empty or BSSID is absent/all-zero; `informationElementsWithheld` explains that reader decision without claiming denial. Native nil IE data is also None with the flag false. This conservative guard is not independent location-authorization proof and can withhold IEs for an authorized hidden network. No native objects escape the query; returned Rust data remains sensitive. Snapshot Debug is count-only, and record Debug hides identities/IEs while retaining signal metadata.
+
+Limits after native allocation: 1024 interfaces, 4096 native cache objects per interface, 1024 copied records, 255 UTF-16 units per interface name, 32 SSID bytes, 64KiB per IE blob and 16MiB total copied NSData bytes. Errors fail the query; no hard native-allocation or cancellation bound is promised. Unknown channel enum values and raw zero values remain explicit.

@@ -372,9 +372,10 @@ pub fn listWindowsWifiBss(timeout: Duration, maxRecords: usize) -> io::Result<wi
 pub enum wifiNetworkSnapshot {
     networkManager(networkManagerAccessPointSnapshot),
     windowsNative(windowsBssSnapshot),
+    coreWlan(macosWifiCacheSnapshot),
 }
 /// Explicit sensitive cached-network inspection. Linux selects NetworkManager, Windows
-/// Native Wi-Fi (which may prompt for location). Does not request a scan. macOS is Unsupported.
+/// Native Wi-Fi (which may prompt for location), macOS CoreWLAN. Does not request a scan.
 /// Use a worker and handle native denial; raw fields remain sensitive despite Debug redaction.
 pub fn listCachedWifiNetworks(
     timeout: Duration,
@@ -385,7 +386,9 @@ pub fn listCachedWifiNetworks(
         .map(wifiNetworkSnapshot::networkManager);
     #[cfg(windows)]
     let result = listWindowsWifiBss(timeout, maxRecords).map(wifiNetworkSnapshot::windowsNative);
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    let result = listMacosWifiCache(timeout, maxRecords).map(wifiNetworkSnapshot::coreWlan);
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     let result = {
         if !(1..=1024).contains(&maxRecords) {
             return Err(io::Error::new(
@@ -400,5 +403,84 @@ pub fn listCachedWifiNetworks(
             "Cached Wi-Fi inspection is unavailable",
         ))
     };
+    result
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct macosWifiChannel {
+    pub nativeNumber: i64,
+    pub nativeBand: i64,
+    pub nativeWidth: i64,
+}
+/// CoreWLAN cache observation; nil identities are unavailable, without a known cause.
+/// No last-seen timestamp, quality percentage or security verdict is invented.
+#[derive(Clone, PartialEq, Eq)]
+pub struct macosWifiNetwork {
+    pub interfaceName: String,
+    /// None is native nil; Some(empty) is preserved separately from unavailable data.
+    pub ssid: Option<Vec<u8>>,
+    pub bssid: Option<[u8; 6]>,
+    pub channel: Option<macosWifiChannel>,
+    pub rssiDbm: i64,
+    pub noiseDbm: i64,
+    pub beaconIntervalMs: i64,
+    pub reportedIbss: bool,
+    /// Opaque untrusted beacon/probe-response bytes, not validated IEEE TLVs.
+    /// None can be native nil or a library withholding decision; inspect the flag.
+    pub informationElements: Option<Vec<u8>>,
+    /// Library skipped IE access when protected identities were unavailable/placeholders.
+    /// This is a reader decision, not a native authorization-status assertion.
+    pub informationElementsWithheld: bool,
+}
+impl std::fmt::Debug for macosWifiNetwork {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("macosWifiNetwork")
+            .field("identityAndInformationElements", &"<redacted>")
+            .field("rssiDbm", &self.rssiDbm)
+            .field("noiseDbm", &self.noiseDbm)
+            .finish()
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+pub struct macosWifiCacheSnapshot {
+    pub records: Vec<macosWifiNetwork>,
+    pub truncated: bool,
+}
+impl std::fmt::Debug for macosWifiCacheSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("macosWifiCacheSnapshot")
+            .field("recordCount", &self.records.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+/// Explicit sensitive CoreWLAN cache read through client-vended interfaces. Nil cache
+/// is an error; an empty set is empty native cache, not proof of permission or absence.
+/// Location policy may make SSID/BSSID unavailable. No scan, explicit authorization API,
+/// profile, association, keychain or radio change is performed. Host UI owns consent.
+/// Bounds after native allocation: 1024 interfaces/4096 cached objects per interface,
+/// 1..=1024 output records, 32 SSID bytes/64KiB IE bytes each, 16MiB copied NSData total.
+/// Names cap255 UTF-16 units. Deadline is cooperative; use an ordinary-user worker.
+pub fn listMacosWifiCache(
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<macosWifiCacheSnapshot> {
+    if !(1..=1024).contains(&maxRecords) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "CoreWLAN cache query needs 1..=1024 records",
+        ));
+    }
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(target_os = "macos")]
+    let result = crate::platform::macos::wifi::listCache(deadline, maxRecords);
+    #[cfg(not(target_os = "macos"))]
+    let result = Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "CoreWLAN cache inspection requires macOS",
+    ));
+    super::timeout::remaining(deadline)?;
     result
 }

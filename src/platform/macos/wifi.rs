@@ -1,4 +1,4 @@
-//! Passive CoreWLAN client-vended interfaces; never reads SSIDs or calls scan/control APIs.
+//! CoreWLAN client-vended radio inspection and explicit sensitive cache queries; no scan/control.
 #![allow(non_snake_case)]
 use crate::system::wifi::macosWifiPower;
 use std::io;
@@ -29,6 +29,189 @@ fn powerState(reportedOn: bool) -> macosWifiPower {
         macosWifiPower::offOrError
     }
 }
+fn chargeData(length: usize, limit: usize, copiedBytes: &mut usize) -> io::Result<()> {
+    let total = copiedBytes
+        .checked_add(length)
+        .ok_or_else(|| invalid("CoreWLAN copied-data size overflow"))?;
+    if length > limit || total > 16 * 1024 * 1024 {
+        return Err(invalid("CoreWLAN copied-data limit exceeded"));
+    }
+    *copiedBytes = total;
+    Ok(())
+}
+fn cachedCount(count: usize, remainingRecords: usize) -> io::Result<(usize, bool)> {
+    if count > 4096 {
+        return Err(invalid("CoreWLAN cache count exceeds 4096"));
+    }
+    Ok((count.min(remainingRecords), count > remainingRecords))
+}
+fn decodeBssid(units: Option<&[u16]>) -> io::Result<Option<[u8; 6]>> {
+    let Some(units) = units else {
+        return Ok(None);
+    };
+    if units.len() != 17 {
+        return Err(invalid("Invalid CoreWLAN BSSID length"));
+    }
+    let mut address = [0; 6];
+    for index in 0..6 {
+        let offset = index * 3;
+        let digit =
+            |unit: u16| char::from_u32(u32::from(unit)).and_then(|value| value.to_digit(16));
+        let high = digit(units[offset]).ok_or_else(|| invalid("Invalid CoreWLAN BSSID digit"))?;
+        let low =
+            digit(units[offset + 1]).ok_or_else(|| invalid("Invalid CoreWLAN BSSID digit"))?;
+        if index < 5 && units[offset + 2] != u16::from(b':') {
+            return Err(invalid("Invalid CoreWLAN BSSID separator"));
+        }
+        address[index] = ((high << 4) | low) as u8;
+    }
+    Ok(Some(address))
+}
+fn canReadIes(ssid: Option<&[u8]>, bssid: Option<[u8; 6]>) -> bool {
+    ssid.is_some_and(|value| !value.is_empty()) && bssid.is_some_and(|value| value != [0; 6])
+}
+#[cfg(target_os = "macos")]
+fn copyUnits(value: &objc2_foundation::NSString, limit: usize) -> io::Result<Vec<u16>> {
+    let length = value.length();
+    if length > limit {
+        return Err(invalid("CoreWLAN string exceeds copy bound"));
+    }
+    Ok((0..length)
+        .map(|index| value.characterAtIndex(index))
+        .collect())
+}
+#[cfg(target_os = "macos")]
+fn copyData(
+    value: Option<&objc2_foundation::NSData>,
+    limit: usize,
+    copiedBytes: &mut usize,
+) -> io::Result<Option<Vec<u8>>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let length = value.length();
+    chargeData(length, limit, copiedBytes)?;
+    let mut bytes = vec![0; length];
+    if length != 0 {
+        let pointer = std::ptr::NonNull::new(bytes.as_mut_ptr().cast())
+            .ok_or_else(|| invalid("Invalid CoreWLAN copy buffer"))?;
+        // Copy exactly the checked length, avoiding a second unbounded NSData length read.
+        unsafe {
+            value.getBytes_length(pointer, length);
+        }
+    }
+    Ok(Some(bytes))
+}
+#[cfg(target_os = "macos")]
+fn copyNetwork(
+    network: &objc2_core_wlan::CWNetwork,
+    interfaceName: &str,
+    deadline: std::time::Instant,
+    copiedBytes: &mut usize,
+) -> io::Result<crate::system::wifi::macosWifiNetwork> {
+    use crate::system::{
+        timeout::remaining,
+        wifi::{macosWifiChannel, macosWifiNetwork},
+    };
+    remaining(deadline)?;
+    let nativeSsid = unsafe { network.ssidData() };
+    remaining(deadline)?;
+    let ssid = copyData(nativeSsid.as_deref(), 32, copiedBytes)?;
+    let nativeBssid = unsafe { network.bssid() };
+    remaining(deadline)?;
+    let bssidUnits = nativeBssid
+        .as_ref()
+        .map(|value| copyUnits(value, 17))
+        .transpose()?;
+    let bssid = decodeBssid(bssidUnits.as_deref())?;
+    // shortcut: withhold alternate identity-bearing data until independent native authorization is available.
+    let informationElementsWithheld = !canReadIes(ssid.as_deref(), bssid);
+    let informationElements = if informationElementsWithheld {
+        None
+    } else {
+        let nativeIe = unsafe { network.informationElementData() };
+        remaining(deadline)?;
+        copyData(nativeIe.as_deref(), 65536, copiedBytes)?
+    };
+    let nativeChannel = unsafe { network.wlanChannel() };
+    remaining(deadline)?;
+    let channel = nativeChannel.map(|value| macosWifiChannel {
+        nativeNumber: unsafe { value.channelNumber() } as i64,
+        nativeBand: unsafe { value.channelBand() }.0 as i64,
+        nativeWidth: unsafe { value.channelWidth() }.0 as i64,
+    });
+    remaining(deadline)?;
+    let rssiDbm = unsafe { network.rssiValue() } as i64;
+    let noiseDbm = unsafe { network.noiseMeasurement() } as i64;
+    remaining(deadline)?;
+    let beaconIntervalMs = unsafe { network.beaconInterval() } as i64;
+    let reportedIbss = unsafe { network.ibss() };
+    remaining(deadline)?;
+    Ok(macosWifiNetwork {
+        interfaceName: interfaceName.to_owned(),
+        ssid,
+        bssid,
+        channel,
+        rssiDbm,
+        noiseDbm,
+        beaconIntervalMs,
+        reportedIbss,
+        informationElements,
+        informationElementsWithheld,
+    })
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn listCache(
+    deadline: std::time::Instant,
+    maxRecords: usize,
+) -> io::Result<crate::system::wifi::macosWifiCacheSnapshot> {
+    use crate::system::{timeout::remaining, wifi::macosWifiCacheSnapshot};
+    use objc2::rc::autoreleasepool;
+    use objc2_core_wlan::CWWiFiClient;
+    remaining(deadline)?;
+    autoreleasepool(|_| {
+        let client = unsafe { CWWiFiClient::sharedWiFiClient() };
+        remaining(deadline)?;
+        let native = unsafe { client.interfaces() }.ok_or_else(|| {
+            io::Error::other("CoreWLAN interface query failed without a native error code")
+        })?;
+        remaining(deadline)?;
+        let count = interfaceCount(native.count())?;
+        let mut seen = std::collections::HashSet::new();
+        let mut records = Vec::new();
+        let mut copiedBytes = 0usize;
+        let mut truncated = false;
+        for index in 0..count {
+            remaining(deadline)?;
+            let interface = native.objectAtIndex(index);
+            let name = unsafe { interface.interfaceName() }
+                .ok_or_else(|| invalid("CoreWLAN returned no interface name"))?;
+            let interfaceName = decodeName(&copyUnits(&name, 255)?)?;
+            if !seen.insert(interfaceName.clone()) {
+                return Err(invalid("Duplicate CoreWLAN interface name"));
+            }
+            let cache = unsafe { interface.cachedScanResults() }.ok_or_else(|| {
+                io::Error::other("CoreWLAN cache query failed without a native error code")
+            })?;
+            remaining(deadline)?;
+            let (take, more) = cachedCount(cache.count(), maxRecords - records.len())?;
+            for network in cache.iter().take(take) {
+                records.push(copyNetwork(
+                    &network,
+                    &interfaceName,
+                    deadline,
+                    &mut copiedBytes,
+                )?);
+            }
+            if more {
+                truncated = true;
+                break;
+            }
+        }
+        remaining(deadline)?;
+        Ok(macosWifiCacheSnapshot { records, truncated })
+    })
+}
 #[cfg(target_os = "macos")]
 pub(crate) fn readRadio(
     deadline: std::time::Instant,
@@ -55,14 +238,7 @@ pub(crate) fn readRadio(
             let interface = native.objectAtIndex(index);
             let name = unsafe { interface.interfaceName() }
                 .ok_or_else(|| invalid("CoreWLAN returned no interface name"))?;
-            let length = name.length();
-            if length == 0 || length > 255 {
-                return Err(invalid("Invalid CoreWLAN interface name length"));
-            }
-            let units: Vec<u16> = (0..length)
-                .map(|index| name.characterAtIndex(index))
-                .collect();
-            let interfaceName = decodeName(&units)?;
+            let interfaceName = decodeName(&copyUnits(&name, 255)?)?;
             if interfaces
                 .iter()
                 .any(|item| item.interfaceName == interfaceName)
@@ -100,3 +276,7 @@ mod checks {
         assert!(interfaceCount(1025).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/support/macos-wifi.rs"]
+mod cacheChecks;
