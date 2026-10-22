@@ -836,3 +836,9 @@ One total deadline covers connection, owner lookup and request waiting. Timeout 
 `dnsControl` also provides `setWindowsDnsServers` with `windowsDnsRequest`:explicit interface LUID, `windowsDnsFamily` and one to64 same-family numeric servers. Link-local IPv6 servers are currently rejected because no native scope syntax is exported. The adapter converts LUID to native GUID and dynamically detects the setter; missing exports return Unsupported. Only static NameServer and family flags are selected. Domains, search lists and registration settings are not explicitly changed. This is a Windows native static setting, not the Linux runtime-only contract.
 
 Synchronous native calls cannot be cancelled; a late successful call reports acknowledged change evidence. No implicit reset, elevation, retry or rollback. Coordinate configuration writers. Windows live mutation/recovery qualification remains pending; use a disposable test environment.
+
+### macOS persistent service DNS servers
+
+`setMacosDnsServers` accepts an explicit existing service ID and numeric servers. It requires an existing DNS protocol configuration, locks preferences without waiting, preserves other dictionary entries and replaces only ServerAddresses. It commits persistent preferences and separately requests active application. No automatic protocol creation, elevation or rollback.
+
+On failure inspect `macosDnsChangeError`:preferencesCommitted, applyAcknowledged and cleanupFailed are independent evidence. A failed apply or late deadline can leave committed settings. IPv6 link-local servers are currently rejected. Native calls are synchronous and cannot be retracted. Live macOS qualification and exact restoration testing remain pending; do not assume acknowledgement means effective resolver use.

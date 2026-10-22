@@ -23,6 +23,7 @@ pub(crate) mod linux;
     any(
         feature = "interfaceControl",
         feature = "dnsControl",
+        feature = "dnsControl",
         feature = "interfaces",
         feature = "systemDns",
         feature = "socketInfo",

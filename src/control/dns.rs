@@ -171,3 +171,207 @@ mod windowsChecks {
         validateWindows(&request).unwrap();
     }
 }
+
+/// Native macOS preference transaction evidence, retained on partial or late failure.
+/// Commit means persistent storage changed; apply means notification was acknowledged,
+/// not that every resolver consumer has adopted the configuration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct macosDnsProgress {
+    pub submissionAttempted: bool,
+    pub preferencesCommitted: bool,
+    pub applyAcknowledged: bool,
+    pub cleanupFailed: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct macosDnsChangeError {
+    pub progress: macosDnsProgress,
+    pub nativeCode: Option<i32>,
+}
+impl std::fmt::Display for macosDnsChangeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Native DNS preferences transaction failed or exceeded its deadline")
+    }
+}
+impl std::error::Error for macosDnsChangeError {}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn finishMacosDns(
+    deadline: Instant,
+    result: io::Result<()>,
+    progress: macosDnsProgress,
+    nativeCode: Option<i32>,
+) -> io::Result<macosDnsProgress> {
+    let expired = Instant::now() >= deadline;
+    if result.is_ok() && !expired && !progress.cleanupFailed {
+        return Ok(progress);
+    }
+    let kind = if expired {
+        io::ErrorKind::TimedOut
+    } else {
+        result
+            .as_ref()
+            .err()
+            .map_or(io::ErrorKind::Other, io::Error::kind)
+    };
+    Err(io::Error::new(
+        kind,
+        macosDnsChangeError {
+            progress,
+            nativeCode,
+        },
+    ))
+}
+#[cfg(test)]
+mod macosProgressChecks {
+    use super::*;
+    #[test]
+    fn failuresRetainDurableAndCleanupEffects() {
+        let future = Instant::now() + Duration::from_secs(5);
+        for progress in [
+            macosDnsProgress::default(),
+            macosDnsProgress {
+                submissionAttempted: true,
+                ..Default::default()
+            },
+            macosDnsProgress {
+                submissionAttempted: true,
+                preferencesCommitted: true,
+                ..Default::default()
+            },
+            macosDnsProgress {
+                submissionAttempted: true,
+                preferencesCommitted: true,
+                applyAcknowledged: true,
+                cleanupFailed: true,
+            },
+        ] {
+            let error = finishMacosDns(
+                future,
+                Err(io::Error::other("private framework text")),
+                progress,
+                Some(1003),
+            )
+            .unwrap_err();
+            let detail = error
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<macosDnsChangeError>()
+                .unwrap();
+            assert_eq!(detail.progress, progress);
+            assert_eq!(detail.nativeCode, Some(1003));
+            assert!(!format!("{error:?}").contains("private framework text"));
+        }
+        let progress = macosDnsProgress {
+            submissionAttempted: true,
+            preferencesCommitted: true,
+            applyAcknowledged: true,
+            cleanupFailed: false,
+        };
+        let error = finishMacosDns(Instant::now(), Ok(()), progress, None).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            error
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<macosDnsChangeError>()
+                .unwrap()
+                .progress,
+            progress
+        );
+        assert_eq!(
+            finishMacosDns(future, Ok(()), progress, None).unwrap(),
+            progress
+        );
+        let cleanup = macosDnsProgress {
+            cleanupFailed: true,
+            ..progress
+        };
+        assert!(finishMacosDns(future, Ok(()), cleanup, None).is_err());
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct macosDnsRequest {
+    pub serviceId: String,
+    pub servers: Vec<IpAddr>,
+}
+/// Persist DNS ServerAddresses for an existing service and request active application.
+/// Native calls are synchronous; partial commit/apply/cleanup effects are preserved on errors.
+/// No protocol creation, elevation, retry, automatic rollback or inferred effective DNS policy.
+pub fn setMacosDnsServers(
+    timeout: Duration,
+    request: &macosDnsRequest,
+) -> io::Result<macosDnsProgress> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid DNS deadline"))?;
+    if request.serviceId.is_empty()
+        || request.serviceId.len() > 256
+        || request
+            .serviceId
+            .bytes()
+            .any(|value| value == 0 || value == b'/')
+        || request.servers.is_empty()
+        || request.servers.len() > 64
+        || request.servers.iter().any(|value| {
+            value.is_unspecified()
+                || value.is_multicast()
+                || *value == IpAddr::V4(std::net::Ipv4Addr::BROADCAST)
+                || matches!(value,IpAddr::V6(value) if value.is_unicast_link_local())
+        })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid macOS DNS request",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return crate::platform::macos::dnsChanges::setServers(deadline, request);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "macOS DNS preferences unavailable",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod macosValidationChecks {
+    use super::*;
+    #[test]
+    fn invalidServiceAndScopeNeverSubmit() {
+        for serviceId in ["", "bad/service", "bad\0service"] {
+            let request = macosDnsRequest {
+                serviceId: serviceId.into(),
+                servers: vec!["192.0.2.53".parse().unwrap()],
+            };
+            assert_eq!(
+                setMacosDnsServers(Duration::from_secs(1), &request)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        let request = macosDnsRequest {
+            serviceId: "test-service".into(),
+            servers: vec!["fe80::53".parse().unwrap()],
+        };
+        assert_eq!(
+            setMacosDnsServers(Duration::from_secs(1), &request)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            setMacosDnsServers(Duration::ZERO, &request)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
