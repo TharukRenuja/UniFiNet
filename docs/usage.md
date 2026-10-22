@@ -842,3 +842,9 @@ Synchronous native calls cannot be cancelled; a late successful call reports ack
 `setMacosDnsServers` accepts an explicit existing service ID and numeric servers. It requires an existing DNS protocol configuration, locks preferences without waiting, preserves other dictionary entries and replaces only ServerAddresses. It commits persistent preferences and separately requests active application. No automatic protocol creation, elevation or rollback.
 
 On failure inspect `macosDnsChangeError`:preferencesCommitted, applyAcknowledged and cleanupFailed are independent evidence. A failed apply or late deadline can leave committed settings. IPv6 link-local servers are currently rejected. Native calls are synchronous and cannot be retracted. Live macOS qualification and exact restoration testing remain pending; do not assume acknowledgement means effective resolver use.
+
+### NetworkManager saved-profile activation
+
+Optional `wifiControl` exports `control::wifi::activateNetworkManagerProfile`. Supply the current native unique owner, exact saved profile path and exact device path. The provider compares the existing owner and submits ActivateConnection with automatic AP selection. It does not read secrets or create profiles; native secret agents and permissions still apply. It can replace an existing active connection.
+
+Receipt contains native owner and active-connection object path, not association, IP or Internet readiness. The selected profile’s type/security is enforced by NetworkManager; this explicit provider API is not a Wi-Fi-only validator. One total deadline covers connection/lookup/submission waiting; timeout cannot retract an attempted activation. No elevation, retries, disconnect-on-timeout or rollback. Profile paths are sensitive in Debug. Native live activation and completion observation remain unverified.
