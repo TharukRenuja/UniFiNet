@@ -371,3 +371,118 @@ fn nativeWindowsScanObservation() {
         "request acknowledged and scan-complete notification observed; identity omitted; causal attribution unverified"
     );
 }
+
+#[cfg(feature = "wifiScanAsync")]
+#[test]
+fn sharedAsyncFacadeValidatesAndRejectsForeignProviders() {
+    use unifinet::system::wifi::requestWifiScanAndWait;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let targets = [
+                wifiScanTarget::networkManager {
+                    nativeOwner: ":1.42".into(),
+                    nativeDevicePath: "/devices/wifi".into(),
+                },
+                wifiScanTarget::windowsNative {
+                    nativeInterfaceGuid: "01234567-89ab-cdef-0123-456789abcdef".into(),
+                },
+                wifiScanTarget::coreWlan {
+                    interfaceName: "en0".into(),
+                },
+            ];
+            for target in &targets {
+                for timeout in [Duration::ZERO, Duration::MAX] {
+                    assert_eq!(
+                        requestWifiScanAndWait(timeout, target)
+                            .await
+                            .unwrap_err()
+                            .kind(),
+                        io::ErrorKind::InvalidInput
+                    );
+                }
+            }
+            for target in &targets {
+                let foreign = match target {
+                    wifiScanTarget::networkManager { .. } => !cfg!(target_os = "linux"),
+                    wifiScanTarget::windowsNative { .. } => !cfg!(windows),
+                    wifiScanTarget::coreWlan { .. } => !cfg!(target_os = "macos"),
+                    _ => true,
+                };
+                if foreign {
+                    assert_eq!(
+                        requestWifiScanAndWait(Duration::from_secs(1), target)
+                            .await
+                            .unwrap_err()
+                            .kind(),
+                        io::ErrorKind::Unsupported
+                    );
+                }
+            }
+            let oversized = wifiScanTarget::coreWlan {
+                interfaceName: "a".repeat(256),
+            };
+            assert_eq!(
+                requestWifiScanAndWait(Duration::from_secs(1), &oversized)
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        });
+}
+
+#[cfg(all(
+    feature = "wifiScanAsync",
+    any(target_os = "linux", windows, target_os = "macos")
+))]
+#[test]
+#[ignore = "explicit active RF request through shared async facade; ordinary-user opt-in"]
+fn nativeSharedScanObservation() {
+    use unifinet::system::wifi::{requestWifiScanAndWait, wifiScanObservation};
+    #[cfg(target_os = "linux")]
+    let target = {
+        let snapshot =
+            unifinet::system::wifi::listNetworkManagerWifiDevices(Duration::from_secs(5), 1024)
+                .unwrap();
+        let device = snapshot
+            .devices
+            .first()
+            .expect("explicit RF gate requires a native Wi-Fi device");
+        wifiScanTarget::networkManager {
+            nativeOwner: snapshot.nativeOwner.clone(),
+            nativeDevicePath: device.nativeObjectPath.clone(),
+        }
+    };
+    #[cfg(windows)]
+    let target = {
+        let unifinet::system::wifi::wifiRadioSnapshot::windowsInterfaces { interfaces } =
+            unifinet::system::wifi::readWifiRadioState(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("wrong native provider");
+        };
+        wifiScanTarget::windowsNative {
+            nativeInterfaceGuid: interfaces
+                .first()
+                .expect("explicit RF gate requires a native Wi-Fi interface")
+                .nativeGuid
+                .clone(),
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let target = wifiScanTarget::coreWlan {
+        interfaceName: macosTarget(),
+    };
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async{
+        let result=requestWifiScanAndWait(Duration::from_secs(30),&target).await.unwrap();
+        match result {
+            wifiScanObservation::networkManager(observed)=>assert!(observed.observedLastScanBootMs>observed.receipt.previousLastScanBootMs),
+            wifiScanObservation::windowsNative(_)=>{},
+            wifiScanObservation::coreWlan(receipt)=>assert!(receipt.returnedNetworkCount<=4096),
+            _=>panic!("unexpected native scan evidence provider"),
+        }
+        println!("shared native scan evidence observed; target identities omitted; per-request causality unverified");
+    });
+}

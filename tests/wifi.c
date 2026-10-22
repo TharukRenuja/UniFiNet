@@ -34,4 +34,5 @@ _Static_assert(WLAN_NOTIFICATION_SOURCE_ACM == 8, "ACM source code");
 _Static_assert(wlan_notification_acm_scan_complete == 7 && wlan_notification_acm_scan_fail == 8 && wlan_notification_acm_interface_removal == 14, "notification codes");
 VOID CALLBACK checkScanCallback(PWLAN_NOTIFICATION_DATA data, PVOID context) { (void)data; (void)context; }
 DWORD checkNotificationApi(HANDLE handle) { return WlanRegisterNotification(handle, WLAN_NOTIFICATION_SOURCE_ACM, FALSE, checkScanCallback, NULL, NULL, NULL); }
+BOOL checkThreadIdentityApi(PHANDLE token) { return OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, FALSE, token); }
 int main(void) { return 0; }

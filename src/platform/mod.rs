@@ -141,3 +141,7 @@ mod macosWifiChecks;
 #[cfg(all(test, feature = "wifiAccess", not(target_os = "macos")))]
 #[path = "macos/access.rs"]
 mod macosAccessChecks;
+
+#[cfg(all(test, feature = "wifiScanAsync", not(windows)))]
+#[path = "windows/identity.rs"]
+mod windowsIdentityChecks;

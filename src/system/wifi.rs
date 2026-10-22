@@ -1211,3 +1211,9 @@ pub fn requestWindowsWifiScanAndWait(
         ))
     }
 }
+
+#[cfg(feature = "wifiScanAsync")]
+#[path = "wifi/scan.rs"]
+mod scanAsync;
+#[cfg(feature = "wifiScanAsync")]
+pub use scanAsync::{requestWifiScanAndWait, wifiScanDispatchError, wifiScanObservation};
