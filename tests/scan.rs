@@ -2,11 +2,20 @@
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
 use unifinet::system::wifi::{
-    requestNetworkManagerWifiScan, requestWifiScan, requestWindowsWifiScan, wifiScanTarget,
+    requestMacosWifiScan, requestNetworkManagerWifiScan, requestWifiScan, requestWindowsWifiScan,
+    scanMacosWifiNetworks, wifiScanTarget,
 };
 #[test]
 fn invalidScanDeadlinesNeverSubmit() {
     for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            requestMacosWifiScan(timeout, "en0").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            scanMacosWifiNetworks(timeout, "en0", 1).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(
             requestWindowsWifiScan(timeout, "01234567-89ab-cdef-0123-456789abcdef")
                 .unwrap_err()
@@ -223,4 +232,98 @@ fn nativeWindowsScanAcknowledgment() {
     .unwrap();
     assert!(matches!(receipt, wifiScanReceipt::windowsNative(_)));
     println!("scan request acknowledged; completion unverified; target identity omitted");
+}
+
+#[test]
+fn invalidMacosScanCopyLimitsNeverSubmit() {
+    for maxRecords in [0, 1025] {
+        assert_eq!(
+            scanMacosWifiNetworks(Duration::from_secs(1), "en0", maxRecords)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    let target = wifiScanTarget::coreWlan {
+        interfaceName: "privateInterface".into(),
+    };
+    assert!(!format!("{target:?}").contains("privateInterface"));
+    assert_eq!(
+        requestWifiScan(Duration::ZERO, &target).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn coreWlanScanIsExplicitlyUnsupported() {
+    let target = wifiScanTarget::coreWlan {
+        interfaceName: "en0".into(),
+    };
+    assert_eq!(
+        requestWifiScan(Duration::from_secs(1), &target)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        scanMacosWifiNetworks(Duration::from_secs(1), "en0", 1)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+#[cfg(target_os = "macos")]
+fn macosTarget() -> String {
+    use unifinet::system::wifi::{readWifiRadioState, wifiRadioSnapshot};
+    let wifiRadioSnapshot::macosInterfaces { interfaces } =
+        readWifiRadioState(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("wrong native provider");
+    };
+    interfaces
+        .first()
+        .expect("explicit RF gate requires a native Wi-Fi interface")
+        .interfaceName
+        .clone()
+}
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "explicit active CoreWLAN RF scan; count-only Rust receipt"]
+fn nativeMacosScanReceipt() {
+    use unifinet::system::wifi::wifiScanReceipt;
+    let wifiScanReceipt::coreWlan(receipt) = requestWifiScan(
+        Duration::from_secs(30),
+        &wifiScanTarget::coreWlan {
+            interfaceName: macosTarget(),
+        },
+    )
+    .unwrap() else {
+        panic!("wrong native provider");
+    };
+    assert!(receipt.returnedNetworkCount <= 4096);
+    println!(
+        "native scan method returned; networks={}; identities not copied into receipt",
+        receipt.returnedNetworkCount
+    );
+}
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "explicit active CoreWLAN RF scan with sensitive bounded result copies"]
+fn nativeMacosScanResults() {
+    let snapshot = scanMacosWifiNetworks(Duration::from_secs(30), &macosTarget(), 1024).unwrap();
+    assert!(snapshot.records.len() <= 1024);
+    for record in &snapshot.records {
+        assert!(record.ssid.as_ref().is_none_or(|ssid| ssid.len() <= 32));
+        assert!(
+            record
+                .informationElements
+                .as_ref()
+                .is_none_or(|ies| ies.len() <= 65536)
+        );
+    }
+    println!(
+        "nativeNetworks={}; copiedNetworks={}; identities omitted",
+        snapshot.receipt.returnedNetworkCount,
+        snapshot.records.len()
+    );
 }

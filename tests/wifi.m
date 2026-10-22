@@ -40,3 +40,12 @@ void checkWifiApi(void) {
         }
     }
 }
+
+// Compile-only active-scan signature; no test harness invokes this function.
+void checkScanApi(CWInterface *interface) {
+    NSError *error = nil;
+    NSSet<CWNetwork *> *networks = [interface scanForNetworksWithSSID:nil includeHidden:NO error:&error];
+    NSString *domain = [error domain];
+    NSInteger code = [error code];
+    (void)networks; (void)domain; (void)code;
+}

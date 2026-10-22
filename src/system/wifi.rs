@@ -979,6 +979,9 @@ pub fn requestWindowsWifiScan(
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum wifiScanTarget {
+    coreWlan {
+        interfaceName: String,
+    },
     networkManager {
         nativeOwner: String,
         nativeDevicePath: String,
@@ -991,6 +994,7 @@ pub enum wifiScanTarget {
 impl std::fmt::Debug for wifiScanTarget {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::coreWlan { .. } => formatter.write_str("wifiScanTarget::coreWlan(<redacted>)"),
             Self::networkManager { .. } => {
                 formatter.write_str("wifiScanTarget::networkManager(<redacted>)")
             }
@@ -1004,17 +1008,21 @@ impl std::fmt::Debug for wifiScanTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum wifiScanReceipt {
+    coreWlan(macosScanReceipt),
     networkManager(networkManagerScanReceipt),
     windowsNative(windowsScanReceipt),
 }
-/// Submit exactly one explicit provider scan request; receipt means acknowledgment only.
-/// No provider fallback, completion wait, automatic cache read or retry. A target for a
-/// different OS returns Unsupported. Current providers: NetworkManager and Native Wi-Fi;
-/// CoreWLAN scan submission remains pending. Apply the selected provider's consent,
+/// Submit exactly one explicit provider scan request. NM/Windows receipts acknowledge
+/// submission; CoreWLAN blocks until its native result set returns, copying only a count.
+/// No provider fallback, extra completion wait, automatic cache read or retry. A target
+/// for a different OS returns Unsupported. Apply the selected provider's consent,
 /// ordinary-user, timeout/uncertainty and lifetime requirements.
 #[cfg(feature = "wifiScan")]
 pub fn requestWifiScan(timeout: Duration, target: &wifiScanTarget) -> io::Result<wifiScanReceipt> {
     match target {
+        wifiScanTarget::coreWlan { interfaceName } => {
+            requestMacosWifiScan(timeout, interfaceName).map(wifiScanReceipt::coreWlan)
+        }
         wifiScanTarget::networkManager {
             nativeOwner,
             nativeDevicePath,
@@ -1025,5 +1033,124 @@ pub fn requestWifiScan(timeout: Duration, target: &wifiScanTarget) -> io::Result
         } => {
             requestWindowsWifiScan(timeout, nativeInterfaceGuid).map(wifiScanReceipt::windowsNative)
         }
+    }
+}
+
+/// CoreWLAN returned a native scan result set; only its count was copied into this receipt.
+#[cfg(feature = "wifiScan")]
+#[derive(Clone, PartialEq, Eq)]
+pub struct macosScanReceipt {
+    pub interfaceName: String,
+    pub returnedNetworkCount: usize,
+}
+#[cfg(feature = "wifiScan")]
+impl std::fmt::Debug for macosScanReceipt {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("macosScanReceipt")
+            .field("target", &"<redacted>")
+            .field("returnedNetworkCount", &self.returnedNetworkCount)
+            .finish()
+    }
+}
+#[cfg(feature = "wifiScan")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum macosScanErrorDomain {
+    coreWlan,
+    posix,
+    osStatus,
+    cocoa,
+    other,
+}
+#[cfg(feature = "wifiScan")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct macosScanError {
+    pub submissionAttempted: bool,
+    pub nativeDomain: Option<macosScanErrorDomain>,
+    pub nativeCode: Option<i64>,
+}
+#[cfg(feature = "wifiScan")]
+impl std::fmt::Display for macosScanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CoreWLAN scan failed")
+    }
+}
+#[cfg(feature = "wifiScan")]
+impl std::error::Error for macosScanError {}
+#[cfg(feature = "wifiScan")]
+#[derive(Clone, PartialEq, Eq)]
+pub struct macosWifiScanSnapshot {
+    pub receipt: macosScanReceipt,
+    /// Returned scan observations; native set order is unspecified. Debug redacts identities.
+    pub records: Vec<macosWifiNetwork>,
+    pub truncated: bool,
+}
+#[cfg(feature = "wifiScan")]
+impl std::fmt::Debug for macosWifiScanSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("macosWifiScanSnapshot")
+            .field("receipt", &self.receipt)
+            .field("recordCount", &self.records.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+/// Explicit blocking CoreWLAN scan, no directed SSID and includeHidden=false. Native
+/// method returns a result set; this count-only operation does not copy its identities.
+/// Use an ordinary-user worker after a relevant action; host owns consent/signing.
+/// No cache, profiles, keychain, credentials, radio changes, elevation or retries.
+/// Timeout is cooperative and cannot stop native scanning; native errors retain category,
+/// code and attempted state through macosScanError without description/userInfo objects.
+/// Other OSes Unsupported. Actual RF/consent/driver behavior remains unverified.
+#[cfg(feature = "wifiScan")]
+pub fn requestMacosWifiScan(
+    timeout: Duration,
+    interfaceName: &str,
+) -> io::Result<macosScanReceipt> {
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::wifi::requestScan(deadline, interfaceName)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (deadline, interfaceName);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "CoreWLAN scan requests require macOS",
+        ))
+    }
+}
+/// Performs one active CoreWLAN scan and copies its returned observations, not a later
+/// cache query. 1..=1024 copied records; 4096 native result limit after allocation.
+/// Existing 32-byte SSID/64KiB IE/16MiB aggregate copy bounds and conservative IE guard
+/// apply. Missing identities/zero values retain native ambiguity, no fresh/secure identity
+/// verdict. This repeats RF work if called after requestMacosWifiScan; choose one operation.
+#[cfg(feature = "wifiScan")]
+pub fn scanMacosWifiNetworks(
+    timeout: Duration,
+    interfaceName: &str,
+    maxRecords: usize,
+) -> io::Result<macosWifiScanSnapshot> {
+    if !(1..=1024).contains(&maxRecords) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Wi-Fi scan results need 1..=1024 records",
+        ));
+    }
+    let deadline = radioDeadline(timeout)?;
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::wifi::scanNetworks(deadline, interfaceName, maxRecords)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (deadline, interfaceName);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "CoreWLAN scan results require macOS",
+        ))
     }
 }

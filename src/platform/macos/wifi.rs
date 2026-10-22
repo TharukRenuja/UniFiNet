@@ -367,3 +367,9 @@ fn nativeInterfaces(
     remaining(deadline)?;
     Ok(native)
 }
+
+#[cfg(feature = "wifiScan")]
+#[path = "scan.rs"]
+mod scan;
+#[cfg(all(target_os = "macos", feature = "wifiScan"))]
+pub(crate) use scan::{requestScan, scanNetworks};
