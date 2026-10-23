@@ -107,3 +107,6 @@ pub mod dns;
 
 #[cfg(feature = "wifiControl")]
 pub mod wifi;
+
+#[cfg(feature = "tunnel")]
+pub mod tunnels;

@@ -1,6 +1,7 @@
 //! Private native backends; public operations live in responsibility-based modules.
 #[cfg(all(
     any(
+        feature = "tunnel",
         feature = "interfaceControl",
         feature = "interfaces",
         feature = "systemDns",
