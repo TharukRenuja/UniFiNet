@@ -586,3 +586,9 @@ pub(crate) fn disassociate(
         nativeCallReturned: true,
     })
 }
+
+#[cfg(feature="wifiControl")]
+#[path="connection.rs"]
+mod connection;
+#[cfg(all(target_os="macos",feature="wifiControl"))]
+pub(crate) use connection::read as observeConnection;

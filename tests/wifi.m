@@ -49,3 +49,21 @@ void checkScanApi(CWInterface *interface) {
     NSInteger code = [error code];
     (void)networks; (void)domain; (void)code;
 }
+
+// Compile-only event selectors; actual observation uses the Rust delegate/harness.
+@interface unifinetConnectionFixture : NSObject <CWEventDelegate>
+@end
+@implementation unifinetConnectionFixture
+- (void)linkDidChangeForWiFiInterfaceWithName:(NSString *)name { (void)name; }
+- (void)powerStateDidChangeForWiFiInterfaceWithName:(NSString *)name { (void)name; }
+- (void)clientConnectionInterrupted {}
+- (void)clientConnectionInvalidated {}
+@end
+void checkConnectionEvents(CWWiFiClient *client, id<CWEventDelegate> delegate) {
+    NSError *error = nil;
+    [client setDelegate:delegate];
+    BOOL started = [client startMonitoringEventWithType:CWEventTypeLinkDidChange error:&error];
+    BOOL stopped = [client stopMonitoringAllEventsAndReturnError:&error];
+    [client setDelegate:nil];
+    (void)started; (void)stopped;
+}

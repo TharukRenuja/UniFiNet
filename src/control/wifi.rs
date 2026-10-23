@@ -856,3 +856,162 @@ mod windowsObservationChecks {
         );
     }
 }
+
+/// CoreWLAN hints do not contain a new link state or a request token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum macosConnectionEvent {
+    linkChanged,
+    powerChanged,
+    subsystemInterrupted,
+    subsystemInvalidated,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct macosConnectionSnapshot {
+    pub power: crate::system::wifi::macosWifiPower,
+    pub reportedServiceActive: bool,
+    pub nativeMode: i64,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct macosConnectionObservation {
+    pub baseline: Option<macosConnectionSnapshot>,
+    pub events: Vec<macosConnectionEvent>,
+    pub baselineOrderingUncertain: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct macosConnectionObservationError {
+    pub partial: macosConnectionObservation,
+    pub nativeDomain: Option<String>,
+    pub nativeCode: Option<i64>,
+    pub notificationLoss: bool,
+    pub cleanupNativeDomain: Option<String>,
+    pub cleanupNativeCode: Option<i64>,
+}
+impl std::fmt::Display for macosConnectionObservationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Native CoreWLAN observation failed; partial evidence retained")
+    }
+}
+impl std::error::Error for macosConnectionObservationError {}
+/// Collect CoreWLAN link/power change hints without reading SSID/BSSID or changing networking.
+/// Requires the host's native event delivery and com.apple.wifi.events entitlement.
+/// Call from a worker while the application's native event loop runs. No event-loop creation,
+/// consent bypass, retry or request correlation. Native setup/cleanup may exceed the window.
+pub fn observeMacosConnection(
+    timeout: Duration,
+    interfaceName: &str,
+) -> io::Result<macosConnectionObservation> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid observation window"))?;
+    if interfaceName.is_empty()
+        || interfaceName.len() > 255
+        || interfaceName.chars().any(char::is_control)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid CoreWLAN interface name",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return crate::platform::macos::wifi::observeConnection(deadline, interfaceName);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "CoreWLAN observation unavailable",
+        ))
+    }
+}
+#[cfg(test)]
+mod macosObservationChecks {
+    use super::*;
+    #[test]
+    fn invalidMacosObservationNeverReachesNative() {
+        for timeout in [Duration::ZERO, Duration::MAX] {
+            assert_eq!(
+                observeMacosConnection(timeout, "en0").unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        for name in ["".into(), "en0\n".into(), "a".repeat(256), "en\0".into()] {
+            assert_eq!(
+                observeMacosConnection(Duration::from_secs(1), &name)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(
+            observeMacosConnection(Duration::from_secs(1), "en0")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+}
+
+/// Explicit provider targets avoid pretending that OS identity schemes are interchangeable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum connectionObservationTarget {
+    networkManagerActive(networkManagerProfileReceipt),
+    windowsInterface(String),
+    macosInterface(String),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum connectionObservation {
+    networkManager(networkManagerObservation),
+    windows(windowsConnectionObservation),
+    macos(macosConnectionObservation),
+}
+/// One entrypoint preserving native evidence and each provider's typed partial errors.
+/// Window completion is not association, address, routing or Internet readiness.
+pub fn observeConnection(
+    timeout: Duration,
+    target: &connectionObservationTarget,
+) -> io::Result<connectionObservation> {
+    match target {
+        connectionObservationTarget::networkManagerActive(target) => {
+            observeNetworkManagerConnection(timeout, target)
+                .map(connectionObservation::networkManager)
+        }
+        connectionObservationTarget::windowsInterface(target) => {
+            observeWindowsConnection(timeout, target).map(connectionObservation::windows)
+        }
+        connectionObservationTarget::macosInterface(target) => {
+            observeMacosConnection(timeout, target).map(connectionObservation::macos)
+        }
+    }
+}
+#[cfg(test)]
+mod observationDispatchChecks {
+    use super::*;
+    #[test]
+    fn dispatchRetainsNativeValidationWithoutOpeningProviders() {
+        for target in [
+            connectionObservationTarget::networkManagerActive(networkManagerProfileReceipt {
+                nativeOwner: "bad".into(),
+                activeConnectionPath: "/bad".into(),
+            }),
+            connectionObservationTarget::windowsInterface("bad".into()),
+            connectionObservationTarget::macosInterface("bad\n".into()),
+        ] {
+            assert_eq!(
+                observeConnection(Duration::from_secs(1), &target)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                observeConnection(Duration::ZERO, &target)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
+}
