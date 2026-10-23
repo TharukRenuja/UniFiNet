@@ -12,19 +12,7 @@ fn isolatedQuota() {
         std::env::var("unifinetQuotaProof").as_deref(),
         Ok("isolated")
     );
-    let mapping = std::fs::read_to_string("/proc/self/uid_map")
-        .unwrap()
-        .split_whitespace()
-        .map(|v| v.parse::<u64>().unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(mapping.len(), 3);
-    assert_eq!(mapping[0], 0);
-    assert!(mapping[1] > 0);
-    assert_eq!(mapping[2], 1);
-    assert_ne!(
-        std::fs::read_link("/proc/self/ns/net").unwrap(),
-        std::path::PathBuf::from(std::env::var("unifinetQuotaOriginalNet").unwrap())
-    );
+    requireNamespace();
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(15));
         std::process::exit(124);
@@ -36,6 +24,54 @@ fn isolatedQuota() {
             .unwrap()
             .success()
     );
+    {
+        use std::{
+            io::{BufRead, BufReader},
+            process::{Command, Stdio},
+        };
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender.connect(receiver.local_addr().unwrap()).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["quotaChild", "--exact", "--ignored", "--nocapture"])
+            .env(
+                "unifinetQuotaPort",
+                receiver.local_addr().unwrap().port().to_string(),
+            )
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        loop {
+            let mut line = String::new();
+            assert_ne!(
+                output.read_line(&mut line).unwrap(),
+                0,
+                "Quota child exited before readiness"
+            );
+            if line.contains("quotaReady") {
+                break;
+            }
+        }
+        match sender.send(&[1; 100]) {
+            Ok(n) => assert_eq!(n, 100),
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied),
+        }
+        let mut bytes = [0; 256];
+        assert!(receiver.recv(&mut bytes).is_err());
+        child.kill().unwrap();
+        let status = child.wait().unwrap();
+        assert!(!status.success());
+        sender.send(&[2; 100]).unwrap();
+        assert_eq!(
+            receiver.recv(&mut bytes).unwrap(),
+            100,
+            "Killed owner's quota must release"
+        );
+    }
     for (bind, address, budget) in [("127.0.0.1:0", "127.0.0.1", 256), ("[::1]:0", "::1", 296)] {
         let receiver = UdpSocket::bind(bind).unwrap();
         receiver
@@ -99,4 +135,50 @@ fn isolatedQuota() {
         sender.send(&[6; 100]).unwrap();
         assert_eq!(receiver.recv(&mut bytes).unwrap(), 100);
     }
+}
+
+fn requireNamespace() {
+    let mapping = std::fs::read_to_string("/proc/self/uid_map")
+        .unwrap()
+        .split_whitespace()
+        .map(|v| v.parse::<u64>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(mapping.len(), 3);
+    assert_eq!(mapping[0], 0);
+    assert!(mapping[1] > 0);
+    assert_eq!(mapping[2], 1);
+    assert_ne!(
+        std::fs::read_link("/proc/self/ns/net").unwrap(),
+        std::path::PathBuf::from(std::env::var("unifinetQuotaOriginalNet").unwrap())
+    );
+}
+
+#[test]
+#[ignore = "Internal child invoked only by isolated parent"]
+fn quotaChild() {
+    requireNamespace();
+    assert_eq!(
+        std::env::var("unifinetQuotaProof").as_deref(),
+        Ok("isolated")
+    );
+    let port = std::env::var("unifinetQuotaPort")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let mut controller = createTransientBlocker().unwrap();
+    controller
+        .replaceQuotas(&[endpointQuota {
+            endpoint: endpointBlock {
+                address: "127.0.0.1".parse().unwrap(),
+                port,
+                protocol: socketProtocol::udp,
+            },
+            budgetBytes: 1,
+        }])
+        .unwrap();
+    use std::io::Write;
+    println!("quotaReady");
+    std::io::stdout().flush().unwrap();
+    std::thread::sleep(Duration::from_secs(30));
+    drop(controller);
 }
