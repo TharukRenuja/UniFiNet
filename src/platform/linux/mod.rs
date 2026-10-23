@@ -121,3 +121,9 @@ pub(crate) mod queues;
 #[cfg(feature="queueControl")]
 #[path="queue-changes.rs"]
 pub(crate) mod queueChanges;
+
+#[cfg(feature = "processInfo")]
+#[path = "process-list.rs"]
+mod processList;
+#[cfg(feature = "processInfo")]
+pub(crate) use processList::listProcesses;

@@ -102,3 +102,78 @@ pub fn openProcess(processId: u32) -> io::Result<processHandle> {
         "Process lifetime backend is unavailable for this OS",
     ))
 }
+
+/// Numeric candidates visible to this provider, not retained process identities or owners.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct processSnapshot {
+    pub provider: &'static str,
+    pub processIds: Vec<u32>,
+    /// Native capacity or scan bound was reached; completeness is not established.
+    pub truncated: bool,
+}
+/// Read-only native PID inventory. Zero/kernel PID is omitted. No images, arguments or handles
+/// are collected. Process creation/exit and visibility restrictions can change this snapshot.
+/// Deadline is cooperative; synchronous filesystem/native work can return late.
+pub fn listProcesses(
+    timeout: std::time::Duration,
+    maxRecords: usize,
+) -> io::Result<processSnapshot> {
+    if timeout.is_zero() || !(1..=16384).contains(&maxRecords) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Process inventory needs a positive deadline and 1..=16384 record limit",
+        ));
+    }
+    let deadline = std::time::Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Process inventory deadline overflows",
+            )
+        })?;
+    super::timeout::remaining(deadline)?;
+    #[cfg(target_os = "linux")]
+    let result = crate::platform::linux::listProcesses(deadline, maxRecords);
+    #[cfg(target_os = "windows")]
+    let result = crate::platform::windows::listProcesses(deadline, maxRecords);
+    #[cfg(target_os = "macos")]
+    let result = crate::platform::macos::listProcesses(deadline, maxRecords);
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    let result = Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Process inventory backend unavailable",
+    ));
+    super::timeout::remaining(deadline)?;
+    result
+}
+
+pub(crate) fn finishProcessList(
+    provider: &'static str,
+    mut processIds: Vec<u32>,
+    maxRecords: usize,
+    nativeFull: bool,
+) -> processSnapshot {
+    processIds.retain(|value| *value != 0);
+    processIds.sort_unstable();
+    processIds.dedup();
+    let truncated = nativeFull || processIds.len() > maxRecords;
+    processIds.truncate(maxRecords);
+    processSnapshot {
+        provider,
+        processIds,
+        truncated,
+    }
+}
+
+#[cfg(test)]
+mod inventoryChecks {
+    use super::*;
+    #[test]
+    fn boundedCandidatesPreserveIncompleteEvidence() {
+        let result = finishProcessList("fixture", vec![0, 9, 2, 9, 4], 2, false);
+        assert_eq!(result.processIds, [2, 4]);
+        assert!(result.truncated);
+        assert!(finishProcessList("fixture", vec![0], 2, true).truncated);
+    }
+}

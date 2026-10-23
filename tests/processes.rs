@@ -177,3 +177,36 @@ mod native {
         }
     }
 }
+
+#[test]
+fn processInventoryBounds() {
+    use std::time::Duration;
+    use unifinet::system::processes::listProcesses;
+    for (timeout, count) in [
+        (Duration::ZERO, 1),
+        (Duration::from_secs(1), 0),
+        (Duration::from_secs(1), 16385),
+    ] {
+        assert_eq!(
+            listProcesses(timeout, count).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+#[test]
+fn nativeProcessInventoryIncludesCaller() {
+    use std::time::Duration;
+    use unifinet::system::processes::listProcesses;
+    let result = listProcesses(Duration::from_secs(3), 16384).unwrap();
+    assert!(result.processIds.contains(&std::process::id()));
+    assert!(!result.processIds.contains(&0));
+    assert!(result.processIds.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(
+        !result.truncated,
+        "Fixture requires fewer than16384 visible processes"
+    );
+    let bounded = listProcesses(Duration::from_secs(3), 1).unwrap();
+    assert!(bounded.processIds.len() <= 1);
+    assert!(bounded.truncated);
+}

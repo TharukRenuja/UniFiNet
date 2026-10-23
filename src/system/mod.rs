@@ -10,6 +10,7 @@ pub mod processes;
 pub mod sockets;
 
 #[cfg(any(
+    feature = "processInfo",
     feature = "interfaceControl",
     feature = "wifiControl",
     feature = "vpnInfo",

@@ -73,3 +73,9 @@ pub(crate) mod tunnels;
 #[cfg(feature="tunnel")]
 #[path="tunnel-model.rs"]
 mod tunnelModel;
+
+#[cfg(feature = "processInfo")]
+#[path = "process-list.rs"]
+mod processList;
+#[cfg(feature = "processInfo")]
+pub(crate) use processList::listProcesses;

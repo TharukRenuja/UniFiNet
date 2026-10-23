@@ -81,3 +81,9 @@ pub(crate) mod shaping;
 
 #[cfg(feature="firewall")]
 pub(crate) mod application;
+
+#[cfg(feature = "processInfo")]
+#[path = "process-list.rs"]
+mod processList;
+#[cfg(feature = "processInfo")]
+pub(crate) use processList::listProcesses;
