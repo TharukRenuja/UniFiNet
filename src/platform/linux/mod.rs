@@ -22,7 +22,8 @@ pub(crate) use descriptors::{getProcessSocket, listSocketDescriptors};
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
-    feature = "linkInfo"
+    feature = "linkInfo",
+    feature = "queueInfo"
 ))]
 mod netlink;
 
@@ -113,3 +114,6 @@ pub(crate) mod kinds;
 
 #[cfg(feature = "tunnel")]
 pub(crate) mod tunnels;
+
+#[cfg(feature="queueInfo")]
+pub(crate) mod queues;

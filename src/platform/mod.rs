@@ -11,6 +11,7 @@
         feature = "neighborInfo",
         feature = "routeInfo",
         feature = "counterInfo",
+        feature = "queueInfo",
         feature = "linkInfo",
         feature = "firewall",
         feature = "trafficObserve",

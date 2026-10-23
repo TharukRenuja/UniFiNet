@@ -1,0 +1,176 @@
+//! Bounded native qdisc identities; kind-specific options remain opaque.
+#![allow(non_camel_case_types, non_snake_case)]
+use super::netlink::{decodeFrames, dumpIdentity, dumpProgress, receive};
+use crate::system::{queues::queueDiscipline, timeout::remaining};
+use netlink_packet_core::{
+    NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST, NetlinkDeserializable, NetlinkHeader, NetlinkMessage,
+    NetlinkPayload, NlasIterator,
+};
+use netlink_packet_route::{RouteNetlinkMessage, tc::TcMessage};
+use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_ROUTE};
+use std::{
+    io,
+    sync::atomic::{AtomicU32, Ordering},
+    time::Instant,
+};
+#[allow(non_upper_case_globals)]
+static nextSequence: AtomicU32 = AtomicU32::new(1);
+struct nativeQueue(queueDiscipline);
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+impl NetlinkDeserializable for nativeQueue {
+    type Error = io::Error;
+    fn deserialize(header: &NetlinkHeader, payload: &[u8]) -> io::Result<Self> {
+        if header.message_type != libc::RTM_NEWQDISC || payload.len() < 20 {
+            return Err(invalid("Invalid native queue header"));
+        }
+        let index = i32::from_ne_bytes(payload[4..8].try_into().unwrap());
+        if index <= 0 {
+            return Err(invalid("Invalid queue interface index"));
+        }
+        let mut kind = None;
+        let mut unmodeled = Vec::new();
+        for attribute in NlasIterator::new(&payload[20..]) {
+            let attribute = attribute.map_err(|_| invalid("Malformed queue attribute"))?;
+            if attribute.kind() == 1 {
+                if kind.is_some() {
+                    return Err(invalid("Duplicate queue kind"));
+                }
+                let value = attribute
+                    .value()
+                    .strip_suffix(&[0])
+                    .ok_or_else(|| invalid("Unterminated queue kind"))?;
+                if value.is_empty() || value.len() > 128 || value.contains(&0) {
+                    return Err(invalid("Invalid queue kind length"));
+                }
+                let value =
+                    std::str::from_utf8(value).map_err(|_| invalid("Invalid queue kind UTF8"))?;
+                if value.chars().any(char::is_control) {
+                    return Err(invalid("Control in queue kind"));
+                }
+                kind = Some(value.to_owned());
+            } else {
+                if unmodeled.len() == 256 {
+                    return Err(invalid("Too many queue attributes"));
+                }
+                unmodeled.push(attribute.kind());
+            }
+        }
+        Ok(Self(queueDiscipline {
+            interfaceIndex: index as u32,
+            nativeFamily: payload[0],
+            nativeHandle: u32::from_ne_bytes(payload[8..12].try_into().unwrap()),
+            nativeParent: u32::from_ne_bytes(payload[12..16].try_into().unwrap()),
+            nativeInfo: u32::from_ne_bytes(payload[16..20].try_into().unwrap()),
+            nativeKind: kind,
+            unmodeledAttributes: unmodeled,
+        }))
+    }
+}
+pub(crate) fn read(deadline: Instant, limit: usize) -> io::Result<(Vec<queueDiscipline>, bool)> {
+    remaining(deadline)?;
+    let mut socket = Socket::new(NETLINK_ROUTE)?;
+    let port = socket.bind_auto()?.port_number();
+    socket.connect(&SocketAddr::new(0, 0))?;
+    socket.set_non_blocking(true)?;
+    let identity = dumpIdentity {
+        sequence: nextSequence.fetch_add(1, Ordering::Relaxed),
+        port,
+        deadline,
+    };
+    let mut header = NetlinkHeader::default();
+    header.sequence_number = identity.sequence;
+    header.port_number = port;
+    header.flags = NLM_F_REQUEST | NLM_F_DUMP | NLM_F_ACK;
+    let mut request = NetlinkMessage::new(
+        header,
+        NetlinkPayload::InnerMessage(RouteNetlinkMessage::GetQueueDiscipline(TcMessage::default())),
+    );
+    request.finalize();
+    let mut bytes = vec![0; request.buffer_len()];
+    request.serialize(&mut bytes);
+    remaining(deadline)?;
+    if socket.send(&bytes, 0)? != bytes.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "Incomplete native queue query",
+        ));
+    }
+    let mut records = Vec::new();
+    let mut total = 0;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let bytes = receive(&socket, deadline)?;
+        total += bytes.len();
+        if total > 16 * 1024 * 1024 {
+            return Err(invalid("Queue dump exceeds aggregate byte limit"));
+        }
+        let progress = decodeFrames(
+            &bytes,
+            &identity,
+            &mut records,
+            limit,
+            |value: nativeQueue| {
+                if !seen.insert((
+                    value.0.interfaceIndex,
+                    value.0.nativeParent,
+                    value.0.nativeHandle,
+                )) {
+                    return Err(invalid("Duplicate native queue identity"));
+                }
+                Ok(value.0)
+            },
+        )?;
+        remaining(deadline)?;
+        match progress {
+            dumpProgress::more => {}
+            dumpProgress::finished => return Ok((records, false)),
+            dumpProgress::limited => return Ok((records, true)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod checks {
+    use super::*;
+    fn decode(tail: &[u8]) -> io::Result<queueDiscipline> {
+        let mut payload = vec![0; 20];
+        payload[4..8].copy_from_slice(&7i32.to_ne_bytes());
+        payload[8..12].copy_from_slice(&0x12340000u32.to_ne_bytes());
+        payload[12..16].copy_from_slice(&u32::MAX.to_ne_bytes());
+        payload.extend_from_slice(tail);
+        let mut header = NetlinkHeader::default();
+        header.message_type = libc::RTM_NEWQDISC;
+        Ok(nativeQueue::deserialize(&header, &payload)?.0)
+    }
+    fn attribute(kind: u16, value: &[u8]) -> Vec<u8> {
+        let length = value.len() + 4;
+        let mut data = vec![0; (length + 3) & !3];
+        data[..2].copy_from_slice(&(length as u16).to_ne_bytes());
+        data[2..4].copy_from_slice(&kind.to_ne_bytes());
+        data[4..length].copy_from_slice(value);
+        data
+    }
+    #[test]
+    fn rawAndUnknown() {
+        let mut data = attribute(1, b"future-queue\0");
+        data.extend(attribute(777, &[1, 2]));
+        let row = decode(&data).unwrap();
+        assert_eq!(row.nativeKind.as_deref(), Some("future-queue"));
+        assert_eq!(row.nativeHandle, 0x12340000);
+        assert_eq!(row.nativeParent, u32::MAX);
+        assert_eq!(row.unmodeledAttributes, [777]);
+        assert!(decode(&[]).unwrap().nativeKind.is_none());
+    }
+    #[test]
+    fn malformed() {
+        for value in [b"".as_slice(), b"bad", b"a\0b\0", b"a\n\0"] {
+            assert!(decode(&attribute(1, value)).is_err());
+        }
+        let mut duplicate = attribute(1, b"a\0");
+        duplicate.extend(attribute(1, b"b\0"));
+        assert!(decode(&duplicate).is_err());
+        assert!(decode(&[3, 0, 1, 0]).is_err());
+    }
+}

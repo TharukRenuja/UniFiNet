@@ -18,6 +18,7 @@ pub mod sockets;
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
+    all(feature = "queueInfo", target_os = "linux"),
     feature = "linkInfo",
     feature = "proxyInfo",
     feature = "wifiInfo"
@@ -74,3 +75,6 @@ pub mod vpn;
 
 #[cfg(feature="linkInfo")]
 pub mod links;
+
+#[cfg(feature="queueInfo")]
+pub mod queues;

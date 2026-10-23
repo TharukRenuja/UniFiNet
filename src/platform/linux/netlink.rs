@@ -6,6 +6,7 @@ use crate::system::timeout::remaining;
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
+    feature = "queueInfo",
     feature = "linkInfo",
     feature = "addressControl"
 ))]
@@ -20,6 +21,7 @@ use std::{io, os::fd::AsRawFd, time::Instant};
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
+    feature = "queueInfo",
     feature = "linkInfo",
     feature = "addressControl"
 ))]
@@ -36,6 +38,7 @@ fn invalid(message: &str) -> io::Error {
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
+    feature = "queueInfo",
     feature = "linkInfo",
     feature = "addressControl"
 ))]
@@ -50,6 +53,7 @@ pub(super) enum dumpProgress {
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
+    feature = "queueInfo",
     feature = "linkInfo",
     feature = "addressControl"
 ))]
@@ -68,6 +72,7 @@ fn kernelResult(code: i32) -> io::Result<()> {
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
+    feature = "queueInfo",
     feature = "linkInfo",
     feature = "addressControl"
 ))]
