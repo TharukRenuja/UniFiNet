@@ -69,3 +69,9 @@ pub(crate) mod vpn;
 
 #[cfg(feature="linkInfo")]
 pub(crate) mod kinds;
+
+#[cfg(feature="tunnel")]
+pub(crate) mod tunnels;
+#[cfg(feature="tunnel")]
+#[path="tunnel-model.rs"]
+mod tunnelModel;

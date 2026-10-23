@@ -48,6 +48,7 @@ pub(crate) mod macos;
 mod macosDnsModel;
 #[cfg(all(
     any(
+        feature = "tunnel",
         feature = "interfaceControl",
         feature = "dnsControl",
         feature = "interfaces",
@@ -185,3 +186,7 @@ mod windowsKindChecks;
 #[cfg(all(test,feature="tunnel",not(target_os="macos")))]
 #[path="macos/tunnel-model.rs"]
 mod macosTunnelChecks;
+
+#[cfg(all(test,feature="tunnel",not(windows)))]
+#[path="windows/tunnel-model.rs"]
+mod windowsTunnelChecks;

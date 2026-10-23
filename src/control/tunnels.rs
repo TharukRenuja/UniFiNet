@@ -22,14 +22,16 @@ impl std::fmt::Debug for tunnelPacket {
     }
 }
 
-/// An exclusive nonpersistent device. Dropping it closes its owned queue.
+/// An owned packet device. Dropping it releases its queue and provider-owned resources.
 /// No raw descriptor or clone is exported. External privileged actors can still alter it.
 pub struct packetDevice {
     #[cfg(target_os = "linux")]
     native: crate::platform::linux::tunnels::device,
     #[cfg(target_os = "macos")]
     native: crate::platform::macos::tunnels::device,
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    native: crate::platform::windows::tunnels::device,
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     never: std::convert::Infallible,
 }
 impl packetDevice {
@@ -39,11 +41,11 @@ impl packetDevice {
         if !(1..=1048576).contains(&maxBytes) {
             return Err(invalid("Invalid packet bound"));
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             self.native.receive(maxBytes)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             match self.never {}
         }
@@ -55,11 +57,11 @@ impl packetDevice {
         if bytes.is_empty() || bytes.len() > 1048576 {
             return Err(invalid("Invalid packet bound"));
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             self.native.send(protocol, bytes)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = protocol;
             match self.never {}
@@ -134,4 +136,26 @@ mod checks {
         };
         assert!(!format!("{packet:?}").contains("private-secret"));
     }
+}
+
+/// Create a Wintun adapter and packet session using an explicit trusted DLL.
+/// DLL loading can clean legacy devices; creation may install/update a driver
+/// and rename an existing adapter on name conflict.
+/// Unlike createPacketDevice, this is NOT an exclusive-name operation.
+/// Closing asks Wintun to remove the adapter; removal failure is not reported by its void API.
+/// It does not uninstall the driver or undo renames.
+/// Native calls can block; no elevation, download or global logger is performed here.
+/// # Safety
+/// The DLL and its dependencies must be trusted executable code implementing the Wintun ABI.
+/// Caller must protect their installation paths against replacement and authorize driver/name effects.
+#[cfg(windows)]
+pub unsafe fn createWintunPacketDevice(
+    dllPath: &std::path::Path,
+    name: &str,
+    ringCapacity: u32,
+) -> io::Result<packetDevice> {
+    validateName(name)?;
+    Ok(packetDevice {
+        native: unsafe { crate::platform::windows::tunnels::create(dllPath, name, ringCapacity) }?,
+    })
 }
