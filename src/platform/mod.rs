@@ -33,7 +33,8 @@ pub(crate) mod linux;
         feature = "neighborInfo",
         feature = "routeInfo",
         feature = "proxyInfo",
-        feature = "wifiInfo"
+        feature = "wifiInfo",
+        feature = "vpnInfo"
     ),
     target_os = "macos"
 ))]
@@ -166,3 +167,7 @@ mod macosAddressChangeChecks;
 #[cfg(all(test,feature="vpnInfo",not(windows)))]
 #[path="windows/vpn.rs"]
 mod windowsRasChecks;
+
+#[cfg(all(test,feature="vpnInfo",not(target_os="macos")))]
+#[path="macos/vpn.rs"]
+mod macosVpnChecks;

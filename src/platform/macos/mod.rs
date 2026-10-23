@@ -61,3 +61,6 @@ pub(crate) mod addressChanges;
 #[cfg(feature="dnsControl")]
 #[path="dns-changes.rs"]
 pub(crate) mod dnsChanges;
+
+#[cfg(feature="vpnInfo")]
+pub(crate) mod vpn;

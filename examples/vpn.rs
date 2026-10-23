@@ -31,7 +31,18 @@ fn main() -> std::io::Result<()> {
     );
     Ok(())
 }
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+fn main() -> std::io::Result<()> {
+    let snapshot =
+        unifinet::system::vpn::listMacosConnectionServices(std::time::Duration::from_secs(5), 128)?;
+    println!(
+        "configured PPP/IPSec services={} truncated={}",
+        snapshot.services.len(),
+        snapshot.truncated
+    );
+    Ok(())
+}
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 fn main() -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,

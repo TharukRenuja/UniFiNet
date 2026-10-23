@@ -54,7 +54,8 @@ impl privateBus {
             address,
         };
         let deadline = Instant::now() + Duration::from_secs(3);
-        while !bus.folder.join("bus").exists() {
+        // bind creates the path before listen; wait for an accepting socket.
+        while std::os::unix::net::UnixStream::connect(bus.folder.join("bus")).is_err() {
             assert!(
                 bus.child.try_wait().unwrap().is_none(),
                 "private bus exited"
