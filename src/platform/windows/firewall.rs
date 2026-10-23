@@ -50,8 +50,16 @@ impl Drop for engine {
         }
     }
 }
+#[cfg(test)]
 fn withFilter(
     rule: &subnetBlock,
+    action: impl FnOnce(&FWPM_FILTER0) -> io::Result<u64>,
+) -> io::Result<u64> {
+    withScopedFilter(rule, None, action)
+}
+fn withScopedFilter(
+    rule: &subnetBlock,
+    application: Option<&super::application::windowsApplicationIdentity>,
     action: impl FnOnce(&FWPM_FILTER0) -> io::Result<u64>,
 ) -> io::Result<u64> {
     let mut address6 = FWP_BYTE_ARRAY16::default();
@@ -99,7 +107,7 @@ fn withFilter(
             }
         }
     };
-    let mut conditions = [
+    let mut conditions = vec![
         FWPM_FILTER_CONDITION0 {
             fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
             matchType: FWP_MATCH_EQUAL,
@@ -127,6 +135,21 @@ fn withFilter(
             },
         },
     ];
+    let mut appBlob = FWP_BYTE_BLOB::default();
+    if let Some(application) = application {
+        appBlob.size = application.bytes.len() as u32;
+        appBlob.data = application.bytes.as_ptr().cast_mut();
+        conditions.push(FWPM_FILTER_CONDITION0 {
+            fieldKey: FWPM_CONDITION_ALE_APP_ID,
+            matchType: FWP_MATCH_EQUAL,
+            conditionValue: FWP_CONDITION_VALUE0 {
+                r#type: FWP_BYTE_BLOB_TYPE,
+                Anonymous: FWP_CONDITION_VALUE0_0 {
+                    byteBlob: &mut appBlob,
+                },
+            },
+        });
+    }
     let mut name: Vec<u16> = "unifinet temporary endpoint block"
         .encode_utf16()
         .chain(Some(0))
@@ -176,6 +199,20 @@ impl nativeBlocker {
         })
     }
     pub(crate) fn replace(&mut self, rules: &[subnetBlock]) -> io::Result<()> {
+        self.replaceScoped(rules, None)
+    }
+    pub(crate) fn replaceApplication(
+        &mut self,
+        rules: &[subnetBlock],
+        application: &super::application::windowsApplicationIdentity,
+    ) -> io::Result<()> {
+        self.replaceScoped(rules, Some(application))
+    }
+    fn replaceScoped(
+        &mut self,
+        rules: &[subnetBlock],
+        application: Option<&super::application::windowsApplicationIdentity>,
+    ) -> io::Result<()> {
         requireNonImpersonated()?;
         let handle = self
             .engine
@@ -195,7 +232,7 @@ impl nativeBlocker {
             }
             let mut filters = Vec::with_capacity(rules.len());
             for rule in rules {
-                filters.push(withFilter(rule, |filter| {
+                filters.push(withScopedFilter(rule, application, |filter| {
                     let mut id = 0;
                     check(unsafe { FwpmFilterAdd0(handle, filter, ptr::null_mut(), &mut id) })?;
                     Ok(id)
@@ -357,5 +394,38 @@ mod checks {
             check(0x80320009).unwrap_err().raw_os_error(),
             Some(0x80320009u32 as i32)
         );
+    }
+}
+
+#[cfg(test)]
+mod applicationChecks {
+    use super::*;
+    #[test]
+    fn appConditionNarrowsExistingSelectors() {
+        let identity = super::super::application::windowsApplicationIdentity {
+            bytes: vec![1, 2, 3, 4],
+        };
+        let rule = subnetBlock {
+            network: "127.0.0.1".parse().unwrap(),
+            prefixLength: 32,
+            port: 443,
+            protocol: socketProtocol::tcp,
+        };
+        withScopedFilter(&rule, Some(&identity), |filter| {
+            assert_eq!(filter.numFilterConditions, 4);
+            let conditions = unsafe { std::slice::from_raw_parts(filter.filterCondition, 4) };
+            assert_eq!(
+                conditions[3].fieldKey.data1,
+                FWPM_CONDITION_ALE_APP_ID.data1
+            );
+            assert_eq!(conditions[3].conditionValue.r#type, FWP_BYTE_BLOB_TYPE);
+            let blob = unsafe { &*conditions[3].conditionValue.Anonymous.byteBlob };
+            assert_eq!(
+                unsafe { std::slice::from_raw_parts(blob.data, blob.size as usize) },
+                identity.bytes
+            );
+            Ok(1)
+        })
+        .unwrap();
     }
 }

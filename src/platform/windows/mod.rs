@@ -78,3 +78,6 @@ mod tunnelModel;
 
 #[cfg(feature="queueControl")]
 pub(crate) mod shaping;
+
+#[cfg(feature="firewall")]
+pub(crate) mod application;

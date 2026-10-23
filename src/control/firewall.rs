@@ -272,3 +272,23 @@ mod quotaChecks {
         }
     }
 }
+
+#[cfg(windows)]
+pub use crate::platform::windows::application::{
+    resolveWindowsApplication, windowsApplicationIdentity,
+};
+
+#[cfg(windows)]
+impl endpointBlocker {
+    /// Replace this controller's rules with endpoint/subnet blocks scoped to one native app ID.
+    /// Path-derived identity is not a signer/hash or retained file lifetime. Native ALE semantics
+    /// and fail-open dynamic-session cleanup match replaceSubnets; no global application block.
+    pub fn replaceForWindowsApplication(
+        &mut self,
+        application: &windowsApplicationIdentity,
+        rules: &[subnetBlock],
+    ) -> io::Result<()> {
+        validateSubnetBlocks(rules)?;
+        self.native.replaceApplication(rules, application)
+    }
+}
