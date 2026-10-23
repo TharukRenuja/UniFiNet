@@ -185,3 +185,46 @@ fn callerDeadlineAndDropCloseIdleGreeting() {
         peer.await.unwrap();
     });
 }
+
+#[test]
+fn credentialLineInjectionNeverReachesWire() {
+    runtime().block_on(async {
+        for (user, password) in [
+            ("fixture\r\nNOOP", "private"),
+            ("fixture", "private\nLOGOUT"),
+        ] {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                let peer = tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut stream =
+                        tls::acceptTls(socket, Arc::new(serverConfig()), Duration::from_secs(2))
+                            .await
+                            .unwrap();
+                    stream.write_all(b"* OK fixture ready\r\n").await.unwrap();
+                    let mut byte = [0];
+                    assert_eq!(stream.read(&mut byte).await.unwrap(), 0);
+                });
+                let mut client = connectImapTls(
+                    address,
+                    "localhost",
+                    Arc::new(clientConfig()),
+                    Duration::from_secs(2),
+                )
+                .await
+                .unwrap();
+                assert!(client.read_response().await.unwrap().is_some());
+                let mut client = match client.login(user, password).await {
+                    Err((_, client)) => client,
+                    Ok(_) => panic!("Injected credentials were accepted"),
+                };
+                client.get_mut().shutdown().await.unwrap();
+                drop(client);
+                peer.await.unwrap();
+            })
+            .await
+            .unwrap();
+        }
+    });
+}
