@@ -192,6 +192,8 @@ fn qosOneRequiresBrokerAcknowledgment() {
         assert_ne!(&body[6..8], &[0, 0]);
         assert_eq!(&body[8..], &[7]);
         stream.write_all(&[0x40, 2, body[6], body[7]]).unwrap();
+        let mut closed = [0];
+        assert_eq!(stream.read(&mut closed).unwrap(), 0);
     });
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -229,6 +231,153 @@ fn qosOneRequiresBrokerAcknowledgment() {
                 }
             }
             assert!(acknowledged);
+        });
+    broker.join().unwrap();
+}
+
+#[test]
+fn subscriptionDeliversMessageAfterAcknowledgment() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let broker = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        assert_eq!(readPacket(&mut stream).0, 0x10);
+        stream.write_all(&[0x20, 2, 0, 0]).unwrap();
+        let (header, body) = readPacket(&mut stream);
+        assert_eq!(header, 0x82);
+        assert_ne!(&body[..2], &[0, 0]);
+        assert_eq!(&body[2..], &[0, 4, b't', b'e', b's', b't', 0]);
+        stream.write_all(&[0x90, 3, body[0], body[1], 0]).unwrap();
+        stream
+            .write_all(&[0x30, 7, 0, 4, b't', b'e', b's', b't', 42])
+            .unwrap();
+        let mut closed = [0];
+        assert_eq!(stream.read(&mut closed).unwrap(), 0);
+    });
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (client, mut eventLoop) = createMqttClient(
+                MqttOptions::new("subscription", "127.0.0.1", port),
+                2,
+                4096,
+                1,
+            )
+            .unwrap();
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(3), eventLoop.poll())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                Event::Incoming(Incoming::ConnAck(_))
+            ));
+            client.try_subscribe("test", QoS::AtMostOnce).unwrap();
+            let mut acknowledged = false;
+            let mut delivered = false;
+            for _ in 0..5 {
+                match tokio::time::timeout(Duration::from_secs(3), eventLoop.poll())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                {
+                    Event::Incoming(Incoming::SubAck(_)) => acknowledged = true,
+                    Event::Incoming(Incoming::Publish(message)) => {
+                        assert!(acknowledged);
+                        assert_eq!(message.topic, "test");
+                        assert_eq!(message.payload.as_ref(), &[42]);
+                        delivered = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(delivered);
+        });
+    broker.join().unwrap();
+}
+
+#[test]
+fn callerCanReconnectAfterPeerExit() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let broker = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            assert_eq!(readPacket(&mut stream).0, 0x10);
+            stream.write_all(&[0x20, 2, 0, 0]).unwrap();
+        }
+    });
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (_client, mut eventLoop) =
+                createMqttClient(MqttOptions::new("recovery", "127.0.0.1", port), 2, 4096, 1)
+                    .unwrap();
+            for connection in 0..2 {
+                assert!(matches!(
+                    tokio::time::timeout(Duration::from_secs(3), eventLoop.poll())
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    Event::Incoming(Incoming::ConnAck(_))
+                ));
+                if connection == 0 {
+                    assert!(
+                        tokio::time::timeout(Duration::from_secs(3), eventLoop.poll())
+                            .await
+                            .unwrap()
+                            .is_err()
+                    );
+                }
+            }
+        });
+    broker.join().unwrap();
+}
+
+#[test]
+fn deadlineAndDropCloseUnacknowledgedConnection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let broker = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        assert_eq!(readPacket(&mut stream).0, 0x10);
+        let mut byte = [0];
+        assert_eq!(stream.read(&mut byte).unwrap(), 0);
+    });
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (client, mut eventLoop) =
+                createMqttClient(MqttOptions::new("deadline", "127.0.0.1", port), 2, 4096, 1)
+                    .unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), eventLoop.poll())
+                    .await
+                    .is_err()
+            );
+            drop(eventLoop);
+            drop(client);
         });
     broker.join().unwrap();
 }
