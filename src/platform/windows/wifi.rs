@@ -10,6 +10,10 @@ mod links;
 #[path = "scan.rs"]
 mod scan;
 
+#[cfg(all(test, feature="wifiControl"))]
+#[path="connection-events.rs"]
+mod connectionEvents;
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }

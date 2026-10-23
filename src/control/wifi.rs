@@ -764,3 +764,15 @@ pub fn observeNetworkManagerConnection(
         ))
     }
 }
+
+/// Selected Windows ACM scalar evidence. No profile, SSID or XML is retained.
+/// An event is interface-scoped, not correlated with one caller's request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct windowsConnectionEvent {
+    pub nativeCode: u32,
+    pub nativeReason: Option<u32>,
+    pub nativeConnectionMode: Option<i32>,
+    pub nativeBssType: Option<i32>,
+    pub nativeSecurityEnabled: Option<bool>,
+    pub nativeFlags: Option<u32>,
+}
