@@ -139,3 +139,17 @@ pub async fn acceptLocalUser(
         )),
     }
 }
+
+/// Creates one local Windows pipe instance with a protected DACL granting read/write only
+/// to an explicit numeric principal SID. Requires the caller's Tokio I/O runtime.
+/// Rejects remote clients and existing pipe names; no inherited/default DACL or handle.
+/// Group/well-known SIDs can admit many users: trusted policy must choose the principal.
+/// The caller owns connect/read deadlines, server identity verification and action authorization.
+/// No administrative approval, token inspection or privileged action is performed.
+#[cfg(windows)]
+pub fn createWindowsLocalServer(
+    path: &Path,
+    principalSid: &str,
+) -> io::Result<named_pipe::NamedPipeServer> {
+    crate::platform::local::createServer(path, principalSid)
+}

@@ -153,3 +153,108 @@ pub(crate) fn inspectClient(
     }
     Ok(crate::protocols::local::localPeer::windowsPipeClientProcess { processId })
 }
+
+#[cfg(any(windows, test))]
+fn pipeSecurityDescriptor(principalSid: &str) -> io::Result<Vec<u16>> {
+    // Numeric SID syntax prevents inserting additional SDDL trustees or ACEs.
+    if principalSid.len() > 184
+        || !principalSid.starts_with("S-1-")
+        || principalSid[4..].split('-').count() < 2
+        || principalSid[4..]
+            .split('-')
+            .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a bounded numeric Windows SID",
+        ));
+    }
+    Ok(format!("D:P(A;;GRGW;;;{principalSid})")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect())
+}
+
+#[cfg(windows)]
+pub(crate) fn createServer(
+    path: &Path,
+    principalSid: &str,
+) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            },
+            SECURITY_ATTRIBUTES,
+        },
+    };
+    let name: Vec<u16> = path.as_os_str().encode_wide().take(257).collect();
+    validatePipeName(&name)?;
+    let text = pipeSecurityDescriptor(principalSid)?;
+    let mut descriptor = std::ptr::null_mut();
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    #[allow(non_camel_case_types)]
+    struct descriptorOwner(*mut std::ffi::c_void);
+    impl Drop for descriptorOwner {
+        fn drop(&mut self) {
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
+    }
+    let descriptor = descriptorOwner(descriptor);
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    // Windows copies the descriptor during creation; the owner outlives the native call.
+    unsafe {
+        tokio::net::windows::named_pipe::ServerOptions::new()
+            .first_pipe_instance(true)
+            .max_instances(1)
+            .reject_remote_clients(true)
+            .create_with_security_attributes_raw(
+                path,
+                (&mut attributes as *mut SECURITY_ATTRIBUTES).cast(),
+            )
+    }
+}
+
+#[cfg(test)]
+mod securityTests {
+    use super::*;
+    #[test]
+    fn explicitNumericPrincipalCannotInjectPolicy() {
+        let text = pipeSecurityDescriptor("S-1-5-21-1-2-3-1000").unwrap();
+        assert_eq!(
+            String::from_utf16(&text[..text.len() - 1]).unwrap(),
+            "D:P(A;;GRGW;;;S-1-5-21-1-2-3-1000)"
+        );
+        for sid in [
+            "",
+            "WD",
+            "S-1-5",
+            "S-1--5",
+            "S-1-5-",
+            "S-1-5-18)(A;;GA;;;WD)",
+            "S-1-5-18\0",
+            "S-1-5- 18",
+        ] {
+            assert!(pipeSecurityDescriptor(sid).is_err());
+        }
+        assert!(pipeSecurityDescriptor(&format!("S-1-5-{}", "1".repeat(185))).is_err());
+    }
+}
