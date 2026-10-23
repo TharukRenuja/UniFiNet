@@ -22,3 +22,6 @@ pub mod local;
 
 #[cfg(feature = "transportAsync")]
 pub mod asynchronous;
+
+#[cfg(feature="mqtt")]
+pub mod mqtt;
