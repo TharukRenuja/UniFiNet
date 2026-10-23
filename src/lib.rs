@@ -15,3 +15,6 @@ pub use observe::accounting::{
 pub use system::interfaces;
 
 mod platform;
+
+/// Build-time support only; no native probing or privilege checks.
+pub mod capabilities;
