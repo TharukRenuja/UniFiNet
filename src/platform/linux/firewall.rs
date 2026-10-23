@@ -144,6 +144,23 @@ fn replacement(table: &str, rules: &[subnetBlock]) -> Value {
     }
     json!({"nftables":commands})
 }
+fn quotaReplacement(table: &str, rules: &[crate::control::firewall::endpointQuota]) -> Value {
+    let selectors = rules
+        .iter()
+        .map(|r| subnetBlock::from(&r.endpoint))
+        .collect::<Vec<_>>();
+    let mut batch = replacement(table, &selectors);
+    for (index, rule) in rules.iter().enumerate() {
+        batch["nftables"][index + 1]["add"]["rule"]["expr"]
+            .as_array_mut()
+            .unwrap()
+            .insert(
+                3,
+                json!({"quota":{"val":rule.budgetBytes,"val_unit":"bytes","used":0,"inv":true}}),
+            );
+    }
+    batch
+}
 pub(crate) struct nativeBlocker {
     context: Option<nativeContext>,
     table: String,
@@ -175,6 +192,15 @@ impl nativeBlocker {
         })
     }
     pub(crate) fn replace(&mut self, rules: &[subnetBlock]) -> io::Result<()> {
+        self.replaceBatch(replacement(&self.table, rules))
+    }
+    pub(crate) fn replaceQuotas(
+        &mut self,
+        rules: &[crate::control::firewall::endpointQuota],
+    ) -> io::Result<()> {
+        self.replaceBatch(quotaReplacement(&self.table, rules))
+    }
+    fn replaceBatch(&mut self, batch: Value) -> io::Result<()> {
         if namespace()? != self.namespace {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -187,7 +213,7 @@ impl nativeBlocker {
                 "Transient firewall controller was closed after a native failure",
             )
         })?;
-        let result = context.run(replacement(&self.table, rules).to_string());
+        let result = context.run(batch.to_string());
         if result.is_err() {
             self.context.take();
         }
@@ -241,5 +267,28 @@ mod checks {
             "::1"
         );
         assert!(replace.to_string().contains("unifinetTest"));
+    }
+}
+
+#[cfg(test)]
+mod quotaChecks {
+    use super::*;
+    #[test]
+    fn quotaBeforeDrop() {
+        let rule = crate::control::firewall::endpointQuota {
+            endpoint: crate::control::firewall::endpointBlock {
+                address: "::1".parse().unwrap(),
+                port: 77,
+                protocol: socketProtocol::udp,
+            },
+            budgetBytes: 1234,
+        };
+        let batch = quotaReplacement("test", &[rule]);
+        let expr = &batch["nftables"][1]["add"]["rule"]["expr"];
+        assert_eq!(
+            expr[3],
+            json!({"quota":{"val":1234,"val_unit":"bytes","used":0,"inv":true}})
+        );
+        assert_eq!(expr[4], json!({"drop":null}));
     }
 }

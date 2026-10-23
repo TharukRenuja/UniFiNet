@@ -195,3 +195,80 @@ mod checks {
         assert!(validateEndpointBlocks(&vec![rule; 257]).is_err());
     }
 }
+
+/// Independent exact outbound endpoint budget in native packet-length bytes, not payload bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct endpointQuota {
+    pub endpoint: endpointBlock,
+    pub budgetBytes: u64,
+}
+/// Reject duplicate selectors, invalid ports and budgets before any native change.
+pub fn validateEndpointQuotas(rules: &[endpointQuota]) -> io::Result<()> {
+    if rules.len() > 256 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "At most256 quotas",
+        ));
+    }
+    for (index, rule) in rules.iter().enumerate() {
+        if rule.endpoint.port == 0
+            || rule.budgetBytes == 0
+            || rule.budgetBytes > i64::MAX as u64
+            || rules[..index]
+                .iter()
+                .any(|prior| prior.endpoint == rule.endpoint)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid or duplicate endpoint quota",
+            ));
+        }
+    }
+    Ok(())
+}
+impl endpointBlocker {
+    /// Replace this controller's entire policy with fresh independent endpoint quotas.
+    /// Every successful replacement resets consumption. Native failure closes the controller
+    /// and releases its policy (fail open). No persistent, monthly or per-process guarantee.
+    /// Linux only; equality/packet accounting follows native quota semantics.
+    pub fn replaceQuotas(&mut self, rules: &[endpointQuota]) -> io::Result<()> {
+        validateEndpointQuotas(rules)?;
+        #[cfg(target_os = "linux")]
+        {
+            self.native.replaceQuotas(rules)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Native endpoint quotas unavailable",
+            ))
+        }
+    }
+}
+#[cfg(test)]
+mod quotaChecks {
+    use super::*;
+    #[test]
+    fn budgetsAndDuplicates() {
+        let row = endpointQuota {
+            endpoint: endpointBlock {
+                address: "127.0.0.1".parse().unwrap(),
+                port: 1,
+                protocol: socketProtocol::udp,
+            },
+            budgetBytes: 1,
+        };
+        validateEndpointQuotas(&[row.clone()]).unwrap();
+        assert!(validateEndpointQuotas(&[row.clone(), row.clone()]).is_err());
+        for budget in [0, u64::MAX] {
+            assert!(
+                validateEndpointQuotas(&[endpointQuota {
+                    budgetBytes: budget,
+                    ..row.clone()
+                }])
+                .is_err()
+            );
+        }
+    }
+}
