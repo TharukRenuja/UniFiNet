@@ -10,6 +10,7 @@
         feature = "neighborInfo",
         feature = "routeInfo",
         feature = "counterInfo",
+        feature = "linkInfo",
         feature = "firewall",
         feature = "trafficObserve",
         feature = "gnomeProxy",
@@ -29,6 +30,7 @@ pub(crate) mod linux;
         feature = "systemDns",
         feature = "socketInfo",
         feature = "counterInfo",
+        feature = "linkInfo",
         feature = "processInfo",
         feature = "neighborInfo",
         feature = "routeInfo",
@@ -53,6 +55,7 @@ mod macosDnsModel;
         feature = "neighborInfo",
         feature = "routeInfo",
         feature = "counterInfo",
+        feature = "linkInfo",
         feature = "firewall",
         feature = "proxyInfo",
         feature = "wifiInfo",
@@ -100,7 +103,8 @@ mod macosNeighborModel;
     any(
         feature = "counterInfo",
         feature = "neighborInfo",
-        feature = "routeInfo"
+        feature = "routeInfo",
+        all(target_os="macos",feature="linkInfo")
     )
 ))]
 #[path = "macos/routing.rs"]
@@ -171,3 +175,7 @@ mod windowsRasChecks;
 #[cfg(all(test,feature="vpnInfo",not(target_os="macos")))]
 #[path="macos/vpn.rs"]
 mod macosVpnChecks;
+
+#[cfg(all(test,feature="linkInfo",not(windows)))]
+#[path="windows/kinds.rs"]
+mod windowsKindChecks;

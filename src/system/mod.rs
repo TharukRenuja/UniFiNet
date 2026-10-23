@@ -18,6 +18,7 @@ pub mod sockets;
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
+    feature = "linkInfo",
     feature = "proxyInfo",
     feature = "wifiInfo"
 ))]
@@ -70,3 +71,6 @@ pub mod wifi;
 
 #[cfg(feature="vpnInfo")]
 pub mod vpn;
+
+#[cfg(feature="linkInfo")]
+pub mod links;

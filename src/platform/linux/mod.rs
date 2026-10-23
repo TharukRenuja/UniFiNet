@@ -21,7 +21,8 @@ pub(crate) use descriptors::{getProcessSocket, listSocketDescriptors};
     feature = "socketInfo",
     feature = "neighborInfo",
     feature = "routeInfo",
-    feature = "counterInfo"
+    feature = "counterInfo",
+    feature = "linkInfo"
 ))]
 mod netlink;
 
@@ -106,3 +107,6 @@ pub(crate) mod wifiObserver;
 
 #[cfg(feature="vpnInfo")]
 pub(crate) mod vpn;
+
+#[cfg(feature="linkInfo")]
+pub(crate) mod kinds;

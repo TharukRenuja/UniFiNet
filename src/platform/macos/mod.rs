@@ -64,3 +64,6 @@ pub(crate) mod dnsChanges;
 
 #[cfg(feature="vpnInfo")]
 pub(crate) mod vpn;
+
+#[cfg(feature="linkInfo")]
+pub(crate) mod kinds;

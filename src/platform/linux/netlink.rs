@@ -6,6 +6,7 @@ use crate::system::timeout::remaining;
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
+    feature = "linkInfo",
     feature = "addressControl"
 ))]
 use netlink_packet_core::{
@@ -19,6 +20,7 @@ use std::{io, os::fd::AsRawFd, time::Instant};
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
+    feature = "linkInfo",
     feature = "addressControl"
 ))]
 pub(super) struct dumpIdentity {
@@ -34,6 +36,7 @@ fn invalid(message: &str) -> io::Error {
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
+    feature = "linkInfo",
     feature = "addressControl"
 ))]
 #[derive(Debug, PartialEq, Eq)]
@@ -47,6 +50,7 @@ pub(super) enum dumpProgress {
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
+    feature = "linkInfo",
     feature = "addressControl"
 ))]
 fn kernelResult(code: i32) -> io::Result<()> {
@@ -64,6 +68,7 @@ fn kernelResult(code: i32) -> io::Result<()> {
     feature = "neighborInfo",
     feature = "routeInfo",
     feature = "counterInfo",
+    feature = "linkInfo",
     feature = "addressControl"
 ))]
 pub(super) fn decodeFrames<I: NetlinkDeserializable, R>(
