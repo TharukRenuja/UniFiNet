@@ -26,10 +26,13 @@ pub struct windowsSocketShaper<'a> {
 }
 impl windowsSocketShaper<'_> {
     pub fn finish(&mut self) -> io::Result<()> {
+        self.finishWith(QOSCloseHandle)
+    }
+    fn finishWith(&mut self, close: unsafe extern "system" fn(HANDLE) -> i32) -> io::Result<()> {
         if self.handle.is_null() {
             return Ok(());
         }
-        if unsafe { QOSCloseHandle(self.handle) } == 0 {
+        if unsafe { close(self.handle) } == 0 {
             return Err(io::Error::last_os_error());
         }
         self.handle = ptr::null_mut();
@@ -146,6 +149,36 @@ fn shape(
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[allow(non_upper_case_globals)]
+    static closeCalls: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    unsafe extern "system" fn closeFake(_: HANDLE) -> i32 {
+        if closeCalls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            unsafe { windows_sys::Win32::Foundation::SetLastError(5) };
+            0
+        } else {
+            1
+        }
+    }
+    #[test]
+    fn failedCloseRetainsHandleThenSuccessIsIdempotent() {
+        use std::sync::atomic::Ordering;
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        closeCalls.store(0, Ordering::SeqCst);
+        let mut guard = windowsSocketShaper {
+            handle: std::ptr::dangling_mut::<u8>().cast(),
+            socket: socket.as_socket(),
+        };
+        assert_eq!(
+            guard.finishWith(closeFake).unwrap_err().raw_os_error(),
+            Some(5)
+        );
+        assert!(!guard.handle.is_null());
+        guard.finishWith(closeFake).unwrap();
+        assert!(guard.handle.is_null());
+        guard.finishWith(closeFake).unwrap();
+        drop(guard);
+        assert_eq!(closeCalls.load(Ordering::SeqCst), 2);
+    }
     #[test]
     fn selectedNativeRateFields() {
         assert!(rate(0).is_err());
