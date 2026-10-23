@@ -866,3 +866,12 @@ The adapter reads bounded native cache without an active scan, refuses missing/p
 `deactivateNetworkManagerConnection` accepts a pinned native owner and explicit active-connection object. It submits DeactivateConnection without deleting a profile or shutting down the device. It can interrupt connectivity; native authorization applies. Receipt success means acknowledgement only, not completed disconnection. Total deadline covers waiting, not remote cancellation. Never retry or deactivate implicitly after an activation timeout.
 
 `getNetworkManagerConnectionState` reads State from one pinned active-connection object. It preserves unknown numeric states, checks the service owner before and after the query, and bounds waiting with one deadline. Missing objects and owner loss are errors, never inferred disconnections. An activated value describes NetworkManager state; it does not prove Internet access, every historical transition, or causation by your request.
+
+
+## Bounded NetworkManager connection observation
+
+With `wifiControl`, call `control::wifi::observeNetworkManagerConnection(timeout, &receipt)` on a worker thread for an already-returned active connection. It reads a baseline then retains native `StateChanged` state/reason pairs during the remaining window. Unknown native values stay explicit. It does not activate, disconnect, read secrets or test Internet access.
+
+Success means the window ended with a baseline available; it does not mean connection completion. Baseline and queued signals are not atomic: `baselineOrderingUncertain` is explicit. Events before subscription and events still queued at the deadline are outside returned evidence. There is no complete timeline or request-correlation guarantee. Callers must not treat an earlier queued activated event as proof of current connectivity.
+
+Provider loss, stream failure, invalid evidence and retention limits return an `io::Error` containing `networkManagerObservationError`; downcast its inner error to inspect `partial` and `stop`. A deadline before the baseline returns the same typed partial error. Limits are 128 retained events, 4096 bytes per decoded signal and 1 MiB retained signal framing; each subscription queue holds at most eight messages. Native transport allocation occurs before decoder size checks. Separate command/signal connections avoid signal backpressure blocking query replies, but do not guarantee loss-free delivery. Windows/macOS return Unsupported for this provider-specific operation.

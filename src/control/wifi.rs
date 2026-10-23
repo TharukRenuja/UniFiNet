@@ -94,21 +94,17 @@ mod checks {
             "/org/freedesktop/NetworkManager/Settings/",
             "/org/freedesktop/NetworkManager/Settings/../7",
         ] {
-            assert!(
-                validate(&networkManagerProfileRequest {
-                    profilePath: path.into(),
-                    ..request.clone()
-                })
-                .is_err()
-            );
-        }
-        assert!(
-            validate(&networkManagerProfileRequest {
-                nativeOwner: "org.freedesktop.NetworkManager".into(),
-                ..request
+            assert!(validate(&networkManagerProfileRequest {
+                profilePath: path.into(),
+                ..request.clone()
             })
-            .is_err()
-        );
+            .is_err());
+        }
+        assert!(validate(&networkManagerProfileRequest {
+            nativeOwner: "org.freedesktop.NetworkManager".into(),
+            ..request
+        })
+        .is_err());
     }
 }
 
@@ -180,13 +176,11 @@ mod windowsChecks {
         };
         validateWindows(&request).unwrap();
         for name in ["".into(), "bad\0profile".into(), "x".repeat(256)] {
-            assert!(
-                validateWindows(&windowsProfileRequest {
-                    profileName: name,
-                    ..request.clone()
-                })
-                .is_err()
-            );
+            assert!(validateWindows(&windowsProfileRequest {
+                profileName: name,
+                ..request.clone()
+            })
+            .is_err());
         }
     }
 }
@@ -684,7 +678,7 @@ impl std::fmt::Display for networkManagerObservationError {
     }
 }
 impl std::error::Error for networkManagerObservationError {}
-#[cfg(test)]
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn observationError(
     partial: networkManagerObservation,
     stop: networkManagerObservationStop,
@@ -729,5 +723,44 @@ mod observationChecks {
             assert_eq!(detail.partial, partial);
             assert_eq!(detail.stop, stop);
         }
+    }
+}
+
+/// Observe a pinned active object for one bounded window, without changing networking.
+/// Success means the window ended after a baseline was read, not connection completion.
+/// Baseline/signals are not atomically ordered; pre-subscription events and queued events
+/// at the deadline are outside returned evidence. No gap-free timeline is promised.
+/// Provider loss, malformed evidence and retention limits return typed partial history.
+/// Native transport allocates messages before the decoder's size bounds are applied.
+pub fn observeNetworkManagerConnection(
+    timeout: Duration,
+    target: &networkManagerProfileReceipt,
+) -> io::Result<networkManagerObservation> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid observation window"))?;
+    if !validOwner(&target.nativeOwner)
+        || !numbered(
+            &target.activeConnectionPath,
+            "/org/freedesktop/NetworkManager/ActiveConnection/",
+        )
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid active connection target",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return crate::platform::linux::wifiObserver::read(deadline, target);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "NetworkManager observation unavailable",
+        ))
     }
 }

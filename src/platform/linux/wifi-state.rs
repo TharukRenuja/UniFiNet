@@ -33,7 +33,7 @@ pub(crate) fn read(
         }
     })
 }
-async fn query(
+pub(super) async fn query(
     connection: &zbus::Connection,
     deadline: Instant,
     target: &networkManagerProfileReceipt,
