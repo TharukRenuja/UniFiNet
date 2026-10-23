@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+smtp = ["dep:lettre", "tls"]
 default = []
 mqtt = ["dep:rumqttc", "dep:tokio"]
 mqttTls = ["mqtt", "tls", "rumqttc/use-rustls-no-provider"]
@@ -53,6 +54,7 @@ quic = ["tls", "dep:quinn"]
 http3 = ["quic", "dep:h3", "dep:h3-quinn", "dep:bytes", "dep:http"]
 
 [dependencies]
+lettre = { version = "=0.11.23", optional = true, default-features = false, features = ["smtp-transport", "tokio1-rustls", "rustls-platform-verifier", "aws-lc-rs"] }
 rumqttc = { version = "=0.25.1", optional = true, default-features = false }
 async-io = { version = "=2.6.0", optional = true }
 url = { version = "=2.5.8", optional = true }

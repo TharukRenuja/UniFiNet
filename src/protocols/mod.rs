@@ -25,3 +25,6 @@ pub mod asynchronous;
 
 #[cfg(feature="mqtt")]
 pub mod mqtt;
+
+#[cfg(feature = "smtp")]
+pub mod smtp;
