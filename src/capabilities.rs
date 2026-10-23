@@ -134,6 +134,7 @@ mod checks {
 pub enum inspectionOperation {
     tcpStreamInfo,
     tcpConnectionInfo,
+    processTcpConnectionInfo,
     processInventory,
     processSockets,
     socketTables,
@@ -191,6 +192,7 @@ pub fn getCompiledInspection(operation: inspectionOperation) -> capabilityStatus
     let (enabled, implemented) = match operation {
         tcpStreamInfo => (cfg!(feature = "tcpInfo"), desktop),
         tcpConnectionInfo => (cfg!(feature = "tcpConnections"), linux),
+        processTcpConnectionInfo => (cfg!(feature = "processTcpInfo"), linux),
         processInventory => (cfg!(feature = "processInfo"), desktop),
         processSockets => (cfg!(feature = "processSockets"), desktop),
         socketTables => (cfg!(feature = "socketInfo"), linux || windows),

@@ -85,6 +85,24 @@ pub fn listTcpConnections(
     timeout: Duration,
     maxRecords: usize,
 ) -> io::Result<tcpConnectionSnapshot> {
+    let deadline = tcpDumpDeadline(timeout, maxRecords)?;
+    super::timeout::remaining(deadline)?;
+    #[cfg(target_os = "linux")]
+    let result = crate::platform::linux::listTcpConnections(family, deadline, maxRecords);
+    #[cfg(not(target_os = "linux"))]
+    let result = {
+        let _ = family;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native TCP table measurements unavailable for this OS",
+        ))
+    };
+    super::timeout::remaining(deadline)?;
+    result
+}
+
+#[cfg(feature = "tcpConnections")]
+fn tcpDumpDeadline(timeout: Duration, maxRecords: usize) -> io::Result<Instant> {
     let deadline = Instant::now()
         .checked_add(timeout)
         .filter(|_| !timeout.is_zero())
@@ -100,17 +118,61 @@ pub fn listTcpConnections(
             "TCP dump needs1..=16384 output records",
         ));
     }
+    Ok(deadline)
+}
+
+/// Associations sampled while the retained process remained live at both checkpoints.
+/// Descriptors are not retained; shared/passed sockets and ABA changes prevent exclusivity.
+#[cfg(feature = "processTcpInfo")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct processTcpConnectionSnapshot {
+    pub identity: super::processes::processIdentity,
+    pub snapshot: tcpConnectionSnapshot,
+}
+/// Linux-only descriptor/inode association of measured TCP rows, with before/after checks.
+/// Native visibility, partial scans and current caller network namespace remain explicit.
+/// The result is not a per-process byte delta or proof that this process caused every byte.
+#[cfg(feature = "processTcpInfo")]
+pub fn listProcessTcpConnections(
+    process: &super::processes::processHandle,
+    family: super::addressFamily,
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<processTcpConnectionSnapshot> {
+    let deadline = tcpDumpDeadline(timeout, maxRecords)?;
     super::timeout::remaining(deadline)?;
     #[cfg(target_os = "linux")]
-    let result = crate::platform::linux::listTcpConnections(family, deadline, maxRecords);
+    {
+        if !process.isRunning()? {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Process has exited",
+            ));
+        }
+        let snapshot = crate::platform::linux::listProcessTcpConnections(
+            process.identity().processId,
+            family,
+            deadline,
+            maxRecords,
+        )?;
+        if !process.isRunning()? {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Process exited during TCP measurement query",
+            ));
+        }
+        super::timeout::remaining(deadline)?;
+        Ok(processTcpConnectionSnapshot {
+            identity: process.identity().clone(),
+            snapshot,
+        })
+    }
     #[cfg(not(target_os = "linux"))]
-    let result = {
-        let _ = family;
+    {
+        let _ = (process, family);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Native TCP table measurements unavailable for this OS",
+            "Process-associated TCP table measurements unavailable for this OS",
         ))
-    };
-    super::timeout::remaining(deadline)?;
-    result
+    }
 }

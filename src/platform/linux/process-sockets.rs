@@ -11,8 +11,37 @@ pub(crate) fn listProcessSockets(
     deadline: Instant,
     maxRecords: usize,
 ) -> io::Result<(socketSnapshot, Option<usize>)> {
+    withDescriptors(processId, deadline, |before| {
+        let mut snapshot = super::listSockets(family, protocol, deadline, 16384)?;
+        let inodes: std::collections::HashSet<_> = before
+            .records
+            .iter()
+            .filter_map(|row| row.nativeInode)
+            .collect();
+        snapshot
+            .records
+            .retain(|row| row.nativeInode.is_some_and(|inode| inodes.contains(&inode)));
+        for row in &mut snapshot.records {
+            row.processAssociations = Some(vec![processAssociation {
+                processId,
+                basis: associationBasis::nativeDescriptorInodeMatch,
+            }]);
+        }
+        snapshot.truncated |= before.truncated || snapshot.records.len() > maxRecords;
+        snapshot.records.truncate(maxRecords);
+        snapshot.provider = "linuxProcessInetDiag";
+        Ok((snapshot, None))
+    })
+}
+
+#[allow(non_camel_case_types)]
+fn withDescriptors<result>(
+    processId: u32,
+    deadline: Instant,
+    query: impl FnOnce(&crate::system::sockets::socketDescriptors) -> io::Result<result>,
+) -> io::Result<result> {
     let mut before = super::listSocketDescriptors(processId, deadline, 16384)?;
-    let mut snapshot = super::listSockets(family, protocol, deadline, 16384)?;
+    let result = query(&before)?;
     let mut after = super::listSocketDescriptors(processId, deadline, 16384)?;
     before.records.sort_unstable_by_key(|row| row.descriptor);
     after.records.sort_unstable_by_key(|row| row.descriptor);
@@ -22,23 +51,56 @@ pub(crate) fn listProcessSockets(
             "Process socket descriptors changed during query",
         ));
     }
-    let inodes: std::collections::HashSet<_> = before
-        .records
-        .iter()
-        .filter_map(|row| row.nativeInode)
-        .collect();
-    snapshot
-        .records
-        .retain(|row| row.nativeInode.is_some_and(|inode| inodes.contains(&inode)));
-    for row in &mut snapshot.records {
-        row.processAssociations = Some(vec![processAssociation {
-            processId,
-            basis: associationBasis::nativeDescriptorInodeMatch,
-        }]);
-    }
-    snapshot.truncated |= before.truncated || snapshot.records.len() > maxRecords;
-    snapshot.records.truncate(maxRecords);
-    snapshot.provider = "linuxProcessInetDiag";
     remaining(deadline)?;
-    Ok((snapshot, None))
+    Ok(result)
+}
+#[cfg(feature = "processTcpInfo")]
+pub(crate) fn listProcessTcpConnections(
+    processId: u32,
+    family: addressFamily,
+    deadline: Instant,
+    maxRecords: usize,
+) -> io::Result<crate::system::tcp::tcpConnectionSnapshot> {
+    withDescriptors(processId, deadline, |before| {
+        let mut snapshot = super::listTcpConnections(family, deadline, 16384)?;
+        let inodes: std::collections::HashSet<_> = before
+            .records
+            .iter()
+            .filter_map(|row| row.nativeInode)
+            .collect();
+        snapshot.records.retain(|row| {
+            row.socket
+                .nativeInode
+                .is_some_and(|inode| inodes.contains(&inode))
+        });
+        for row in &mut snapshot.records {
+            row.socket.processAssociations = Some(vec![processAssociation {
+                processId,
+                basis: associationBasis::nativeDescriptorInodeMatch,
+            }]);
+        }
+        snapshot.truncated |= before.truncated || snapshot.records.len() > maxRecords;
+        snapshot.records.truncate(maxRecords);
+        snapshot.provider = "linuxProcessInetDiagTcpInfo";
+        Ok(snapshot)
+    })
+}
+
+#[cfg(test)]
+mod checks {
+    use super::*;
+    #[test]
+    fn descriptorChangeInsideAcquisitionIsRejected() {
+        let mut added = None;
+        let result = withDescriptors(
+            std::process::id(),
+            Instant::now() + std::time::Duration::from_secs(3),
+            |_| {
+                added = Some(std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        drop(added);
+    }
 }
