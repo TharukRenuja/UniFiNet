@@ -76,3 +76,6 @@ pub async fn probeTcpAsync(target: SocketAddr, timeout: Duration) -> io::Result<
         connection,
     })
 }
+
+#[cfg(feature = "icmp")]
+pub mod icmp;
