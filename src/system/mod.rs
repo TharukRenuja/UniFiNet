@@ -12,6 +12,7 @@ pub mod sockets;
 #[cfg(any(
     feature = "interfaceControl",
     feature = "wifiControl",
+    all(feature = "vpnInfo", target_os = "linux"),
     feature = "dnsControl",
     feature = "socketInfo",
     feature = "neighborInfo",
@@ -66,3 +67,6 @@ pub mod proxies;
 
 #[cfg(feature = "wifiInfo")]
 pub mod wifi;
+
+#[cfg(feature="vpnInfo")]
+pub mod vpn;

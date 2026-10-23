@@ -103,3 +103,6 @@ mod wifiEvents;
 #[cfg(feature="wifiControl")]
 #[path="wifi-observer.rs"]
 pub(crate) mod wifiObserver;
+
+#[cfg(feature="vpnInfo")]
+pub(crate) mod vpn;
