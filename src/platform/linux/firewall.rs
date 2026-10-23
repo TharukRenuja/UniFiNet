@@ -144,6 +144,19 @@ fn replacement(table: &str, rules: &[subnetBlock]) -> Value {
     }
     json!({"nftables":commands})
 }
+fn uidReplacement(table: &str, uid: u32, rules: &[subnetBlock]) -> Value {
+    let mut batch = replacement(table, rules);
+    for command in batch["nftables"].as_array_mut().unwrap().iter_mut().skip(1) {
+        command["add"]["rule"]["expr"]
+            .as_array_mut()
+            .unwrap()
+            .insert(
+                0,
+                json!({"match":{"op":"==","left":{"meta":{"key":"skuid"}},"right":uid}}),
+            );
+    }
+    batch
+}
 fn quotaReplacement(table: &str, rules: &[crate::control::firewall::endpointQuota]) -> Value {
     let selectors = rules
         .iter()
@@ -199,6 +212,9 @@ impl nativeBlocker {
         rules: &[crate::control::firewall::endpointQuota],
     ) -> io::Result<()> {
         self.replaceBatch(quotaReplacement(&self.table, rules))
+    }
+    pub(crate) fn replaceSocketUid(&mut self, uid: u32, rules: &[subnetBlock]) -> io::Result<()> {
+        self.replaceBatch(uidReplacement(&self.table, uid, rules))
     }
     fn replaceBatch(&mut self, batch: Value) -> io::Result<()> {
         if namespace()? != self.namespace {
@@ -289,6 +305,26 @@ mod quotaChecks {
             expr[3],
             json!({"quota":{"val":1234,"val_unit":"bytes","used":0,"inv":true}})
         );
+        assert_eq!(expr[4], json!({"drop":null}));
+    }
+}
+
+#[cfg(test)]
+mod uidChecks {
+    use super::*;
+    #[test]
+    fn socketUidNarrowsExistingSelector() {
+        let rule = subnetBlock {
+            network: "127.0.0.1".parse().unwrap(),
+            prefixLength: 32,
+            port: 1,
+            protocol: socketProtocol::udp,
+        };
+        let batch = uidReplacement("test", 1234, &[rule]);
+        let expr = &batch["nftables"][1]["add"]["rule"]["expr"];
+        assert_eq!(expr.as_array().unwrap().len(), 5);
+        assert_eq!(expr[0]["match"]["left"]["meta"]["key"], "skuid");
+        assert_eq!(expr[0]["match"]["right"], 1234);
         assert_eq!(expr[4], json!({"drop":null}));
     }
 }

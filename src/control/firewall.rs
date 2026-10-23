@@ -292,3 +292,24 @@ impl endpointBlocker {
         self.native.replaceApplication(rules, application)
     }
 }
+
+#[cfg(target_os = "linux")]
+impl endpointBlocker {
+    /// Replace this controller's blocks scoped to native originating-socket UID.
+    /// Not executable/PID identity or necessarily the sending task's current UID.
+    /// UID interpretation follows native nftables/network/user-namespace mappings.
+    pub fn replaceForLinuxSocketUid(
+        &mut self,
+        nativeUid: u32,
+        rules: &[subnetBlock],
+    ) -> io::Result<()> {
+        validateSubnetBlocks(rules)?;
+        if nativeUid == u32::MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid native socket UID",
+            ));
+        }
+        self.native.replaceSocketUid(nativeUid, rules)
+    }
+}

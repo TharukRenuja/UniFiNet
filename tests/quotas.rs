@@ -72,6 +72,41 @@ fn isolatedQuota() {
             "Killed owner's quota must release"
         );
     }
+    {
+        use unifinet::control::firewall::subnetBlock;
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender.connect(receiver.local_addr().unwrap()).unwrap();
+        let rule = subnetBlock {
+            network: receiver.local_addr().unwrap().ip(),
+            prefixLength: 32,
+            port: receiver.local_addr().unwrap().port(),
+            protocol: socketProtocol::udp,
+        };
+        let mut controller = createTransientBlocker().unwrap();
+        let mut bytes = [0; 256];
+        controller
+            .replaceForLinuxSocketUid(1, &[rule.clone()])
+            .unwrap();
+        sender.send(&[1; 100]).unwrap();
+        assert_eq!(receiver.recv(&mut bytes).unwrap(), 100);
+        controller.replaceForLinuxSocketUid(0, &[rule]).unwrap();
+        match sender.send(&[2; 100]) {
+            Ok(n) => assert_eq!(n, 100),
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied),
+        }
+        let error = receiver.recv(&mut bytes).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ));
+        controller.replaceForLinuxSocketUid(0, &[]).unwrap();
+        sender.send(&[3; 100]).unwrap();
+        assert_eq!(receiver.recv(&mut bytes).unwrap(), 100);
+    }
     for (bind, address, budget) in [("127.0.0.1:0", "127.0.0.1", 256), ("[::1]:0", "::1", 296)] {
         let receiver = UdpSocket::bind(bind).unwrap();
         receiver
