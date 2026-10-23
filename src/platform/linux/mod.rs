@@ -133,3 +133,6 @@ pub(crate) use processList::listProcesses;
 mod processSockets;
 #[cfg(feature = "processSockets")]
 pub(crate) use processSockets::listProcessSockets;
+
+#[cfg(feature = "tcpInfo")]
+pub(crate) mod tcp;

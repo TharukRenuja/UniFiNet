@@ -1,6 +1,7 @@
 //! Private native backends; public operations live in responsibility-based modules.
 #[cfg(all(
     any(
+        feature = "tcpInfo",
         feature = "tunnel",
         feature = "interfaceControl",
         feature = "interfaces",
@@ -25,6 +26,7 @@
 pub(crate) mod linux;
 #[cfg(all(
     any(
+        feature = "tcpInfo",
         feature = "tunnel",
         feature = "interfaceControl",
         feature = "dnsControl",
@@ -49,6 +51,7 @@ pub(crate) mod macos;
 mod macosDnsModel;
 #[cfg(all(
     any(
+        feature = "tcpInfo",
         feature = "tunnel",
         feature = "interfaceControl",
         feature = "dnsControl",
@@ -195,3 +198,6 @@ mod windowsTunnelChecks;
 #[cfg(all(feature="tunnel",any(target_os="linux",target_os="macos")))]
 #[path="packet-wait.rs"]
 mod packetWait;
+
+#[cfg(feature = "tcpInfo")]
+mod tcp;

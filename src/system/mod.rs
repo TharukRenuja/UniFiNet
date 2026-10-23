@@ -10,6 +10,7 @@ pub mod processes;
 pub mod sockets;
 
 #[cfg(any(
+    feature = "tcpInfo",
     feature = "processInfo",
     feature = "interfaceControl",
     feature = "wifiControl",
@@ -79,3 +80,6 @@ pub mod links;
 
 #[cfg(feature="queueInfo")]
 pub mod queues;
+
+#[cfg(feature = "tcpInfo")]
+pub mod tcp;
