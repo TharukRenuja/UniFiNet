@@ -75,3 +75,6 @@ pub(crate) mod tunnels;
 #[cfg(feature="tunnel")]
 #[path="tunnel-model.rs"]
 mod tunnelModel;
+
+#[cfg(feature="queueControl")]
+pub(crate) mod shaping;

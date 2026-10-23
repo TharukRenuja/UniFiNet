@@ -1,0 +1,140 @@
+//! qWAVE connected-UDP flow shaping; not interface/process-wide policy.
+#![allow(non_snake_case, non_camel_case_types)]
+use std::{io, marker::PhantomData, net::UdpSocket, os::windows::io::AsRawSocket, ptr};
+use windows_sys::Win32::{Foundation::HANDLE, NetworkManagement::QoS::*};
+#[derive(Debug)]
+pub struct windowsShapingError {
+    pub nativeCode: Option<i32>,
+    pub cleanupCode: Option<i32>,
+}
+impl std::fmt::Display for windowsShapingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Windows shaping setup failed; inspect native and cleanup codes")
+    }
+}
+impl std::error::Error for windowsShapingError {}
+/// Retains socket borrow and owned qWAVE handle; do not reconnect the socket while active.
+/// Drop cleanup is best effort. Call finish explicitly to observe native cleanup failure.
+pub struct windowsUdpShaper<'a> {
+    handle: HANDLE,
+    socket: PhantomData<&'a UdpSocket>,
+}
+impl windowsUdpShaper<'_> {
+    pub fn finish(&mut self) -> io::Result<()> {
+        if self.handle.is_null() {
+            return Ok(());
+        }
+        if unsafe { QOSCloseHandle(self.handle) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        self.handle = ptr::null_mut();
+        Ok(())
+    }
+}
+impl Drop for windowsUdpShaper<'_> {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+fn rate(bits: u64) -> io::Result<QOS_FLOWRATE_OUTGOING> {
+    if bits == 0 || bits > 8_000_000_000_000 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid IP bits-per-second rate",
+        ));
+    }
+    Ok(QOS_FLOWRATE_OUTGOING {
+        Bandwidth: bits,
+        ShapingBehavior: QOSShapeOnly,
+        Reason: QOSFlowRateNotApplicable,
+    })
+}
+/// Shape one already-connected UDP socket, in IP bits/second including headers.
+/// Nonadaptive best-effort flow; no path bandwidth experiments or explicit elevation/service control.
+/// Native service/policy/availability failures are returned; no local pacing fallback.
+/// Synchronous native calls can block. Acceptance is not measured effective throughput.
+pub fn shapeWindowsUdp(
+    socket: &UdpSocket,
+    rateBitsPerSecond: u64,
+) -> io::Result<windowsUdpShaper<'_>> {
+    let outgoing = rate(rateBitsPerSecond)?;
+    socket.peer_addr()?;
+    let mut handle = ptr::null_mut();
+    if unsafe {
+        QOSCreateHandle(
+            &QOS_VERSION {
+                MajorVersion: 1,
+                MinorVersion: 0,
+            },
+            &mut handle,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let mut owned = windowsUdpShaper {
+        handle,
+        socket: PhantomData,
+    };
+    let result = (|| {
+        let mut flow = 0;
+        if unsafe {
+            QOSAddSocketToFlow(
+                handle,
+                socket.as_raw_socket() as usize,
+                ptr::null(),
+                QOSTrafficTypeBestEffort,
+                QOS_NON_ADAPTIVE_FLOW,
+                &mut flow,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if flow == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Missing native QoS flow",
+            ));
+        }
+        if unsafe {
+            QOSSetFlow(
+                handle,
+                flow,
+                QOSSetOutgoingRate,
+                std::mem::size_of_val(&outgoing) as u32,
+                (&outgoing as *const QOS_FLOWRATE_OUTGOING).cast(),
+                0,
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let cleanupCode = owned.finish().err().and_then(|e| e.raw_os_error());
+        return Err(io::Error::new(
+            error.kind(),
+            windowsShapingError {
+                nativeCode: error.raw_os_error(),
+                cleanupCode,
+            },
+        ));
+    }
+    Ok(owned)
+}
+#[cfg(test)]
+mod checks {
+    use super::*;
+    #[test]
+    fn selectedNativeRateFields() {
+        assert!(rate(0).is_err());
+        assert!(rate(u64::MAX).is_err());
+        let value = rate(123456).unwrap();
+        assert_eq!(value.Bandwidth, 123456);
+        assert_eq!(value.ShapingBehavior, QOSShapeOnly);
+        assert_eq!(value.Reason, QOSFlowRateNotApplicable);
+    }
+}
