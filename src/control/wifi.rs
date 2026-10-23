@@ -648,3 +648,86 @@ mod stateChecks {
         );
     }
 }
+
+/// Native signal evidence. Reason is preserved even when unknown to this crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct networkManagerStateEvent {
+    pub state: networkManagerConnectionState,
+    pub nativeReason: u32,
+}
+
+/// Bounded native observations. Baseline and signal delivery are not atomic;
+/// events may precede the baseline read and are not a guaranteed complete timeline.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct networkManagerObservation {
+    pub baseline: Option<networkManagerConnectionState>,
+    pub events: Vec<networkManagerStateEvent>,
+    pub baselineOrderingUncertain: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum networkManagerObservationStop {
+    deadline,
+    ownerLost,
+    streamEnded,
+    evidenceLimit,
+    invalidEvidence,
+    providerUnavailable,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerObservationError {
+    pub partial: networkManagerObservation,
+    pub stop: networkManagerObservationStop,
+}
+impl std::fmt::Display for networkManagerObservationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Native connection observation stopped; partial evidence retained")
+    }
+}
+impl std::error::Error for networkManagerObservationError {}
+#[cfg(test)]
+pub(crate) fn observationError(
+    partial: networkManagerObservation,
+    stop: networkManagerObservationStop,
+) -> io::Error {
+    let kind = match stop {
+        networkManagerObservationStop::deadline => io::ErrorKind::TimedOut,
+        networkManagerObservationStop::ownerLost => io::ErrorKind::NotConnected,
+        networkManagerObservationStop::streamEnded => io::ErrorKind::UnexpectedEof,
+        networkManagerObservationStop::evidenceLimit
+        | networkManagerObservationStop::invalidEvidence => io::ErrorKind::InvalidData,
+        networkManagerObservationStop::providerUnavailable => io::ErrorKind::Other,
+    };
+    io::Error::new(kind, networkManagerObservationError { partial, stop })
+}
+#[cfg(test)]
+mod observationChecks {
+    use super::*;
+    #[test]
+    fn everyStopRetainsPartialEvidence() {
+        let partial = networkManagerObservation {
+            baseline: Some(networkManagerConnectionState::activating),
+            events: vec![networkManagerStateEvent {
+                state: networkManagerConnectionState::other(123),
+                nativeReason: 456,
+            }],
+            baselineOrderingUncertain: true,
+        };
+        for stop in [
+            networkManagerObservationStop::deadline,
+            networkManagerObservationStop::ownerLost,
+            networkManagerObservationStop::streamEnded,
+            networkManagerObservationStop::evidenceLimit,
+            networkManagerObservationStop::invalidEvidence,
+            networkManagerObservationStop::providerUnavailable,
+        ] {
+            let error = observationError(partial.clone(), stop);
+            let detail = error
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<networkManagerObservationError>()
+                .unwrap();
+            assert_eq!(detail.partial, partial);
+            assert_eq!(detail.stop, stop);
+        }
+    }
+}

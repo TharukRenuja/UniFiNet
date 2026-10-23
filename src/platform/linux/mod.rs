@@ -96,3 +96,7 @@ pub(crate) mod wifiChanges;
 #[cfg(feature="wifiControl")]
 #[path="wifi-state.rs"]
 pub(crate) mod wifiState;
+// Decoder is verified separately until the observer owns signal delivery.
+#[cfg(all(test,feature="wifiControl"))]
+#[path="wifi-events.rs"]
+mod wifiEvents;
