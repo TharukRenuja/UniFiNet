@@ -12,7 +12,7 @@ pub mod sockets;
 #[cfg(any(
     feature = "interfaceControl",
     feature = "wifiControl",
-    all(feature = "vpnInfo", target_os = "linux"),
+    all(feature = "vpnInfo", any(target_os = "linux", windows, test)),
     feature = "dnsControl",
     feature = "socketInfo",
     feature = "neighborInfo",

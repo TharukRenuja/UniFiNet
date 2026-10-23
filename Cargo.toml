@@ -6,7 +6,7 @@ publish = false
 
 [features]
 default = []
-vpnInfo = ["dep:zbus", "dep:async-io", "dep:futures-util"]
+vpnInfo = ["dep:zbus", "dep:async-io", "dep:futures-util", "dep:windows-sys", "windows-sys?/Win32_NetworkManagement_Rras"]
 dnsControl = ["dep:system-configuration", "dep:zbus", "dep:async-io", "dep:futures-util", "dep:windows-sys", "windows-sys?/Win32_System_LibraryLoader"]
 addressControl = ["interfaceControl", "interfaces"]
 routeControl = ["routeInfo", "interfaceControl"]
@@ -74,7 +74,7 @@ if-addrs = { version = "=0.15.0", optional = true }
 getifs = { version = "=0.7.0", optional = true }
 
 [dev-dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_WiFi"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_WiFi", "Win32_NetworkManagement_Rras", "Win32_Networking_WinSock"] }
 h2 = "=0.4.20"
 http = "=1.5.0"
 bytes = "=1.12.1"

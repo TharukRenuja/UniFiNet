@@ -54,7 +54,8 @@ mod macosDnsModel;
         feature = "counterInfo",
         feature = "firewall",
         feature = "proxyInfo",
-        feature = "wifiInfo"
+        feature = "wifiInfo",
+        feature = "vpnInfo"
     ),
     target_os = "windows"
 ))]
@@ -161,3 +162,7 @@ mod macosChangeChecks;
 #[cfg(all(test, feature = "addressControl", not(target_os = "macos")))]
 #[path = "macos/address-changes.rs"]
 mod macosAddressChangeChecks;
+
+#[cfg(all(test,feature="vpnInfo",not(windows)))]
+#[path="windows/vpn.rs"]
+mod windowsRasChecks;

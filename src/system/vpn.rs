@@ -77,3 +77,92 @@ mod checks {
         );
     }
 }
+
+/// RAS includes dial-up and other non-VPN sessions. IDs are native metadata, not capabilities.
+#[derive(Clone, PartialEq, Eq)]
+pub struct windowsRasConnection {
+    pub nativeDeviceType: Option<String>,
+    pub nativeEntryGuid: Option<String>,
+    pub nativeCorrelationId: Option<String>,
+    pub nativeSubEntry: u32,
+    pub nativeFlags: u32,
+    pub nativeState: i32,
+    pub nativeSubstate: i32,
+    pub nativeConnectionError: u32,
+}
+impl std::fmt::Debug for windowsRasConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("windowsRasConnection")
+            .field("nativeState", &self.nativeState)
+            .field("nativeSubstate", &self.nativeSubstate)
+            .field("nativeConnectionError", &self.nativeConnectionError)
+            .finish_non_exhaustive()
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct windowsRasSnapshot {
+    pub connections: Vec<windowsRasConnection>,
+    pub truncated: bool,
+}
+/// Read active RAS rows and their later native status, without dialing or closing sessions.
+/// No profile/device/phone-book names, phone numbers, endpoints or handles are exported.
+/// Native calls are blocking/cooperative; disappearing rows fail the query, not disconnected.
+/// Not all third-party VPNs/tunnel interfaces are RAS, and RAS rows may be non-VPN.
+pub fn listWindowsRasConnections(
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<windowsRasSnapshot> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid RAS inventory deadline",
+            )
+        })?;
+    if maxRecords > 4096 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "RAS inventory limit exceeds4096",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        return crate::platform::windows::vpn::read(deadline, maxRecords);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows RAS inventory unavailable",
+        ))
+    }
+}
+#[cfg(test)]
+mod rasChecks {
+    use super::*;
+    #[test]
+    fn invalidRasBudgetsNeverReachNative() {
+        for timeout in [Duration::ZERO, Duration::MAX] {
+            assert_eq!(
+                listWindowsRasConnections(timeout, 1).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        assert_eq!(
+            listWindowsRasConnections(Duration::from_secs(1), 4097)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            listWindowsRasConnections(Duration::from_secs(1), 1)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+}
