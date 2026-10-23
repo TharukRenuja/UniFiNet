@@ -35,6 +35,7 @@ firewall = ["dep:libc", "dep:windows-sys", "windows-sys?/Win32_NetworkManagement
 counterInfo = ["dep:netlink-sys", "dep:netlink-packet-core", "dep:netlink-packet-route", "dep:libc", "dep:windows-sys"]
 routeInfo = ["dep:netlink-sys", "dep:netlink-packet-core", "dep:netlink-packet-route", "dep:libc", "dep:windows-sys"]
 neighborInfo = ["dep:netlink-sys", "dep:netlink-packet-core", "dep:netlink-packet-route", "dep:libc", "dep:windows-sys"]
+processSockets = ["processInfo", "socketInfo"]
 processInfo = ["dep:libc", "dep:windows-sys", "windows-sys?/Win32_System_ProcessStatus"]
 socketInfo = ["dep:windows-sys", "dep:netlink-sys", "dep:netlink-packet-core", "dep:netlink-packet-sock-diag", "dep:libc"]
 systemDns = ["dep:zbus", "dep:windows-sys", "dep:system-configuration"]

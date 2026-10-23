@@ -219,3 +219,80 @@ pub fn getProcessSocket(
         ))
     }
 }
+
+/// Socket associations observed while a retained process remained live at both checkpoints.
+/// This does not pin descriptors, prevent exec/handle transfer, or prove exclusive ownership.
+#[cfg(feature = "processSockets")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct processSocketSnapshot {
+    pub identity: crate::system::processes::processIdentity,
+    pub snapshot: socketSnapshot,
+    /// Descriptor providers may report sockets outside supported TCP/UDP decoding.
+    /// None means the provider does not classify descriptors at all (Windows/Linux table join).
+    pub unclassifiedDescriptors: Option<usize>,
+}
+/// Reads one retained process's requested family/protocol associations with a shared deadline.
+/// Lifetime exit at either checkpoint rejects the result; PID/descriptor/socket churn within
+/// the query is still possible. Native permission/errors are not converted into empty results.
+#[cfg(feature = "processSockets")]
+pub fn listProcessSockets(
+    process: &crate::system::processes::processHandle,
+    family: addressFamily,
+    protocol: socketProtocol,
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<processSocketSnapshot> {
+    if timeout.is_zero() || !(1..=16384).contains(&maxRecords) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Process socket query needs a positive deadline and 1..=16384 record limit",
+        ));
+    }
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Process socket deadline overflows",
+        )
+    })?;
+    remaining(deadline)?;
+    if !process.isRunning()? {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Process has exited",
+        ));
+    }
+    let processId = process.identity().processId;
+    #[cfg(target_os = "linux")]
+    let (snapshot, unclassifiedDescriptors) = crate::platform::linux::listProcessSockets(
+        processId, family, protocol, deadline, maxRecords,
+    )?;
+    #[cfg(target_os = "windows")]
+    let (snapshot, unclassifiedDescriptors) = crate::platform::windows::listProcessSockets(
+        processId, family, protocol, deadline, maxRecords,
+    )?;
+    #[cfg(target_os = "macos")]
+    let (snapshot, unclassifiedDescriptors) = crate::platform::macos::listProcessSockets(
+        processId, family, protocol, deadline, maxRecords,
+    )?;
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    let (snapshot, unclassifiedDescriptors) = {
+        let _ = (processId, family, protocol);
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Process socket backend unavailable",
+        ));
+    };
+    remaining(deadline)?;
+    if !process.isRunning()? {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Process exited during socket query",
+        ));
+    }
+    remaining(deadline)?;
+    Ok(processSocketSnapshot {
+        identity: process.identity().clone(),
+        snapshot,
+        unclassifiedDescriptors,
+    })
+}

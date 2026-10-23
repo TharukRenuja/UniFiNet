@@ -9,6 +9,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Process inventory bounds gate failed.' }
     cargo test --locked --features processInfo --test processes nativeProcessInventoryIncludesCaller -- --exact
     if ($LASTEXITCODE -ne 0) { throw 'Native process inventory gate failed.' }
+    cargo test --locked --features processSockets --test process-sockets -- --exact nativeProcessSocketEndpointsAndBounds
+    if ($LASTEXITCODE -ne 0) { throw 'Native process socket endpoint gate failed.' }
 } finally {
     Pop-Location
 }

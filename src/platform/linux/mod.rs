@@ -127,3 +127,9 @@ pub(crate) mod queueChanges;
 mod processList;
 #[cfg(feature = "processInfo")]
 pub(crate) use processList::listProcesses;
+
+#[cfg(feature = "processSockets")]
+#[path = "process-sockets.rs"]
+mod processSockets;
+#[cfg(feature = "processSockets")]
+pub(crate) use processSockets::listProcessSockets;
