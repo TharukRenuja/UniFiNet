@@ -6,4 +6,6 @@ cargo test --locked --features queueControl --test qos invalidRateAndUnconnected
 if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
 $env:unifinetQosProof='localFlow'
 cargo test --locked --features queueControl --test qos nativeUdpLifecycle -- --exact --ignored --nocapture
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+cargo test --locked --features queueControl --test qos nativeTcpLifecycle -- --exact --ignored --nocapture
 exit $LASTEXITCODE

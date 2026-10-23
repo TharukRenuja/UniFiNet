@@ -114,4 +114,4 @@ mod checks {
 }
 
 #[cfg(windows)]
-pub use crate::platform::windows::shaping::{windowsUdpShaper,windowsShapingError,shapeWindowsUdp};
+pub use crate::platform::windows::shaping::{windowsUdpShaper,windowsSocketShaper,windowsShapingError,shapeWindowsUdp,shapeWindowsTcp};

@@ -1,6 +1,11 @@
-//! qWAVE connected-UDP flow shaping; not interface/process-wide policy.
+//! qWAVE connected TCP/UDP flow shaping; not interface/process-wide policy.
 #![allow(non_snake_case, non_camel_case_types)]
-use std::{io, marker::PhantomData, net::UdpSocket, os::windows::io::AsRawSocket, ptr};
+use std::{
+    io,
+    net::{TcpStream, UdpSocket},
+    os::windows::io::{AsRawSocket, AsSocket, BorrowedSocket},
+    ptr,
+};
 use windows_sys::Win32::{Foundation::HANDLE, NetworkManagement::QoS::*};
 #[derive(Debug)]
 pub struct windowsShapingError {
@@ -15,11 +20,11 @@ impl std::fmt::Display for windowsShapingError {
 impl std::error::Error for windowsShapingError {}
 /// Retains socket borrow and owned qWAVE handle; do not reconnect the socket while active.
 /// Drop cleanup is best effort. Call finish explicitly to observe native cleanup failure.
-pub struct windowsUdpShaper<'a> {
+pub struct windowsSocketShaper<'a> {
     handle: HANDLE,
-    socket: PhantomData<&'a UdpSocket>,
+    socket: BorrowedSocket<'a>,
 }
-impl windowsUdpShaper<'_> {
+impl windowsSocketShaper<'_> {
     pub fn finish(&mut self) -> io::Result<()> {
         if self.handle.is_null() {
             return Ok(());
@@ -31,7 +36,7 @@ impl windowsUdpShaper<'_> {
         Ok(())
     }
 }
-impl Drop for windowsUdpShaper<'_> {
+impl Drop for windowsSocketShaper<'_> {
     fn drop(&mut self) {
         let _ = self.finish();
     }
@@ -56,9 +61,25 @@ fn rate(bits: u64) -> io::Result<QOS_FLOWRATE_OUTGOING> {
 pub fn shapeWindowsUdp(
     socket: &UdpSocket,
     rateBitsPerSecond: u64,
-) -> io::Result<windowsUdpShaper<'_>> {
-    let outgoing = rate(rateBitsPerSecond)?;
+) -> io::Result<windowsSocketShaper<'_>> {
+    rate(rateBitsPerSecond)?;
     socket.peer_addr()?;
+    shape(socket.as_socket(), rateBitsPerSecond)
+}
+/// Shape one connected TCP stream using the same qWAVE IP-rate and cleanup semantics.
+pub fn shapeWindowsTcp(
+    socket: &TcpStream,
+    rateBitsPerSecond: u64,
+) -> io::Result<windowsSocketShaper<'_>> {
+    rate(rateBitsPerSecond)?;
+    socket.peer_addr()?;
+    shape(socket.as_socket(), rateBitsPerSecond)
+}
+fn shape(
+    socket: BorrowedSocket<'_>,
+    rateBitsPerSecond: u64,
+) -> io::Result<windowsSocketShaper<'_>> {
+    let outgoing = rate(rateBitsPerSecond)?;
     let mut handle = ptr::null_mut();
     if unsafe {
         QOSCreateHandle(
@@ -72,16 +93,13 @@ pub fn shapeWindowsUdp(
     {
         return Err(io::Error::last_os_error());
     }
-    let mut owned = windowsUdpShaper {
-        handle,
-        socket: PhantomData,
-    };
+    let mut owned = windowsSocketShaper { handle, socket };
     let result = (|| {
         let mut flow = 0;
         if unsafe {
             QOSAddSocketToFlow(
                 handle,
-                socket.as_raw_socket() as usize,
+                owned.socket.as_raw_socket() as usize,
                 ptr::null(),
                 QOSTrafficTypeBestEffort,
                 QOS_NON_ADAPTIVE_FLOW,
@@ -138,3 +156,6 @@ mod checks {
         assert_eq!(value.Reason, QOSFlowRateNotApplicable);
     }
 }
+
+/// Compatibility alias for the initial UDP-only API.
+pub type windowsUdpShaper<'a> = windowsSocketShaper<'a>;
