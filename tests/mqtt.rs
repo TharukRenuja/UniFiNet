@@ -381,3 +381,71 @@ fn deadlineAndDropCloseUnacknowledgedConnection() {
         });
     broker.join().unwrap();
 }
+
+#[test]
+fn invalidAndOversizedFramesFailBeforePayloadDelivery() {
+    use unifinet::protocols::mqtt::rumqttc::{ConnectionError, StateError, mqttbytes::Error};
+    for oversized in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let broker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            assert_eq!(readPacket(&mut stream).0, 0x10);
+            stream.write_all(&[0x20, 2, 0, 0]).unwrap();
+            // Only a header: the oversized body is deliberately never sent.
+            stream
+                .write_all(if oversized { &[0x30, 65] } else { &[0, 0] })
+                .unwrap();
+            let mut closed = [0];
+            assert_eq!(stream.read(&mut closed).unwrap(), 0);
+        });
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (client, mut eventLoop) = createMqttClient(
+                    MqttOptions::new("invalid-frame", "127.0.0.1", port),
+                    2,
+                    64,
+                    1,
+                )
+                .unwrap();
+                assert!(matches!(
+                    tokio::time::timeout(Duration::from_secs(3), eventLoop.poll())
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    Event::Incoming(Incoming::ConnAck(_))
+                ));
+                let error = tokio::time::timeout(Duration::from_secs(3), eventLoop.poll())
+                    .await
+                    .unwrap()
+                    .unwrap_err();
+                match (oversized, error) {
+                    (
+                        true,
+                        ConnectionError::MqttState(StateError::Deserialization(
+                            Error::PayloadSizeLimitExceeded(65),
+                        )),
+                    ) => {}
+                    (
+                        false,
+                        ConnectionError::MqttState(StateError::Deserialization(
+                            Error::InvalidPacketType(0),
+                        )),
+                    ) => {}
+                    _ => panic!("Unexpected MQTT frame error category"),
+                }
+                drop(eventLoop);
+                drop(client);
+            });
+        broker.join().unwrap();
+    }
+}

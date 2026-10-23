@@ -7,6 +7,7 @@ use std::io;
 /// Polling owns network/reconnect behavior. Enqueue success is not broker acknowledgment.
 /// Drive the event loop separately from awaited enqueues to avoid bounded-channel self-blocking.
 /// Native options/events can contain credentials,payloads/topics;do not log their Debug output.
+/// Native incoming limits count MQTT remaining length,excluding the fixed header.
 /// Queue capacity bounds request count,not aggregate payload memory. Native packet limits
 /// do not prevent callers allocating oversized requests before queue admission.
 pub fn createMqttClient(
