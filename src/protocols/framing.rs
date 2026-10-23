@@ -29,12 +29,7 @@ pub fn newFramedStream<stream>(
     transport: stream,
     maxFrameBytes: usize,
 ) -> io::Result<framedStream<stream>> {
-    if !(1..=1048576).contains(&maxFrameBytes) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Frame limit must be1..=1MiB",
-        ));
-    }
+    validateFrameLimit(maxFrameBytes)?;
     Ok(framedStream {
         transport: Some(transport),
         maxFrameBytes,
@@ -126,4 +121,45 @@ impl<stream: AsyncWrite + Unpin> framedStream<stream> {
         self.transport = Some(transport);
         Ok(())
     }
+}
+
+fn validateFrameLimit(maxFrameBytes: usize) -> io::Result<()> {
+    if !(1..=1048576).contains(&maxFrameBytes) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Frame limit must be1..=1MiB",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "framingDuplex")]
+pub use bytes::Bytes;
+#[cfg(feature = "framingDuplex")]
+pub use futures_util::{SinkExt, StreamExt};
+#[cfg(feature = "framingDuplex")]
+pub use tokio_util::codec::{Framed, LengthDelimitedCodec};
+/// Native full-duplex Stream/Sink framing with the same four-byte wire format.
+/// No task/runtime/deadline is started. Native split() allows independent read/write futures.
+/// Unlike framedStream, cancellation retains native buffered state rather than invalidating
+/// the transport: cancelled sends can remain buffered/delivery-uncertain. Do not blindly retry.
+/// Drop both split halves to release their transport. Native Debug/buffer APIs may expose data.
+/// These are initial limits; changing the returned native codec can alter them.
+#[cfg(feature = "framingDuplex")]
+pub fn createDuplexFraming<stream: AsyncRead + AsyncWrite>(
+    transport: stream,
+    maxFrameBytes: usize,
+) -> io::Result<Framed<stream, LengthDelimitedCodec>> {
+    validateFrameLimit(maxFrameBytes)?;
+    let codec = LengthDelimitedCodec::builder()
+        .big_endian()
+        .length_field_length(4)
+        .length_field_offset(0)
+        .length_adjustment(0)
+        .num_skip(4)
+        .max_frame_length(maxFrameBytes)
+        .new_codec();
+    let mut framed = Framed::with_capacity(transport, codec, maxFrameBytes.clamp(4, 8192));
+    framed.set_backpressure_boundary(maxFrameBytes + 4);
+    Ok(framed)
 }

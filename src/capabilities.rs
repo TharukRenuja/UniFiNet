@@ -152,6 +152,7 @@ pub enum inspectionOperation {
 #[non_exhaustive]
 pub enum protocolOperation {
     framedStream,
+    duplexFraming,
     tcp,
     udp,
     asyncTcpUdp,
@@ -212,6 +213,7 @@ pub fn getCompiledProtocol(operation: protocolOperation) -> capabilityStatus {
     use protocolOperation::*;
     let enabled = match operation {
         framedStream => cfg!(feature = "framing"),
+        duplexFraming => cfg!(feature = "framingDuplex"),
         tcp | udp => true,
         asyncTcpUdp => cfg!(feature = "transportAsync"),
         localIpc | localUserAdmission => cfg!(feature = "localIpc"),

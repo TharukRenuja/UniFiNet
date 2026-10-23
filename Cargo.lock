@@ -2951,6 +2951,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tokio-util",
  "tungstenite",
  "url",
  "windows-sys 0.61.2",

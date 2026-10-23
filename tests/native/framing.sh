@@ -3,4 +3,4 @@
 set -eu
 case "$(uname -s)" in Darwin|Linux) ;; *) echo 'Run on Linux or macOS.' >&2; exit 2;; esac
 cd "$(dirname "$0")/../.."
-cargo test --locked --features framing --test framing
+cargo test --locked --features framingDuplex --test framing --test framing-duplex

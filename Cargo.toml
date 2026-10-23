@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+framingDuplex = ["framing", "dep:tokio-util", "dep:futures-util", "dep:bytes"]
 processTcpInfo = ["tcpConnections", "processSockets"]
 tcpConnections = ["tcpInfo", "socketInfo"]
 tcpInfo = ["dep:libc", "dep:windows-sys", "windows-sys?/Win32_System_IO"]
@@ -59,6 +60,7 @@ quic = ["tls", "dep:quinn"]
 http3 = ["quic", "dep:h3", "dep:h3-quinn", "dep:bytes", "dep:http"]
 
 [dependencies]
+tokio-util = { version = "=0.7.20", optional = true, default-features = false, features = ["codec"] }
 surge-ping = { version = "=0.9.1", optional = true }
 rand = { version = "=0.10.3", optional = true }
 lettre = { version = "=0.11.23", optional = true, default-features = false, features = ["smtp-transport", "tokio1-rustls", "rustls-platform-verifier", "aws-lc-rs"] }
