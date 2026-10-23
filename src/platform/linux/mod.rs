@@ -117,3 +117,7 @@ pub(crate) mod tunnels;
 
 #[cfg(feature="queueInfo")]
 pub(crate) mod queues;
+
+#[cfg(feature="queueControl")]
+#[path="queue-changes.rs"]
+pub(crate) mod queueChanges;

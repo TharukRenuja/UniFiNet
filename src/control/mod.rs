@@ -110,3 +110,6 @@ pub mod wifi;
 
 #[cfg(feature = "tunnel")]
 pub mod tunnels;
+
+#[cfg(feature="queueControl")]
+pub mod queues;

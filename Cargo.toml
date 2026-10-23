@@ -6,6 +6,7 @@ publish = false
 
 [features]
 default = []
+queueControl = ["interfaceControl"]
 queueInfo = ["dep:netlink-sys", "dep:netlink-packet-core", "dep:netlink-packet-route", "dep:libc"]
 tunnel = ["dep:libc", "dep:windows-sys", "windows-sys?/Win32_System_LibraryLoader"]
 linkInfo = ["dep:netlink-sys", "dep:netlink-packet-core", "dep:netlink-packet-route", "dep:libc", "dep:windows-sys"]

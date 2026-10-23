@@ -1,0 +1,93 @@
+#![allow(non_snake_case)]
+use crate::control::queues::tbfRequest;
+use netlink_packet_core::{DefaultNla, NLM_F_CREATE, NLM_F_EXCL};
+use netlink_packet_route::{
+    RouteNetlinkMessage,
+    tc::{TcAttribute, TcMessage},
+};
+use std::{io, time::Instant};
+fn attribute(kind: u16, value: &[u8]) -> Vec<u8> {
+    let length = value.len() + 4;
+    let mut bytes = vec![0; (length + 3) & !3];
+    bytes[..2].copy_from_slice(&(length as u16).to_ne_bytes());
+    bytes[2..4].copy_from_slice(&kind.to_ne_bytes());
+    bytes[4..length].copy_from_slice(value);
+    bytes
+}
+fn message(request: tbfRequest) -> TcMessage {
+    let mut parameters = vec![0u8; 36];
+    parameters[1] = 1; // TC_LINKLAYER_ETHERNET; modern BURST avoids legacy tick conversion.
+    parameters[8..12]
+        .copy_from_slice(&(request.rateBytesPerSecond.min(u32::MAX as u64) as u32).to_ne_bytes());
+    parameters[24..28].copy_from_slice(&request.backlogBytes.to_ne_bytes());
+    let mut options = attribute(1, &parameters);
+    options.extend(attribute(4, &request.rateBytesPerSecond.to_ne_bytes()));
+    options.extend(attribute(6, &request.burstBytes.to_ne_bytes()));
+    let mut message = TcMessage::default();
+    message.header.index = request.interfaceIndex as i32;
+    message.header.handle = request.handle.into();
+    message.header.parent = u32::MAX.into();
+    message.attributes.push(TcAttribute::Kind("tbf".into()));
+    message
+        .attributes
+        .push(TcAttribute::Other(DefaultNla::new(2, options)));
+    message
+}
+pub(crate) fn create(deadline: Instant, request: tbfRequest) -> io::Result<()> {
+    super::configure::applyMessage(
+        deadline,
+        RouteNetlinkMessage::NewQueueDiscipline(message(request)),
+        NLM_F_CREATE | NLM_F_EXCL,
+    )
+}
+pub(crate) fn remove(deadline: Instant, index: u32, handle: u32) -> io::Result<()> {
+    let mut message = TcMessage::default();
+    message.header.index = index as i32;
+    message.header.handle = handle.into();
+    message.header.parent = u32::MAX.into();
+    message.attributes.push(TcAttribute::Kind("tbf".into()));
+    super::configure::applyMessage(
+        deadline,
+        RouteNetlinkMessage::DelQueueDiscipline(message),
+        0,
+    )
+}
+#[cfg(test)]
+mod checks {
+    use super::*;
+    use netlink_packet_core::Emitable;
+    #[test]
+    fn encoding() {
+        let message = message(tbfRequest {
+            interfaceIndex: 7,
+            handle: 0x12340000,
+            rateBytesPerSecond: 5_000_000_000,
+            burstBytes: 65536,
+            backlogBytes: 131072,
+        });
+        let mut bytes = vec![0; message.buffer_len()];
+        message.emit(&mut bytes);
+        assert_eq!(i32::from_ne_bytes(bytes[4..8].try_into().unwrap()), 7);
+        assert_eq!(
+            u32::from_ne_bytes(bytes[8..12].try_into().unwrap()),
+            0x12340000
+        );
+        use netlink_packet_core::NlasIterator;
+        let attributes = NlasIterator::new(&bytes[20..])
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+        assert_eq!(attributes.len(), 2);
+        assert_eq!(attributes[0].value(), b"tbf\0");
+        let nested = NlasIterator::new(attributes[1].value())
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            nested.iter().map(|n| n.kind()).collect::<Vec<_>>(),
+            [1, 4, 6]
+        );
+        assert_eq!(nested[0].value().len(), 36);
+        assert_eq!(&nested[0].value()[24..28], &131072u32.to_ne_bytes());
+        assert_eq!(nested[1].value(), 5_000_000_000u64.to_ne_bytes());
+        assert_eq!(nested[2].value(), 65536u32.to_ne_bytes());
+    }
+}
