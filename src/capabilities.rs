@@ -84,13 +84,7 @@ pub fn getCompiledCapability(operation: controlOperation) -> compiledCapability 
         ),
     };
     compiledCapability {
-        status: if !enabled {
-            capabilityStatus::featureDisabled
-        } else if !implemented {
-            capabilityStatus::notImplemented
-        } else {
-            capabilityStatus::compiled
-        },
+        status: classify(enabled, implemented),
         scope: if implemented {
             scope
         } else {
@@ -131,5 +125,151 @@ mod checks {
                 nativeScope::unavailable
             }
         );
+    }
+}
+
+/// Read-only operations with distinct native acquisition models.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum inspectionOperation {
+    processInventory,
+    processSockets,
+    socketTables,
+    socketDescriptors,
+    processSocketDetails,
+    routeLookup,
+    policyRules,
+    nextHopObjects,
+    queueDisciplines,
+    interfaceCounters,
+    interfaceKinds,
+}
+/// Protocol integrations; availability does not imply equivalent protocol coverage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum protocolOperation {
+    tcp,
+    udp,
+    asyncTcpUdp,
+    localIpc,
+    tls,
+    http,
+    websocket,
+    asyncWebsocket,
+    quic,
+    http3,
+    dns,
+    dnsTls,
+    dnsHttps,
+    dnsQuic,
+    mqtt,
+    mqtt5,
+    mqttTls,
+    smtp,
+}
+fn classify(enabled: bool, implemented: bool) -> capabilityStatus {
+    if !enabled {
+        capabilityStatus::featureDisabled
+    } else if !implemented {
+        capabilityStatus::notImplemented
+    } else {
+        capabilityStatus::compiled
+    }
+}
+/// Pure build metadata only. Provider/identity/completeness semantics remain in query results.
+/// In particular, process-scoped socket inspection is not a global native socket table.
+pub fn getCompiledInspection(operation: inspectionOperation) -> capabilityStatus {
+    let linux = cfg!(target_os = "linux");
+    let windows = cfg!(target_os = "windows");
+    let mac = cfg!(target_os = "macos");
+    let desktop = linux || windows || mac;
+    use inspectionOperation::*;
+    let (enabled, implemented) = match operation {
+        processInventory => (cfg!(feature = "processInfo"), desktop),
+        processSockets => (cfg!(feature = "processSockets"), desktop),
+        socketTables => (cfg!(feature = "socketInfo"), linux || windows),
+        socketDescriptors | processSocketDetails => (cfg!(feature = "socketInfo"), linux || mac),
+        routeLookup => (cfg!(feature = "routeInfo"), desktop),
+        policyRules | nextHopObjects => (cfg!(feature = "routeInfo"), linux),
+        queueDisciplines => (cfg!(feature = "queueInfo"), linux),
+        interfaceCounters => (cfg!(feature = "counterInfo"), desktop),
+        interfaceKinds => (cfg!(feature = "linkInfo"), desktop),
+    };
+    classify(enabled, implemented)
+}
+/// Describes compiled entry points on the three desktop targets, without opening connections,
+/// loading trust stores, allocating a runtime, authenticating or changing configuration.
+/// Native errors, caller-selected TLS/trust and partial protocol support still apply.
+pub fn getCompiledProtocol(operation: protocolOperation) -> capabilityStatus {
+    use protocolOperation::*;
+    let enabled = match operation {
+        tcp | udp => true,
+        asyncTcpUdp => cfg!(feature = "transportAsync"),
+        localIpc => cfg!(feature = "localIpc"),
+        tls => cfg!(feature = "tls"),
+        http => cfg!(feature = "http"),
+        websocket => cfg!(feature = "websocket"),
+        asyncWebsocket => cfg!(feature = "websocketAsync"),
+        quic => cfg!(feature = "quic"),
+        http3 => cfg!(feature = "http3"),
+        dns => cfg!(feature = "dns"),
+        dnsTls => cfg!(feature = "dnsTls"),
+        dnsHttps => cfg!(feature = "dnsHttps"),
+        dnsQuic => cfg!(feature = "dnsQuic"),
+        mqtt | mqtt5 => cfg!(feature = "mqtt"),
+        mqttTls => cfg!(feature = "mqttTls"),
+        smtp => cfg!(feature = "smtp"),
+    };
+    classify(
+        enabled,
+        cfg!(any(
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "macos"
+        )),
+    )
+}
+#[cfg(test)]
+mod discoveryChecks {
+    use super::*;
+    #[test]
+    fn unavailableFeatureAndUnavailableBackendAreDistinct() {
+        assert_eq!(classify(false, false), capabilityStatus::featureDisabled);
+        assert_eq!(classify(false, true), capabilityStatus::featureDisabled);
+        assert_eq!(classify(true, false), capabilityStatus::notImplemented);
+        assert_eq!(classify(true, true), capabilityStatus::compiled);
+    }
+    #[test]
+    fn processSocketDiscoveryDoesNotClaimGlobalMacTables() {
+        if cfg!(target_os = "macos") && cfg!(feature = "processSockets") {
+            assert_eq!(
+                getCompiledInspection(inspectionOperation::processSockets),
+                capabilityStatus::compiled
+            );
+            assert_eq!(
+                getCompiledInspection(inspectionOperation::socketTables),
+                capabilityStatus::notImplemented
+            );
+        }
+        if cfg!(any(
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "macos"
+        )) {
+            assert_eq!(
+                getCompiledProtocol(protocolOperation::tcp),
+                capabilityStatus::compiled
+            );
+            assert_eq!(
+                getCompiledProtocol(protocolOperation::udp),
+                capabilityStatus::compiled
+            );
+        }
+        if !cfg!(feature = "mqtt") {
+            assert_eq!(
+                getCompiledProtocol(protocolOperation::mqtt5),
+                capabilityStatus::featureDisabled
+            );
+        }
     }
 }

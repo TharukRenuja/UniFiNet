@@ -1001,7 +1001,7 @@ Native isolated proof in a mapped user/network namespace passed nonmatching UID1
 
 `capabilities::getCompiledCapability(controlOperation)` is dependency-free build metadata for endpoint blocks/quotas,socket-UID/application-path blocks,interface token buckets,socket-flow shaping and packet devices. Status distinguishes featureDisabled,notImplemented and compiled;nativeScope distinguishes each provider's actual selector/coverage model. Scope describes the target's implementation even when its feature is disabled;unimplemented target scopes are unavailable.
 
-This does not open devices,load DLLs,start services,request approval or prove runtime readiness. `compiled` still requires native privileges/services/drivers/ABI and real operation error handling. Windows packet-device support needs the explicit trusted-Wintun entry point;it does not imply createPacketDevice exclusive-name support. The catalog currently covers these controls only,not every inspection/protocol API. Hosts must not treat this metadata as permission,security policy or a runtime probe.
+This does not open devices,load DLLs,start services,request approval or prove runtime readiness. `compiled` still requires native privileges/services/drivers/ABI and real operation error handling. Windows packet-device support needs the explicit trusted-Wintun entry point;it does not imply createPacketDevice exclusive-name support. This control query covers the listed controls; separate inspection/protocol discovery is described below. Hosts must not treat this metadata as permission,security policy or a runtime probe.
 
 ## MQTT clients
 
@@ -1051,3 +1051,13 @@ Private local fixtures verify constructor validation/no-runtime construction, tr
 SMTP additional verification: a local fixture now upgrades with mandatory STARTTLS, repeats EHLO inside TLS, authenticates only after encryption, submits envelope/DATA and checks final acceptance/QUIT. A second scenario receives the full message but withholds its final acknowledgment: the caller deadline expires and the connection closes. Timeout therefore does not establish that a message was unsent. No external mail is delivered; the loopback server discards the fixture.
 
 Run tests/native/smtp.sh on Linux/macOS or tests/native/smtp.ps1 on Windows for these loopback-only checks. No administrator privileges or real credentials are used. Native DATA encoding appends a CRLF before its terminator. Windows fixture sources compile here; native Windows/macOS execution and broader retry/delivery cases remain pending.
+
+## Discovering inspection and protocol entry points
+
+The dependency-free capabilities module now also exports getCompiledInspection(inspectionOperation) and getCompiledProtocol(protocolOperation). They use the same featureDisabled/notImplemented/compiled statuses as control discovery. Inspection entries cover process inventory, process-scoped sockets, global socket tables, descriptor queries, route lookup, policy rules, next-hop objects, queue disciplines, counters and interface kinds. Protocol entries cover TCP/UDP, async transport, local IPC, TLS, HTTP, WebSocket, QUIC/HTTP3, explicit DNS variants, MQTT3/MQTT5/TLS and SMTP.
+
+These calls report this crate's compiled features and implemented target adapters, not native permission, installation, connectivity or tested readiness. Feature-disabled takes precedence over missing target implementation. Protocol target qualification currently covers Linux, Windows and macOS; compiled does not claim every protocol feature/property. No trust store, runtime, DLL, socket or service is opened by discovery.
+
+Important distinctions remain: macOS processSockets can be compiled while global socketTables is notImplemented; Linux-only policyRules/nextHopObjects/queueDisciplines stay unavailable on Windows/macOS. MQTT5 shares the mqtt feature; encrypted constructors require mqttTls. SMTP requires its own feature and applies its documented TLS contract. Query/provider results and operation errors remain authoritative. Compile-time feature guards are still required around calls to optional APIs; a runtime metadata branch cannot make an absent Rust module compile.
+
+This catalog currently covers the named operations, not every crate function. Existing getCompiledCapability/controlOperation and native scopes remain compatible.
