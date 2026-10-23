@@ -31,3 +31,6 @@ pub mod smtp;
 
 #[cfg(feature = "framing")]
 pub mod framing;
+
+#[cfg(feature = "imap")]
+pub mod imap;
