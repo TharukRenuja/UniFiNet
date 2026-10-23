@@ -153,6 +153,7 @@ pub enum protocolOperation {
     udp,
     asyncTcpUdp,
     localIpc,
+    localUserAdmission,
     tls,
     http,
     websocket,
@@ -207,7 +208,7 @@ pub fn getCompiledProtocol(operation: protocolOperation) -> capabilityStatus {
         framedStream => cfg!(feature = "framing"),
         tcp | udp => true,
         asyncTcpUdp => cfg!(feature = "transportAsync"),
-        localIpc => cfg!(feature = "localIpc"),
+        localIpc | localUserAdmission => cfg!(feature = "localIpc"),
         tls => cfg!(feature = "tls"),
         http => cfg!(feature = "http"),
         websocket => cfg!(feature = "websocket"),
@@ -222,13 +223,14 @@ pub fn getCompiledProtocol(operation: protocolOperation) -> capabilityStatus {
         mqttTls => cfg!(feature = "mqttTls"),
         smtp => cfg!(feature = "smtp"),
     };
+    let desktop = cfg!(any(
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos"
+    ));
     classify(
         enabled,
-        cfg!(any(
-            target_os = "linux",
-            target_os = "windows",
-            target_os = "macos"
-        )),
+        desktop && (operation != localUserAdmission || cfg!(unix)),
     )
 }
 #[cfg(test)]
@@ -265,6 +267,12 @@ mod discoveryChecks {
             assert_eq!(
                 getCompiledProtocol(protocolOperation::udp),
                 capabilityStatus::compiled
+            );
+        }
+        if cfg!(feature = "localIpc") && cfg!(windows) {
+            assert_eq!(
+                getCompiledProtocol(protocolOperation::localUserAdmission),
+                capabilityStatus::notImplemented
             );
         }
         if !cfg!(feature = "mqtt") {

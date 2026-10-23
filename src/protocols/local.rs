@@ -85,3 +85,57 @@ pub fn inspectLocalPeer(stream: &localStream) -> io::Result<localPeer> {
 pub fn inspectLocalClient(stream: &named_pipe::NamedPipeServer) -> io::Result<localPeer> {
     crate::platform::local::inspectClient(stream)
 }
+
+/// Accepts at most one connection and checks native Unix peer UID before returning its stream.
+/// The allow-list must come from trusted host policy, never the connecting request's claims.
+/// Empty/oversized lists and reserved UID values are invalid. Root is not implicitly allowed.
+/// No payload is read, filesystem permission changed, rejected-client loop or prompt started.
+/// UID evidence is namespace-native connection evidence, not current-message writer identity:
+/// transferred descriptors and shared/unmapped UIDs need separate host policy/action checks.
+/// The caller owns private listener placement/permissions and per-action authorization.
+#[cfg(unix)]
+pub async fn acceptLocalUser(
+    listener: &UnixListener,
+    allowedUserIds: &[u32],
+    timeout: Duration,
+) -> io::Result<(localStream, localPeer)> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Local admission deadline must be positive and representable",
+            )
+        })?;
+    if allowedUserIds.is_empty() || allowedUserIds.len() > 256 || allowedUserIds.contains(&u32::MAX)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Local admission needs1..=256 native UIDs without reserved values",
+        ));
+    }
+    let expired = || io::Error::new(io::ErrorKind::TimedOut, "Local admission deadline expired");
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    let result =
+        tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), listener.accept()).await;
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    let (stream, _) = result.map_err(|_| expired())??;
+    let peer = inspectLocalPeer(&stream)?;
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    match &peer {
+        localPeer::unixCredentials { userId, .. } if allowedUserIds.contains(userId) => {
+            Ok((stream, peer))
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Native local peer is not admitted by UID policy",
+        )),
+    }
+}

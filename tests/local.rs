@@ -44,6 +44,74 @@ mod unix {
         }
     }
     #[test]
+    fn nativeUidAdmissionRejectsAndListenerRemainsReusable() {
+        use unifinet::protocols::local::acceptLocalUser;
+        runtime().block_on(async {
+            let directory = fixtureDirectory::create();
+            let path = directory.endpoint();
+            let listener = UnixListener::bind(&path).unwrap();
+            let mut rejected = connectLocal(&path, Duration::from_secs(1)).await.unwrap();
+            let uid = rejected.peer_cred().unwrap().uid();
+            let otherUid = if uid == 0 { 1 } else { 0 };
+            assert_eq!(
+                acceptLocalUser(&listener, &[otherUid], Duration::from_secs(1))
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            let mut byte = [0];
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), rejected.read(&mut byte))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                0
+            );
+            for allowed in [vec![], vec![u32::MAX], vec![uid; 257]] {
+                assert_eq!(
+                    acceptLocalUser(&listener, &allowed, Duration::from_secs(1))
+                        .await
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
+            for timeout in [Duration::ZERO, Duration::MAX] {
+                assert_eq!(
+                    acceptLocalUser(&listener, &[uid], timeout)
+                        .await
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
+            assert_eq!(
+                acceptLocalUser(&listener, &[uid], Duration::from_millis(20))
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::TimedOut
+            );
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_millis(20),
+                    acceptLocalUser(&listener, &[uid], Duration::from_secs(1))
+                )
+                .await
+                .is_err()
+            );
+            let mut admitted = connectLocal(&path, Duration::from_secs(1)).await.unwrap();
+            let (mut server, peer) = acceptLocalUser(&listener, &[uid], Duration::from_secs(1))
+                .await
+                .unwrap();
+            assert!(matches!(peer, localPeer::unixCredentials { userId, .. } if userId == uid));
+            admitted.write_all(&[7]).await.unwrap();
+            server.read_exact(&mut byte).await.unwrap();
+            assert_eq!(byte, [7]);
+        });
+    }
+    #[test]
     fn nativePathAndByteExchange() {
         runtime().block_on(async {
             let directory = fixtureDirectory::create();
