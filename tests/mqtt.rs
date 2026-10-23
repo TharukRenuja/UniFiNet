@@ -95,7 +95,7 @@ fn tlsTrustAndEncryptedConnect() {
             pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
         },
     };
-    for trusted in [false, true] {
+    for (trusted, versionFive) in [(false, false), (true, false), (false, true), (true, true)] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -129,7 +129,12 @@ fn tlsTrustAndEncryptedConnect() {
             }
             let (kind, _) = readPacket(&mut tls);
             assert_eq!(kind, 0x10);
-            tls.write_all(&[0x20, 2, 0, 0]).unwrap();
+            tls.write_all(if versionFive {
+                &[0x20, 3, 0, 0, 0]
+            } else {
+                &[0x20, 2, 0, 0]
+            })
+            .unwrap();
             tls.flush().unwrap();
         });
         let mut roots = RootCertStore::empty();
@@ -148,6 +153,29 @@ fn tlsTrustAndEncryptedConnect() {
             .build()
             .unwrap();
         runtime.block_on(async {
+            if versionFive {
+                use unifinet::protocols::mqtt::{createMqtt5TlsClient, rumqttc::v5};
+                let (_client, mut eventLoop) = createMqtt5TlsClient(
+                    v5::MqttOptions::new("fixture", "localhost", address.port()),
+                    Arc::new(client),
+                    4,
+                    4096,
+                    1,
+                )
+                .unwrap();
+                let result = tokio::time::timeout(Duration::from_secs(3), eventLoop.poll())
+                    .await
+                    .unwrap();
+                if trusted {
+                    assert!(matches!(
+                        result.unwrap(),
+                        v5::Event::Incoming(v5::Incoming::ConnAck(_))
+                    ));
+                } else {
+                    assert!(result.is_err());
+                }
+                return;
+            }
             let (_client, mut eventLoop) = createMqttTlsClient(
                 MqttOptions::new("fixture", "localhost", address.port()),
                 Arc::new(client),
@@ -448,4 +476,65 @@ fn invalidAndOversizedFramesFailBeforePayloadDelivery() {
             });
         broker.join().unwrap();
     }
+}
+
+#[test]
+fn mqttFiveNegotiatesLimitsAndPublishes() {
+    use unifinet::protocols::mqtt::{createMqtt5Client, rumqttc::v5};
+    use v5::mqttbytes::QoS as qos;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let broker = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let (header, body) = readPacket(&mut stream);
+        assert_eq!(header, 0x10);
+        assert_eq!(&body[..7], &[0, 4, b'M', b'Q', b'T', b'T', 5]);
+        assert_eq!(&body[10..19], &[8, 0x21, 0, 2, 0x27, 0, 0, 0x10, 0]);
+        stream.write_all(&[0x20, 3, 0, 0, 0]).unwrap();
+        let (header, body) = readPacket(&mut stream);
+        assert_eq!(header, 0x30);
+        assert_eq!(&body, &[0, 4, b't', b'e', b's', b't', 0, 42]);
+        let mut closed = [0];
+        assert_eq!(stream.read(&mut closed).unwrap(), 0);
+    });
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            assert!(
+                createMqtt5Client(
+                    v5::MqttOptions::new("invalid", "localhost", port),
+                    0,
+                    4096,
+                    2
+                )
+                .is_err()
+            );
+            let (client, mut eventLoop) =
+                createMqtt5Client(v5::MqttOptions::new("v5", "127.0.0.1", port), 2, 4096, 2)
+                    .unwrap();
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(3), eventLoop.poll())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                v5::Event::Incoming(v5::Incoming::ConnAck(_))
+            ));
+            client
+                .try_publish("test", qos::AtMostOnce, false, vec![42])
+                .unwrap();
+            let event = tokio::time::timeout(Duration::from_secs(3), eventLoop.poll())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(event, v5::Event::Outgoing(_)));
+        });
+    broker.join().unwrap();
 }
