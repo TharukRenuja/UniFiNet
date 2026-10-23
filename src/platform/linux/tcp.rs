@@ -5,7 +5,7 @@ use crate::{
     system::tcp::{tcpInfoBasis, tcpStreamInfo},
 };
 use std::{io, net::TcpStream, os::fd::AsRawFd, time::Duration};
-fn decode(bytes: &[u8]) -> io::Result<tcpStreamInfo> {
+pub(super) fn decode(bytes: &[u8]) -> io::Result<tcpStreamInfo> {
     let roundTrip = Duration::from_micros(u64::from(read32(bytes, 68)?));
     Ok(tcpStreamInfo {
         basis: tcpInfoBasis::linuxTcpInfo,

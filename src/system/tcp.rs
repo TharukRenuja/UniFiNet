@@ -59,3 +59,58 @@ pub fn getTcpInfo(stream: &TcpStream, timeout: Duration) -> io::Result<tcpStream
     super::timeout::remaining(deadline)?;
     result
 }
+
+/// A native socket-table row and its optional TCP measurements, acquired in the same dump.
+#[cfg(feature = "tcpConnections")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct tcpConnectionRecord {
+    pub socket: super::sockets::socketRecord,
+    /// Missing native info remains absent, never fabricated as zero.
+    pub info: Option<tcpStreamInfo>,
+}
+#[cfg(feature = "tcpConnections")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct tcpConnectionSnapshot {
+    pub provider: &'static str,
+    pub family: super::addressFamily,
+    pub records: Vec<tcpConnectionRecord>,
+    pub truncated: bool,
+}
+/// Requests one family of visible TCP rows with measurements where the kernel supplies them.
+/// Linux current-network-namespace INET_DIAG only; no process scan, probes or configuration.
+/// Socket identity/counters are observation-time evidence, not retained lifetime/ownership.
+#[cfg(feature = "tcpConnections")]
+pub fn listTcpConnections(
+    family: super::addressFamily,
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<tcpConnectionSnapshot> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "TCP dump deadline must be positive and representable",
+            )
+        })?;
+    if !(1..=16384).contains(&maxRecords) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "TCP dump needs1..=16384 output records",
+        ));
+    }
+    super::timeout::remaining(deadline)?;
+    #[cfg(target_os = "linux")]
+    let result = crate::platform::linux::listTcpConnections(family, deadline, maxRecords);
+    #[cfg(not(target_os = "linux"))]
+    let result = {
+        let _ = family;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native TCP table measurements unavailable for this OS",
+        ))
+    };
+    super::timeout::remaining(deadline)?;
+    result
+}
