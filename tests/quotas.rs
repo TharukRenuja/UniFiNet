@@ -135,6 +135,42 @@ fn isolatedQuota() {
         sender.send(&[6; 100]).unwrap();
         assert_eq!(receiver.recv(&mut bytes).unwrap(), 100);
     }
+    for bind in ["127.0.0.1:0", "[::1]:0"] {
+        use std::{
+            io::{Read, Write},
+            net::{TcpListener, TcpStream},
+        };
+        let listener = TcpListener::bind(bind).unwrap();
+        let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut receiver, _) = listener.accept().unwrap();
+        let mut controller = createTransientBlocker().unwrap();
+        controller
+            .replaceQuotas(&[endpointQuota {
+                endpoint: endpointBlock {
+                    address: listener.local_addr().unwrap().ip(),
+                    port: listener.local_addr().unwrap().port(),
+                    protocol: socketProtocol::tcp,
+                },
+                budgetBytes: 1,
+            }])
+            .unwrap();
+        sender.write_all(&[17; 64]).unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let mut bytes = [0u8; 64];
+        let error = receiver.read(&mut bytes).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ));
+        drop(controller);
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        receiver.read_exact(&mut bytes).unwrap();
+        assert_eq!(bytes, [17; 64]);
+    }
 }
 
 fn requireNamespace() {
