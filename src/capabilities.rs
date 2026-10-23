@@ -148,6 +148,7 @@ pub enum inspectionOperation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum protocolOperation {
+    framedStream,
     tcp,
     udp,
     asyncTcpUdp,
@@ -203,6 +204,7 @@ pub fn getCompiledInspection(operation: inspectionOperation) -> capabilityStatus
 pub fn getCompiledProtocol(operation: protocolOperation) -> capabilityStatus {
     use protocolOperation::*;
     let enabled = match operation {
+        framedStream => cfg!(feature = "framing"),
         tcp | udp => true,
         asyncTcpUdp => cfg!(feature = "transportAsync"),
         localIpc => cfg!(feature = "localIpc"),

@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+framing = ["dep:tokio", "tokio/io-util"]
 icmp = ["dep:surge-ping", "dep:rand", "dep:tokio"]
 smtp = ["dep:lettre", "tls"]
 default = []

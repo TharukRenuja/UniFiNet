@@ -28,3 +28,6 @@ pub mod mqtt;
 
 #[cfg(feature = "smtp")]
 pub mod smtp;
+
+#[cfg(feature = "framing")]
+pub mod framing;
