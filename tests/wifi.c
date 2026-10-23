@@ -36,3 +36,11 @@ VOID CALLBACK checkScanCallback(PWLAN_NOTIFICATION_DATA data, PVOID context) { (
 DWORD checkNotificationApi(HANDLE handle) { return WlanRegisterNotification(handle, WLAN_NOTIFICATION_SOURCE_ACM, FALSE, checkScanCallback, NULL, NULL, NULL); }
 BOOL checkThreadIdentityApi(PHANDLE token) { return OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, FALSE, token); }
 int main(void) { return 0; }
+
+_Static_assert(offsetof(WLAN_CONNECTION_NOTIFICATION_DATA, wlanConnectionMode) == 0, "connection mode offset");
+_Static_assert(offsetof(WLAN_CONNECTION_NOTIFICATION_DATA, dot11BssType) == 552, "connection BSS offset");
+_Static_assert(offsetof(WLAN_CONNECTION_NOTIFICATION_DATA, bSecurityEnabled) == 556, "connection security BOOL offset");
+_Static_assert(offsetof(WLAN_CONNECTION_NOTIFICATION_DATA, wlanReasonCode) == 560, "connection reason offset");
+_Static_assert(offsetof(WLAN_CONNECTION_NOTIFICATION_DATA, dwFlags) == 564, "connection flags offset");
+_Static_assert(wlan_notification_acm_connection_start == 9 && wlan_notification_acm_connection_complete == 10 && wlan_notification_acm_connection_attempt_fail == 11, "connection notification codes");
+_Static_assert(wlan_notification_acm_disconnecting == 20 && wlan_notification_acm_disconnected == 21, "disconnect notification codes");

@@ -117,16 +117,18 @@ pub struct windowsProfileRequest {
 pub struct windowsProfileReceipt {
     pub nativeInterfaceGuid: String,
 }
-pub(crate) fn validateWindows(request: &windowsProfileRequest) -> io::Result<()> {
-    let guid = &request.nativeInterfaceGuid;
-    if guid.len() != 36
-        || guid.bytes().enumerate().any(|(index, byte)| {
+fn validWindowsGuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
             if matches!(index, 8 | 13 | 18 | 23) {
-                byte != b'-'
+                byte == b'-'
             } else {
-                !byte.is_ascii_hexdigit()
+                byte.is_ascii_hexdigit()
             }
         })
+}
+pub(crate) fn validateWindows(request: &windowsProfileRequest) -> io::Result<()> {
+    if !validWindowsGuid(&request.nativeInterfaceGuid)
         || request.profileName.is_empty()
         || request.profileName.encode_utf16().count() > 255
         || request.profileName.contains('\0')
@@ -384,18 +386,7 @@ pub fn disconnectWindowsWifi(timeout: Duration, nativeInterfaceGuid: &str) -> io
         .ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "Invalid disconnect deadline")
         })?;
-    if nativeInterfaceGuid.len() != 36
-        || nativeInterfaceGuid
-            .bytes()
-            .enumerate()
-            .any(|(index, byte)| {
-                if matches!(index, 8 | 13 | 18 | 23) {
-                    byte != b'-'
-                } else {
-                    !byte.is_ascii_hexdigit()
-                }
-            })
-    {
+    if !validWindowsGuid(nativeInterfaceGuid) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Invalid native interface GUID",
@@ -775,4 +766,93 @@ pub struct windowsConnectionEvent {
     pub nativeBssType: Option<i32>,
     pub nativeSecurityEnabled: Option<bool>,
     pub nativeFlags: Option<u32>,
+}
+
+/// Interface snapshot and subsequent ACM evidence; ordering is not atomic.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct windowsConnectionObservation {
+    pub baselineNativeState: Option<i32>,
+    pub events: Vec<windowsConnectionEvent>,
+    pub baselineOrderingUncertain: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct windowsConnectionObservationError {
+    pub partial: windowsConnectionObservation,
+    pub nativeOsError: Option<i32>,
+    pub notificationLoss: bool,
+    pub cleanupNativeError: Option<i32>,
+    pub callbackStateRetained: bool,
+}
+impl std::fmt::Display for windowsConnectionObservationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Native Windows connection observation failed; partial evidence retained")
+    }
+}
+impl std::error::Error for windowsConnectionObservationError {}
+
+/// Observe selected ACM connection events on one explicit Windows WLAN interface.
+/// No connect/disconnect/scan, profile/SSID/XML copy or request correlation.
+/// Success means the observation window ended, not that a connection succeeded.
+/// Native setup and callback teardown are cooperative and can exceed the window.
+pub fn observeWindowsConnection(
+    timeout: Duration,
+    nativeInterfaceGuid: &str,
+) -> io::Result<windowsConnectionObservation> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid observation window"))?;
+    if !validWindowsGuid(nativeInterfaceGuid) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid native interface GUID",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        return crate::platform::windows::wifi::observeConnection(deadline, nativeInterfaceGuid);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows WLAN observation unavailable",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod windowsObservationChecks {
+    use super::*;
+    #[test]
+    fn invalidWindowsObservationNeverReachesNative() {
+        let guid = "01234567-89ab-cdef-0123-456789abcdef";
+        for timeout in [Duration::ZERO, Duration::MAX] {
+            assert_eq!(
+                observeWindowsConnection(timeout, guid).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        for target in [
+            "",
+            "000000000000000000000000000000000000",
+            "{01234567-89ab-cdef-0123-456789abcdef}",
+            "01234567-89ab-cdef-0123-456789abcdeg",
+        ] {
+            assert_eq!(
+                observeWindowsConnection(Duration::from_secs(1), target)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        #[cfg(not(windows))]
+        assert_eq!(
+            observeWindowsConnection(Duration::from_secs(1), guid)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
 }

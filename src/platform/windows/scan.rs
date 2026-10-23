@@ -42,20 +42,13 @@ pub(super) fn finish(
 #[path = "../../../tests/support/windows-scan.rs"]
 mod checks;
 
-use std::{
-    ffi::c_void,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, SyncSender, sync_channel},
-    },
-};
+use std::{ffi::c_void, sync::mpsc::Receiver};
 use windows_sys::{
-    Win32::NetworkManagement::WiFi::{
-        L2_NOTIFICATION_DATA, WLAN_NOTIFICATION_SOURCE_ACM,
-        wlan_notification_acm_interface_removal, wlan_notification_acm_scan_complete,
-        wlan_notification_acm_scan_fail,
-    },
     core::GUID,
+    Win32::NetworkManagement::WiFi::{
+        wlan_notification_acm_interface_removal, wlan_notification_acm_scan_complete,
+        wlan_notification_acm_scan_fail, L2_NOTIFICATION_DATA, WLAN_NOTIFICATION_SOURCE_ACM,
+    },
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum notice {
@@ -64,32 +57,7 @@ pub(super) enum notice {
     removed,
     malformed,
 }
-pub(super) struct notificationState {
-    target: GUID,
-    sender: SyncSender<notice>,
-    lost: AtomicBool,
-}
-impl notificationState {
-    pub(super) fn new(target: GUID) -> (Box<Self>, Receiver<notice>) {
-        let (sender, receiver) = sync_channel(8);
-        (
-            Box::new(Self {
-                target,
-                sender,
-                lost: AtomicBool::new(false),
-            }),
-            receiver,
-        )
-    }
-    pub(super) fn lost(&self) -> bool {
-        self.lost.load(Ordering::Acquire)
-    }
-    fn send(&self, value: notice) {
-        if self.sender.try_send(value).is_err() {
-            self.lost.store(true, Ordering::Release);
-        }
-    }
-}
+pub(super) type notificationState = super::notifications::notificationState<notice>;
 fn sameGuid(left: &GUID, right: &GUID) -> bool {
     left.data1 == right.data1
         && left.data2 == right.data2
@@ -176,13 +144,8 @@ pub(super) fn wait(
         )),
     }
 }
-/// Successful close also unregisters; only a failed close needs a cleanup error.
-pub(super) fn teardownPolicy(unregister: u32, close: u32) -> (Option<i32>, bool) {
-    (
-        (close != 0).then_some(close as i32),
-        unregister != 0 && close != 0,
-    )
-}
+#[cfg(test)]
+pub(super) use super::notifications::teardownPolicy;
 pub(super) fn emptyWaitError() -> crate::system::wifi::windowsScanWaitError {
     crate::system::wifi::windowsScanWaitError {
         submissionAttempted: false,

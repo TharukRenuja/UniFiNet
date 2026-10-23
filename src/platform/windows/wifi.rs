@@ -10,9 +10,13 @@ mod links;
 #[path = "scan.rs"]
 mod scan;
 
-#[cfg(all(test, feature="wifiControl"))]
-#[path="connection-events.rs"]
+#[cfg(feature = "wifiControl")]
+#[path = "connection-events.rs"]
 mod connectionEvents;
+
+#[cfg(any(feature = "wifiControl", feature = "wifiScan"))]
+#[path = "notifications.rs"]
+mod notifications;
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -73,10 +77,10 @@ mod native {
     use windows_sys::Win32::{
         Foundation::HANDLE,
         NetworkManagement::WiFi::{
-            WLAN_BSS_LIST, WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WLAN_PHY_RADIO_STATE,
-            WLAN_RADIO_STATE, WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory,
-            WlanGetNetworkBssList, WlanOpenHandle, WlanQueryInterface, dot11_BSS_type_any,
-            wlan_intf_opcode_current_connection, wlan_intf_opcode_radio_state,
+            dot11_BSS_type_any, wlan_intf_opcode_current_connection, wlan_intf_opcode_radio_state,
+            WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory, WlanGetNetworkBssList,
+            WlanOpenHandle, WlanQueryInterface, WLAN_BSS_LIST, WLAN_INTERFACE_INFO,
+            WLAN_INTERFACE_INFO_LIST, WLAN_PHY_RADIO_STATE, WLAN_RADIO_STATE,
         },
     };
     const _: () = {
@@ -425,29 +429,32 @@ mod native {
             )
         })
     }
-    #[cfg(feature = "wifiScan")]
-    struct notificationRegistration {
+    #[cfg(any(feature = "wifiScan", feature = "wifiControl"))]
+    struct notificationRegistration<event> {
         session: std::mem::ManuallyDrop<ownedSession>,
-        state: Option<std::ptr::NonNull<scan::notificationState>>,
+        state: Option<std::ptr::NonNull<notifications::notificationState<event>>>,
         cleaned: bool,
         registrationAttempted: bool,
     }
-    #[cfg(feature = "wifiScan")]
-    impl notificationRegistration {
-        fn state(&self) -> io::Result<&scan::notificationState> {
+    #[cfg(any(feature = "wifiScan", feature = "wifiControl"))]
+    impl<event> notificationRegistration<event> {
+        fn state(&self) -> io::Result<&notifications::notificationState<event>> {
             self.state
                 .map(|pointer| unsafe { pointer.as_ref() })
-                .ok_or_else(|| invalid("Missing native scan callback state"))
+                .ok_or_else(|| invalid("Missing native WLAN callback state"))
         }
-        fn register(&mut self) -> io::Result<()> {
-            let context = (self.state()? as *const scan::notificationState).cast();
+        fn register(
+            &mut self,
+            callback: windows_sys::Win32::NetworkManagement::WiFi::WLAN_NOTIFICATION_CALLBACK,
+        ) -> io::Result<()> {
+            let context = (self.state()? as *const notifications::notificationState<event>).cast();
             self.registrationAttempted = true;
             nativeResult(unsafe {
                 windows_sys::Win32::NetworkManagement::WiFi::WlanRegisterNotification(
                     self.session.0,
                     windows_sys::Win32::NetworkManagement::WiFi::WLAN_NOTIFICATION_SOURCE_ACM,
                     0,
-                    Some(scan::callback),
+                    callback,
                     context,
                     ptr::null(),
                     ptr::null_mut(),
@@ -475,7 +482,7 @@ mod native {
                 0
             };
             let close = unsafe { WlanCloseHandle(self.session.0, ptr::null()) };
-            let (error, retain) = scan::teardownPolicy(unregister, close);
+            let (error, retain) = notifications::teardownPolicy(unregister, close);
             let lost = self
                 .state
                 .is_some_and(|pointer| unsafe { pointer.as_ref() }.lost());
@@ -490,8 +497,8 @@ mod native {
             (error, retain, lost)
         }
     }
-    #[cfg(feature = "wifiScan")]
-    impl Drop for notificationRegistration {
+    #[cfg(any(feature = "wifiScan", feature = "wifiControl"))]
+    impl<event> Drop for notificationRegistration<event> {
         fn drop(&mut self) {
             let _ = self.cleanup();
         }
@@ -516,7 +523,7 @@ mod native {
                 let (state, receiver) = scan::notificationState::new(guid);
                 registration.state = std::ptr::NonNull::new(Box::into_raw(state));
                 remaining(deadline)?;
-                registration.register()?;
+                registration.register(Some(scan::callback))?;
                 let state = registration.state()?;
                 remaining(deadline)?;
                 detail.submissionAttempted = true;
@@ -536,6 +543,115 @@ mod native {
         })();
         scan::finishObservation(result, deadline, detail)
     }
+
+    #[cfg(feature = "wifiControl")]
+    pub(crate) fn observeConnection(
+        deadline: Instant,
+        name: &str,
+    ) -> io::Result<crate::control::wifi::windowsConnectionObservation> {
+        use crate::control::wifi::{
+            windowsConnectionObservation, windowsConnectionObservationError,
+        };
+        let mut detail = windowsConnectionObservationError {
+            partial: windowsConnectionObservation::default(),
+            nativeOsError: None,
+            notificationLoss: false,
+            cleanupNativeError: None,
+            callbackStateRetained: false,
+        };
+        let result = (|| {
+            let target = name.to_ascii_lowercase();
+            let session = openSession(deadline)?;
+            let mut registration = notificationRegistration {
+                session: std::mem::ManuallyDrop::new(session),
+                state: None,
+                cleaned: false,
+                registrationAttempted: false,
+            };
+            let operation = (|| {
+                let guid = listInterfaces(&registration.session, deadline)?
+                    .into_iter()
+                    .find(|item| item.0 == target)
+                    .map(|item| item.1)
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::NotFound, "WLAN interface unavailable")
+                    })?;
+                let (state, receiver) = connectionEvents::notificationState::new(guid);
+                registration.state = std::ptr::NonNull::new(Box::into_raw(state));
+                remaining(deadline)?;
+                registration.register(Some(connectionEvents::callback))?;
+                detail.partial.baselineOrderingUncertain = true;
+                detail.partial.baselineNativeState = Some(
+                    listInterfaces(&registration.session, deadline)?
+                        .into_iter()
+                        .find(|item| item.0 == target)
+                        .map(|item| item.2)
+                        .ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::NotFound, "WLAN interface unavailable")
+                        })?,
+                );
+                connectionEvents::wait(
+                    &receiver,
+                    registration.state()?,
+                    deadline,
+                    &mut detail.partial.events,
+                )
+            })();
+            let (error, retained, lost) = registration.cleanup();
+            detail.cleanupNativeError = error;
+            detail.callbackStateRetained = retained;
+            detail.notificationLoss = lost;
+            operation
+        })();
+        connectionEvents::finish(result, detail)
+    }
+
+    #[cfg(all(test, feature = "wifiControl"))]
+    #[test]
+    #[ignore = "explicit Windows ACM read-only connection observation; requires unifinetWifiInterface"]
+    fn nativeWindowsConnectionObservation() {
+        let name =
+            std::env::var("unifinetWifiInterface").expect("Set an explicit WLAN interface GUID");
+        for _ in 0..3 {
+            let observation = crate::control::wifi::observeWindowsConnection(
+                std::time::Duration::from_millis(500),
+                &name,
+            )
+            .unwrap();
+            assert!(observation.baselineNativeState.is_some());
+            assert!(observation.baselineOrderingUncertain);
+            assert!(observation.events.len() <= 128);
+            println!(
+                "native connection window completed; events={}",
+                observation.events.len()
+            );
+        }
+    }
+    #[cfg(all(test, feature = "wifiControl"))]
+    #[test]
+    #[ignore = "explicit Windows ACM connection callback registration/teardown; no RF or connection requests"]
+    fn nativeWindowsConnectionCallbackTeardown() {
+        for _ in 0..16 {
+            let session = openSession(Instant::now() + std::time::Duration::from_secs(5)).unwrap();
+            let (state, receiver) =
+                connectionEvents::notificationState::new(windows_sys::core::GUID::default());
+            let mut registration = notificationRegistration {
+                session: std::mem::ManuallyDrop::new(session),
+                state: std::ptr::NonNull::new(Box::into_raw(state)),
+                cleaned: false,
+                registrationAttempted: false,
+            };
+            registration
+                .register(Some(connectionEvents::callback))
+                .unwrap();
+            let (error, retained, lost) = registration.cleanup();
+            assert_eq!(error, None);
+            assert!(!retained);
+            assert!(!lost);
+            assert!(registration.state.is_none());
+            assert!(receiver.try_recv().is_err());
+        }
+    }
     #[cfg(all(test, feature = "wifiScan"))]
     #[test]
     #[ignore = "explicit Windows ACM registration/teardown only; no RF scan request"]
@@ -550,7 +666,7 @@ mod native {
                 cleaned: false,
                 registrationAttempted: false,
             };
-            registration.register().unwrap();
+            registration.register(Some(scan::callback)).unwrap();
             let (error, retained, lost) = registration.cleanup();
             assert_eq!(error, None);
             assert!(!retained);
@@ -655,12 +771,10 @@ mod checks {
         assert!(decodePhys(&65u32.to_le_bytes()).is_err());
         assert!(decodePhys(&vec![0; 1024 * 1024 + 1]).is_err());
         assert!(decodePhys(&buffer(&[(1, 1, 1), (1, 2, 2)])).is_err());
-        assert!(
-            decodePhys(&buffer(
-                &(0..64).map(|index| (index, 1, 2)).collect::<Vec<_>>()
-            ))
-            .is_ok()
-        );
+        assert!(decodePhys(&buffer(
+            &(0..64).map(|index| (index, 1, 2)).collect::<Vec<_>>()
+        ))
+        .is_ok());
         assert_eq!(interfaceCount(0).unwrap(), 0);
         assert_eq!(interfaceCount(1024).unwrap(), 1024);
         assert!(interfaceCount(1025).is_err());
@@ -672,3 +786,6 @@ pub(crate) use native::connectProfile;
 
 #[cfg(all(windows, feature = "wifiControl"))]
 pub(crate) use native::disconnect;
+
+#[cfg(all(windows, feature = "wifiControl"))]
+pub(crate) use native::observeConnection;
