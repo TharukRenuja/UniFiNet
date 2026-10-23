@@ -211,3 +211,163 @@ fn missingStartTlsFailsBeforeCredentials() {
         });
     peer.join().unwrap();
 }
+
+#[test]
+fn startTlsAuthenticatesOnlyAfterUpgradeAndSubmitsLocally() {
+    use unifinet::protocols::smtp::lettre::{
+        AsyncTransport, address::Envelope, transport::smtp::authentication::Credentials,
+    };
+    for acknowledge in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from_pem_slice(include_bytes!("fixtures/localhost.pem")).unwrap()],
+            PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/localhost-key.pem")).unwrap(),
+        )
+        .unwrap();
+        let peer = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut plain = BufReader::new(stream);
+            plain
+                .get_mut()
+                .write_all(b"220 localhost fixture\r\n")
+                .unwrap();
+            let mut line = String::new();
+            plain.read_line(&mut line).unwrap();
+            assert!(line.starts_with("EHLO "));
+            plain
+                .get_mut()
+                .write_all(b"250-localhost\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n")
+                .unwrap();
+            line.clear();
+            plain.read_line(&mut line).unwrap();
+            assert_eq!(line, "STARTTLS\r\n");
+            plain.get_mut().write_all(b"220 begin TLS\r\n").unwrap();
+            assert!(plain.buffer().is_empty());
+            let tls = rustls::StreamOwned::new(
+                rustls::ServerConnection::new(Arc::new(server)).unwrap(),
+                plain.into_inner(),
+            );
+            let mut encrypted = BufReader::new(tls);
+            line.clear();
+            encrypted.read_line(&mut line).unwrap();
+            assert!(line.starts_with("EHLO "));
+            encrypted
+                .get_mut()
+                .write_all(b"250-localhost\r\n250 AUTH PLAIN\r\n")
+                .unwrap();
+            encrypted.get_mut().flush().unwrap();
+            line.clear();
+            encrypted.read_line(&mut line).unwrap();
+            assert!(line.starts_with("AUTH PLAIN "));
+            encrypted.get_mut().write_all(b"235 accepted\r\n").unwrap();
+            encrypted.get_mut().flush().unwrap();
+            for (expected, reply) in [
+                (
+                    "MAIL FROM:<sender@example.invalid>\r\n",
+                    "250 sender accepted\r\n",
+                ),
+                (
+                    "RCPT TO:<receiver@example.invalid>\r\n",
+                    "250 recipient accepted\r\n",
+                ),
+                ("DATA\r\n", "354 send fixture\r\n"),
+            ] {
+                line.clear();
+                encrypted.read_line(&mut line).unwrap();
+                assert_eq!(line, expected);
+                encrypted.get_mut().write_all(reply.as_bytes()).unwrap();
+                encrypted.get_mut().flush().unwrap();
+            }
+            let mut contents = Vec::new();
+            loop {
+                line.clear();
+                encrypted.read_line(&mut line).unwrap();
+                if line == ".\r\n" {
+                    break;
+                }
+                assert!(!line.is_empty());
+                contents.extend_from_slice(line.as_bytes());
+                assert!(contents.len() <= 1024);
+            }
+            // Native message_iter appends CRLF before the DATA terminator.
+            assert!(contents == b"Subject: local fixture\r\n\r\nfixture body\r\n\r\n");
+            if !acknowledge {
+                let mut byte = [0];
+                match encrypted.read(&mut byte) {
+                    Ok(0) => {}
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::UnexpectedEof
+                                | std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::ConnectionAborted
+                        ) => {}
+                    _ => {
+                        panic!("Expected caller cancellation to close the pending SMTP connection")
+                    }
+                }
+                return;
+            }
+            encrypted
+                .get_mut()
+                .write_all(b"250 locally accepted\r\n")
+                .unwrap();
+            encrypted.get_mut().flush().unwrap();
+            line.clear();
+            encrypted.read_line(&mut line).unwrap();
+            assert_eq!(line, "QUIT\r\n");
+            encrypted.get_mut().write_all(b"221 bye\r\n").unwrap();
+            encrypted.get_mut().flush().unwrap();
+        });
+        let client = createSmtpClient(
+            "localhost",
+            port,
+            Duration::from_secs(2),
+            Tls::Required(parameters(true)),
+            Some(Credentials::new("fixture".into(), "local-only".into())),
+        )
+        .unwrap();
+        let envelope = Envelope::new(
+            Some("sender@example.invalid".parse().unwrap()),
+            vec!["receiver@example.invalid".parse().unwrap()],
+        )
+        .unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let result = tokio::time::timeout(
+                    if acknowledge {
+                        Duration::from_secs(3)
+                    } else {
+                        Duration::from_millis(800)
+                    },
+                    client.send_raw(&envelope, b"Subject: local fixture\r\n\r\nfixture body\r\n"),
+                )
+                .await;
+                if acknowledge {
+                    assert!(result.unwrap().unwrap().is_positive());
+                } else {
+                    assert!(
+                        result.is_err(),
+                        "Server received DATA but withheld its final acknowledgment"
+                    );
+                }
+            });
+        peer.join().unwrap();
+    }
+}
