@@ -24,6 +24,7 @@
 pub(crate) mod linux;
 #[cfg(all(
     any(
+        feature = "tunnel",
         feature = "interfaceControl",
         feature = "dnsControl",
         feature = "dnsControl",
@@ -180,3 +181,7 @@ mod macosVpnChecks;
 #[cfg(all(test,feature="linkInfo",not(windows)))]
 #[path="windows/kinds.rs"]
 mod windowsKindChecks;
+
+#[cfg(all(test,feature="tunnel",not(target_os="macos")))]
+#[path="macos/tunnel-model.rs"]
+mod macosTunnelChecks;

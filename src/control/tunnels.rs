@@ -27,7 +27,9 @@ impl std::fmt::Debug for tunnelPacket {
 pub struct packetDevice {
     #[cfg(target_os = "linux")]
     native: crate::platform::linux::tunnels::device,
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    native: crate::platform::macos::tunnels::device,
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     never: std::convert::Infallible,
 }
 impl packetDevice {
@@ -37,11 +39,11 @@ impl packetDevice {
         if !(1..=1048576).contains(&maxBytes) {
             return Err(invalid("Invalid packet bound"));
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.native.receive(maxBytes)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             match self.never {}
         }
@@ -53,11 +55,11 @@ impl packetDevice {
         if bytes.is_empty() || bytes.len() > 1048576 {
             return Err(invalid("Invalid packet bound"));
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.native.send(protocol, bytes)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = protocol;
             match self.never {}
@@ -65,7 +67,8 @@ impl packetDevice {
     }
 }
 /// Requires native privilege. Refuses an existing name; never auto-elevates.
-/// Linux only currently. Interface remains administratively down until explicitly configured.
+/// Linux accepts explicit TUN/TAP names; macOS accepts IP-only utunN names.
+/// macOS callers must synchronize concurrent process exec with creation (fcntl CLOEXEC window).
 pub fn createPacketDevice(name: &str, layer: packetLayer) -> io::Result<packetDevice> {
     validateName(name)?;
     #[cfg(target_os = "linux")]
@@ -74,7 +77,13 @@ pub fn createPacketDevice(name: &str, layer: packetLayer) -> io::Result<packetDe
             native: crate::platform::linux::tunnels::create(name, layer)?,
         })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(packetDevice {
+            native: crate::platform::macos::tunnels::create(name, layer)?,
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = layer;
         Err(io::Error::new(
