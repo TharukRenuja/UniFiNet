@@ -190,3 +190,7 @@ mod macosTunnelChecks;
 #[cfg(all(test,feature="tunnel",not(windows)))]
 #[path="windows/tunnel-model.rs"]
 mod windowsTunnelChecks;
+
+#[cfg(all(feature="tunnel",any(target_os="linux",target_os="macos")))]
+#[path="packet-wait.rs"]
+mod packetWait;

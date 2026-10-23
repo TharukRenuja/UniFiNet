@@ -35,6 +35,21 @@ pub struct packetDevice {
     never: std::convert::Infallible,
 }
 impl packetDevice {
+    /// Block the calling worker thread for at most the requested native wait interval.
+    /// Readiness is a hint: tryReceive may still return WouldBlock or a native error.
+    /// Scheduling and system sleep can extend elapsed wall time; no GUI message loop is pumped.
+    pub fn waitReadable(&mut self, timeout: std::time::Duration) -> io::Result<bool> {
+        let millis = waitMillis(timeout)?;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        {
+            self.native.waitReadable(millis)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            let _ = millis;
+            match self.never {}
+        }
+    }
     /// Nonblocking: WouldBlock means no packet. A truncation error consumes that packet.
     /// maxBytes must be 1..=1MiB. No payload is logged by this library.
     pub fn tryReceive(&mut self, maxBytes: usize) -> io::Result<tunnelPacket> {
@@ -158,4 +173,29 @@ pub unsafe fn createWintunPacketDevice(
     Ok(packetDevice {
         native: unsafe { crate::platform::windows::tunnels::create(dllPath, name, ringCapacity) }?,
     })
+}
+
+pub(crate) fn waitMillis(timeout: std::time::Duration) -> io::Result<u32> {
+    let millis = timeout.as_nanos().div_ceil(1_000_000);
+    if millis == 0 || millis > i32::MAX as u128 {
+        return Err(invalid(
+            "Packet wait must be positive and at most i32::MAX milliseconds",
+        ));
+    }
+    Ok(millis as u32)
+}
+#[cfg(test)]
+mod waitChecks {
+    use super::*;
+    #[test]
+    fn timeoutBounds() {
+        use std::time::Duration;
+        assert!(waitMillis(Duration::ZERO).is_err());
+        assert_eq!(waitMillis(Duration::from_nanos(1)).unwrap(), 1);
+        assert_eq!(
+            waitMillis(Duration::from_millis(i32::MAX as u64)).unwrap(),
+            i32::MAX as u32
+        );
+        assert!(waitMillis(Duration::from_millis(i32::MAX as u64 + 1)).is_err());
+    }
 }

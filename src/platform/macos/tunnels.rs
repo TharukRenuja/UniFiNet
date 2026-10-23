@@ -95,6 +95,11 @@ pub(crate) fn create(name: &str, layer: packetLayer) -> io::Result<device> {
     Ok(device { fd })
 }
 impl device {
+    pub(crate) fn waitReadable(&mut self, millis: u32) -> io::Result<bool> {
+        use std::os::fd::AsFd;
+        super::super::packetWait::waitReadable(self.fd.as_fd(), millis)
+    }
+
     pub(crate) fn receive(&mut self, maxBytes: usize) -> io::Result<tunnelPacket> {
         let mut bytes = vec![0; maxBytes + 4];
         let mut vector = libc::iovec {

@@ -18,5 +18,8 @@ fn nativeSession() {
         Ok(packet) => assert!(!packet.bytes.is_empty()),
         Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock),
     }
+    let _ = device
+        .waitReadable(std::time::Duration::from_millis(1))
+        .unwrap();
     drop(device);
 }

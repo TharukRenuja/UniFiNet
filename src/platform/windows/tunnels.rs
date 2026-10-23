@@ -32,6 +32,7 @@ struct api {
     close: unsafe extern "system" fn(handle),
     start: unsafe extern "system" fn(handle, u32) -> handle,
     end: unsafe extern "system" fn(handle),
+    readEvent: unsafe extern "system" fn(handle) -> handle,
     receive: unsafe extern "system" fn(handle, *mut u32) -> *mut u8,
     release: unsafe extern "system" fn(handle, *const u8),
     allocate: unsafe extern "system" fn(handle, u32) -> *mut u8,
@@ -84,6 +85,10 @@ impl api {
                 unsafe extern "system" fn(handle, u32) -> handle
             ),
             end: resolve!(b"WintunEndSession\0", unsafe extern "system" fn(handle)),
+            readEvent: resolve!(
+                b"WintunGetReadWaitEvent\0",
+                unsafe extern "system" fn(handle) -> handle
+            ),
             receive: resolve!(
                 b"WintunReceivePacket\0",
                 unsafe extern "system" fn(handle, *mut u32) -> *mut u8
@@ -160,6 +165,30 @@ fn nativeError(wouldBlock: i32) -> io::Error {
     }
 }
 impl device {
+    pub(crate) fn waitReadable(&mut self, millis: u32) -> io::Result<bool> {
+        use windows_sys::Win32::{
+            Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::WaitForSingleObject,
+        };
+        let event = unsafe { (self.api.readEvent)(self.session) };
+        if event.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Missing session-owned packet event",
+            ));
+        }
+        // Borrowed session event: never CloseHandle it.
+        match unsafe { WaitForSingleObject(event, millis) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            WAIT_FAILED => Err(io::Error::last_os_error()),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Unexpected packet wait result",
+            )),
+        }
+    }
+
     pub(crate) fn receive(&mut self, maxBytes: usize) -> io::Result<tunnelPacket> {
         let mut length = 0;
         let pointer = unsafe { (self.api.receive)(self.session, &mut length) };
@@ -218,6 +247,9 @@ mod checks {
     unsafe extern "system" fn endFake(_: handle) {
         assert_eq!(order.swap(1, Ordering::SeqCst), 0);
     }
+    unsafe extern "system" fn startEventFake(_: handle) -> handle {
+        ptr::null_mut()
+    }
     static packet: [u8; 2] = [0x45, 0];
     unsafe extern "system" fn receiveFake(_: handle, length: *mut u32) -> *mut u8 {
         unsafe { *length = 2 };
@@ -245,6 +277,7 @@ mod checks {
             close: closeFake,
             start: startFake,
             end: endFake,
+            readEvent: startEventFake,
             receive: receiveFake,
             release: releaseFake,
             allocate: allocateFake,
@@ -258,6 +291,10 @@ mod checks {
             adapter: ptr::dangling_mut::<u8>().cast(),
             session: ptr::dangling_mut::<u8>().cast(),
         };
+        assert_eq!(
+            device.waitReadable(1).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
         assert!(device.receive(1).is_err());
         assert_eq!(releases.load(Ordering::SeqCst), 1);
         let row = device.receive(2).unwrap();

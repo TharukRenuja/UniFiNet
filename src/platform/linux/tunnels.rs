@@ -35,6 +35,11 @@ pub(crate) fn create(name: &str, layer: packetLayer) -> io::Result<device> {
     Ok(device { fd, layer })
 }
 impl device {
+    pub(crate) fn waitReadable(&mut self, millis: u32) -> io::Result<bool> {
+        use std::os::fd::AsFd;
+        super::super::packetWait::waitReadable(self.fd.as_fd(), millis)
+    }
+
     pub(crate) fn receive(&mut self, maxBytes: usize) -> io::Result<tunnelPacket> {
         let mut bytes = vec![0u8; maxBytes + 4];
         let count =
