@@ -158,6 +158,7 @@ pub enum protocolOperation {
     asyncTcpUdp,
     localIpc,
     localUserAdmission,
+    windowsLocalServer,
     tls,
     http,
     websocket,
@@ -217,7 +218,7 @@ pub fn getCompiledProtocol(operation: protocolOperation) -> capabilityStatus {
         duplexFraming => cfg!(feature = "framingDuplex"),
         tcp | udp => true,
         asyncTcpUdp => cfg!(feature = "transportAsync"),
-        localIpc | localUserAdmission => cfg!(feature = "localIpc"),
+        localIpc | localUserAdmission | windowsLocalServer => cfg!(feature = "localIpc"),
         tls => cfg!(feature = "tls"),
         http => cfg!(feature = "http"),
         websocket => cfg!(feature = "websocket"),
@@ -238,10 +239,12 @@ pub fn getCompiledProtocol(operation: protocolOperation) -> capabilityStatus {
         target_os = "windows",
         target_os = "macos"
     ));
-    classify(
-        enabled,
-        desktop && (operation != localUserAdmission || cfg!(unix)),
-    )
+    let implemented = match operation {
+        localUserAdmission => desktop && cfg!(unix),
+        windowsLocalServer => cfg!(target_os = "windows"),
+        _ => desktop,
+    };
+    classify(enabled, implemented)
 }
 #[cfg(test)]
 mod discoveryChecks {
@@ -252,6 +255,13 @@ mod discoveryChecks {
         assert_eq!(classify(false, true), capabilityStatus::featureDisabled);
         assert_eq!(classify(true, false), capabilityStatus::notImplemented);
         assert_eq!(classify(true, true), capabilityStatus::compiled);
+    }
+    #[test]
+    fn windowsServerDiscoveryRetainsPlatformAndFeatureLimits() {
+        assert_eq!(
+            getCompiledProtocol(protocolOperation::windowsLocalServer),
+            classify(cfg!(feature = "localIpc"), cfg!(target_os = "windows"))
+        );
     }
     #[test]
     fn processSocketDiscoveryDoesNotClaimGlobalMacTables() {
