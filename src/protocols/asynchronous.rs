@@ -64,3 +64,21 @@ pub async fn acceptTcp(
 ) -> io::Result<(net::TcpStream, SocketAddr)> {
     bounded(timeout, listener.accept()).await
 }
+
+/// Binds an explicit numeric local UDP endpoint and selects one numeric peer.
+/// One cooperative setup deadline covers both operations; failure/cancellation drops the
+/// owned socket. Sends no datagram and proves no peer reachability or authentication.
+/// Peer selection follows native UDP filtering semantics, not a TCP-like session.
+/// Returned native socket operations need caller deadlines and datagram-size limits.
+pub async fn connectUdp(
+    localAddress: SocketAddr,
+    peerAddress: SocketAddr,
+    timeout: Duration,
+) -> io::Result<net::UdpSocket> {
+    bounded(timeout, async {
+        let socket = net::UdpSocket::bind(localAddress).await?;
+        socket.connect(peerAddress).await?;
+        Ok(socket)
+    })
+    .await
+}

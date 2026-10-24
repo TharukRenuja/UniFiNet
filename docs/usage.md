@@ -581,6 +581,8 @@ TCP setup performs one connection attempt, without DNS, TLS, retries or applicat
 
 The timeout only covers setup. Returned socket reads/writes/sends/receives have no installed timeout; bound later operations explicitly. Native UDP receive APIs can truncate datagrams when the caller's buffer is too small. Drop the returned socket to release it. Transport connection does not authenticate the peer or establish application health. Native socket methods and their platform-specific options remain available; no common portability guarantee is added for those options.
 
+`connectUdp(localAddress, peerAddress, timeout)` binds and selects a numeric UDP peer under one cooperative deadline. Setup sends no datagram and does not prove reachability or authentication. Failure/cancellation releases its owned socket; later native send/receive operations need separate deadlines and size bounds.
+
 `acceptTcp` borrows the listener; it does not create a listener, authenticate clients or start service tasks. Invalid deadlines are rejected before accepting. Dropping a pending wait or timing out keeps the listener available. Queued clients remain governed by the listener's native backlog; if an accepted result arrives after the cooperative deadline, its stream is dropped. No guarantee is made about queue position, pending clients or hard return timing under runtime stalls. Subsequent stream I/O requires its own bounds.
 
 ### Route lookup on an interface

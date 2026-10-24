@@ -1,7 +1,7 @@
 #![cfg(feature = "transportAsync")]
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
-use unifinet::protocols::asynchronous::{acceptTcp, bindTcp, bindUdp, connectTcp};
+use unifinet::protocols::asynchronous::{acceptTcp, bindTcp, bindUdp, connectTcp, connectUdp};
 #[test]
 fn cancelledAndExpiredAcceptPreserveListener() {
     tokio::runtime::Builder::new_current_thread()
@@ -92,6 +92,58 @@ fn udpTimeoutPreservesEmptyDatagramsAndPeerAddresses() {
                     );
                     let (length, peer) = second.recv_from(&mut buffer).await.unwrap();
                     assert_eq!(peer, first.local_addr().unwrap());
+                    assert_eq!(&buffer[..length], payload);
+                }
+            })
+            .await
+            .unwrap();
+        });
+}
+
+#[test]
+fn connectedUdpSelectsPeerWithoutSendingAndPreservesEmptyDatagrams() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                let localAddress = "127.0.0.1:0".parse().unwrap();
+                let peer = bindUdp(localAddress, Duration::from_secs(1)).await.unwrap();
+                let peerAddress = peer.local_addr().unwrap();
+                for timeout in [Duration::ZERO, Duration::MAX] {
+                    assert_eq!(
+                        connectUdp(localAddress, peerAddress, timeout)
+                            .await
+                            .unwrap_err()
+                            .kind(),
+                        io::ErrorKind::InvalidInput
+                    );
+                }
+                assert_eq!(
+                    connectUdp(peerAddress, peerAddress, Duration::from_secs(1))
+                        .await
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::AddrInUse
+                );
+                let client = connectUdp(localAddress, peerAddress, Duration::from_secs(1))
+                    .await
+                    .unwrap();
+                assert_eq!(client.peer_addr().unwrap(), peerAddress);
+                let mut buffer = [0; 8];
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(10), peer.recv_from(&mut buffer))
+                        .await
+                        .is_err()
+                );
+                for payload in [&b""[..], &b"message"[..]] {
+                    assert_eq!(client.send(payload).await.unwrap(), payload.len());
+                    let (length, sender) = peer.recv_from(&mut buffer).await.unwrap();
+                    assert_eq!(sender, client.local_addr().unwrap());
+                    assert_eq!(&buffer[..length], payload);
+                    peer.send_to(payload, sender).await.unwrap();
+                    let length = client.recv(&mut buffer).await.unwrap();
                     assert_eq!(&buffer[..length], payload);
                 }
             })
