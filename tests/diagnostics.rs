@@ -243,3 +243,50 @@ fn explicitTargetListPreservesOrderAndRejectsInvalidBoundsBeforeTraffic() {
             .unwrap();
         });
 }
+
+#[cfg(all(feature = "diagnosticsAsync", target_os = "linux"))]
+#[test]
+fn cancelledTargetListClosesCurrentAttemptAndNeverStartsNextTarget() {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+    use unifinet::diagnostics::probeTcpTargetsAsync;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let next = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let targets = [first.local_addr().unwrap(), next.local_addr().unwrap()];
+    let mut attempt = Box::pin(probeTcpTargetsAsync(&targets, Duration::from_secs(1)));
+    {
+        let _entered = runtime.enter();
+        // As in the single-probe fixture, no reactor turn has delivered first-socket readiness.
+        assert!(
+            attempt
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    }
+    drop(attempt);
+    first.set_nonblocking(true).unwrap();
+    next.set_nonblocking(true).unwrap();
+    runtime.block_on(async {
+        use tokio::io::AsyncReadExt;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let first = tokio::net::TcpListener::from_std(first).unwrap();
+            let next = tokio::net::TcpListener::from_std(next).unwrap();
+            let (mut socket, _) = first.accept().await.unwrap();
+            assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(30), next.accept())
+                    .await
+                    .is_err()
+            );
+        })
+        .await
+        .unwrap();
+    });
+}
