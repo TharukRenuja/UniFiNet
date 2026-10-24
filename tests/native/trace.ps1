@@ -6,6 +6,8 @@ $source = Join-Path $PSScriptRoot 'trace.c'
 & (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') /d /c ver
 Write-Output ("processBits=" + ([IntPtr]::Size * 8))
 Write-Output ("sourceSha256=" + (Get-FileHash -Algorithm SHA256 $source).Hash)
+$property = Join-Path $PSScriptRoot '../../native/windows/property.h'
+Write-Output ("propertySha256=" + (Get-FileHash -Algorithm SHA256 $property).Hash)
 $folder = Join-Path ([IO.Path]::GetTempPath()) ('unifinet-trace-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $folder | Out-Null
 try {

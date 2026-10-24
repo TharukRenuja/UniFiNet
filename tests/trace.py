@@ -140,6 +140,9 @@ def main():
     # Extract the real helper; changing its boundaries must fail instead of testing a copy.
     logic = source[source.index("struct schemaEntry {"):source.index("static void WINAPI onEvent")]
     logic = logic.replace("static struct consumerState consumer;", "")
+    helper = (Path(__file__).parent.parent / "native" / "windows" / "property.h").read_text()
+    helper = helper[helper.index("static ULONG readProperty("):]
+    logic = helper + logic
     with tempfile.TemporaryDirectory(prefix="unifinet-pid-check-") as folder:
         testPath = Path(folder)
         sourcePath = testPath / "check.c"

@@ -53,3 +53,5 @@ python3 -I tests/trace.py
 ```
 
 This test compiles the actual helper against mocked TDH/types in a temporary directory, without sockets, tracing or administrator access. It covers provider/version/opcode filtering, request/header PID distinction, fixture publication, tuple mismatches, property errors and native size sum/zero/overflow behavior. It does not verify Windows ABI, schema availability, native byte order, callbacks or runtime behavior. Python is confined to the test harness.
+
+The proof and mocked TDH gate share `native/windows/property.h` for exact-sized scalar property reads. The helper borrows each event only for the call, preserves TDH errors and rejects a size mismatch before the value read. Its caller must supply a valid output buffer of the requested size. This shared primitive does not install a provider or enable a production Windows collector.

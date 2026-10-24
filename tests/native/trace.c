@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
+#include "../../native/windows/property.h"
 
 struct proofProperties {
     EVENT_TRACE_PROPERTIES properties;
@@ -63,17 +64,6 @@ struct consumerState {
 /* Static lifetime remains valid even on a failed worker join; no borrowed event is retained. */
 static struct consumerState consumer;
 static const GUID udpProvider = {0xbf3a50c5, 0xa9c9, 0x4988, {0xa0, 0x05, 0x2d, 0xf0, 0xb7, 0xc8, 0x0f, 0x80}};
-static ULONG readProperty(PEVENT_RECORD event, const WCHAR *name, ULONG expectedSize, void *value) {
-    PROPERTY_DATA_DESCRIPTOR property;
-    ULONG size = 0, status;
-    ZeroMemory(&property, sizeof(property));
-    property.PropertyName = (ULONGLONG)(ULONG_PTR)name;
-    property.ArrayIndex = ULONG_MAX;
-    status = TdhGetPropertySize(event, 0, NULL, 1, &property, &size);
-    if (status != ERROR_SUCCESS) return status;
-    if (size != expectedSize) return ERROR_INVALID_DATA;
-    return TdhGetProperty(event, 0, NULL, 1, &property, expectedSize, (PBYTE)value);
-}
 static void countOwnedTuple(PEVENT_RECORD event, struct consumerState *state, UCHAR opcode) {
     ULONG sourceAddress = 0, destinationAddress = 0, status, nativeSize = 0;
     USHORT sourcePort = 0, destinationPort = 0;
