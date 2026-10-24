@@ -1,5 +1,11 @@
 #![cfg(feature = "trafficObserve")]
 #![allow(non_snake_case)]
+#[test]
+fn systemScopeNeverFallsBackToCgroupObservation() {
+    use unifinet::observe::traffic::{observationScope, openScopedObservation};
+    let result = openScopedObservation(observationScope::system);
+    assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::Unsupported));
+}
 #[cfg(target_os = "linux")]
 #[test]
 fn publicObserverRejectsNonCgroupBeforeLoading() {
@@ -9,6 +15,10 @@ fn publicObserverRejectsNonCgroupBeforeLoading() {
         std::env::temp_dir(),
     ] {
         let file = std::fs::File::open(path).unwrap();
+        let scoped = unifinet::observe::traffic::openScopedObservation(
+            unifinet::observe::traffic::observationScope::linuxCgroup(&file),
+        );
+        assert!(matches!(scoped, Err(error) if error.kind() == std::io::ErrorKind::InvalidInput));
         let result = unifinet::observe::traffic::openObservation(&file);
         assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::InvalidInput));
     }

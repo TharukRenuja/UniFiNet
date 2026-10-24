@@ -109,22 +109,43 @@ pub struct trafficSession {
     #[cfg(target_os = "linux")]
     native: crate::platform::linux::observe::session,
 }
-/// Loads the embedded observation asset and attaches eight hooks to an explicit cgroup v2 scope.
+/// Explicit collection boundary; unsupported scopes are never broadened or substituted.
+#[non_exhaustive]
+pub enum observationScope<'scope> {
+    /// A caller-opened cgroup v2 directory, supported only by the Linux adapter.
+    linuxCgroup(&'scope File),
+    /// System-wide native observation. No provider implements this scope yet.
+    system,
+}
+/// Compatibility entrypoint for explicit Linux cgroup observation.
 /// Caller owns privileged-host authorization; no elevation, arbitrary object path or persistence.
 pub fn openObservation(scope: &File) -> io::Result<trafficSession> {
-    #[cfg(target_os = "linux")]
-    {
-        Ok(trafficSession {
-            native: crate::platform::linux::observe::open(scope)?,
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = scope;
-        Err(io::Error::new(
+    openScopedObservation(observationScope::linuxCgroup(scope))
+}
+/// Opens exactly the requested scope. No automatic elevation or fallback to wider collection.
+/// Linux cgroup collection loads the embedded asset and attaches eight hooks.
+pub fn openScopedObservation(scope: observationScope<'_>) -> io::Result<trafficSession> {
+    match scope {
+        observationScope::linuxCgroup(scope) => {
+            #[cfg(target_os = "linux")]
+            {
+                Ok(trafficSession {
+                    native: crate::platform::linux::observe::open(scope)?,
+                })
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = scope;
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Native traffic observation is unavailable on this OS",
+                ))
+            }
+        }
+        observationScope::system => Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Native traffic observation is unavailable on this OS",
-        ))
+            "System-wide native traffic observation is unavailable",
+        )),
     }
 }
 impl trafficSession {
