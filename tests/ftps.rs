@@ -259,3 +259,146 @@ fn stalledGreetingAndTlsHandshakeCloseOnTimeoutOrCancellation() {
         }
     });
 }
+
+#[test]
+fn privateBinaryTransfersUseControlPeerAndConsumeFinalReplies() {
+    runtime().block_on(async {
+        tokio::time::timeout(Duration::from_secs(6), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let payload: Vec<u8> = (0..1024).map(|value| (value % 256) as u8).collect();
+            let expected = payload.clone();
+            let peer = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut plain = BufReader::new(socket);
+                plain
+                    .get_mut()
+                    .write_all(b"220 Fixture ready\r\n")
+                    .await
+                    .unwrap();
+                let mut command = String::new();
+                plain.read_line(&mut command).await.unwrap();
+                assert_eq!(command, "AUTH TLS\r\n");
+                plain
+                    .get_mut()
+                    .write_all(b"234 Begin TLS\r\n")
+                    .await
+                    .unwrap();
+                let mut control = BufReader::new(
+                    tls::acceptTls(
+                        plain.into_inner(),
+                        Arc::new(serverConfig()),
+                        Duration::from_secs(2),
+                    )
+                    .await
+                    .unwrap(),
+                );
+                for (expected, reply) in [
+                    ("PBSZ 0\r\n", "200 PBSZ accepted\r\n"),
+                    ("PROT P\r\n", "200 Private data accepted\r\n"),
+                    ("USER fixture\r\n", "331 Password required\r\n"),
+                    ("PASS disposable\r\n", "230 Authenticated\r\n"),
+                    ("TYPE I\r\n", "200 Binary\r\n"),
+                ] {
+                    command.clear();
+                    control.read_line(&mut command).await.unwrap();
+                    assert_eq!(command, expected);
+                    control.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                }
+                let dataListener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = dataListener.local_addr().unwrap().port();
+                for upload in [false, true] {
+                    command.clear();
+                    control.read_line(&mut command).await.unwrap();
+                    assert_eq!(command, "PASV\r\n");
+                    // This different loopback IP has no listener; only control-peer remapping succeeds.
+                    control
+                        .get_mut()
+                        .write_all(
+                            format!("227 Passive (127,0,0,2,{},{})\r\n", port / 256, port % 256)
+                                .as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                    command.clear();
+                    control.read_line(&mut command).await.unwrap();
+                    assert_eq!(
+                        command,
+                        if upload {
+                            "STOR fixture-upload\r\n"
+                        } else {
+                            "RETR fixture-download\r\n"
+                        }
+                    );
+                    control
+                        .get_mut()
+                        .write_all(b"150 Opening protected transfer\r\n")
+                        .await
+                        .unwrap();
+                    let (socket, source) = dataListener.accept().await.unwrap();
+                    assert!(source.ip().is_loopback());
+                    let mut data =
+                        tls::acceptTls(socket, Arc::new(serverConfig()), Duration::from_secs(2))
+                            .await
+                            .unwrap();
+                    if upload {
+                        let mut received = Vec::new();
+                        (&mut data)
+                            .take(1025)
+                            .read_to_end(&mut received)
+                            .await
+                            .unwrap();
+                        assert_eq!(received, expected);
+                        data.shutdown().await.unwrap();
+                    } else {
+                        data.write_all(&expected).await.unwrap();
+                        data.shutdown().await.unwrap();
+                        assert_eq!(data.read(&mut [0]).await.unwrap(), 0);
+                    }
+                    drop(data);
+                    control
+                        .get_mut()
+                        .write_all(b"226 Transfer complete\r\n")
+                        .await
+                        .unwrap();
+                }
+                for (expected, reply) in [
+                    ("NOOP\r\n", "200 Synchronized\r\n"),
+                    ("QUIT\r\n", "221 Goodbye\r\n"),
+                ] {
+                    command.clear();
+                    control.read_line(&mut command).await.unwrap();
+                    assert_eq!(command, expected);
+                    control.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                }
+            });
+            let mut client = connectFtps(
+                address,
+                "localhost",
+                Arc::new(clientConfig()),
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+            client.login("fixture", "disposable").await.unwrap();
+            client
+                .transfer_type(unifinet::protocols::ftp::suppaftp::types::FileType::Binary)
+                .await
+                .unwrap();
+            let transfer = client.retr_as_stream("fixture-download").await.unwrap();
+            let mut bounded = transfer.take(1025);
+            let mut received = Vec::new();
+            bounded.read_to_end(&mut received).await.unwrap();
+            assert_eq!(received, payload);
+            bounded.into_inner().finish().await.unwrap();
+            let mut transfer = client.put_with_stream("fixture-upload").await.unwrap();
+            transfer.write_all(&payload).await.unwrap();
+            transfer.finish().await.unwrap();
+            client.noop().await.unwrap();
+            client.quit().await.unwrap();
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    });
+}

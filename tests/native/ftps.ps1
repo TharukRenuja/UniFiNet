@@ -1,4 +1,4 @@
-# Local explicit FTPS fixture; no real credentials, files, data listeners or shell.
+# Local explicit FTPS fixture; disposable credentials and loopback data listeners; no host files or shell.
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Run on Windows.' }
 Push-Location (Join-Path $PSScriptRoot '../..')
