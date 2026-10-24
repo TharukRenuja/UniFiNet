@@ -1,0 +1,12 @@
+# Local protocol verification
+
+Run these from a checkout with Rust and its platform linker installed, under an ordinary account:
+
+- Linux/macOS: `sh tests/native/protocols.sh`
+- Windows PowerShell: `./tests/native/protocols.ps1`
+
+The gate combines TLS, SMTP, IMAP, MQTT3/MQTT5, strict/concurrent framing and local IPC fixtures in one build. It binds temporary loopback ports and local endpoints, uses disposable fixture credentials/certificates, and creates no permanent service or network policy. Dependencies may need downloading on the first run; pass `--offline` after they are cached. Native certificate verification follows OS trust policy. Run in a development environment without sensitive logs: native protocol trace output can expose fixture messages, and real application logs must never capture credentials.
+
+A passing gate proves the selected local scenarios on that machine. It does not establish remote-server interoperability, memory-pressure behavior, privileged collection/enforcement, installation or complete OS parity. An ignored internal child fixture is invoked by its parent; it is not an omitted independent scenario. The Windows SID policy test is separate: run `./tests/native/admission.ps1` under an ordinary account. macOS SDK/signing/entitlement checks for native adapters are also separate.
+
+Record OS/build, Rust version, commit, exact command and full result when handing results back. A compilation check is not a native test pass. Linux execution has been checked during development; Windows/macOS must run these gates locally before their protocol behavior is considered verified.
