@@ -4,7 +4,10 @@ use crate::{
     observe::traffic::{decodedFlowEvent, flowSample, trafficIdentity},
     system::{addressFamily, socketEndpoint, socketProtocol},
 };
-use std::{io, net::Ipv4Addr};
+use std::{
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
 #[allow(non_upper_case_globals)]
 fn scalar<const size: usize>(
     name: &str,
@@ -14,6 +17,17 @@ fn scalar<const size: usize>(
     read(name, &mut value)?;
     Ok(value)
 }
+fn address(
+    name: &str,
+    ipv6: bool,
+    read: &mut impl FnMut(&str, &mut [u8]) -> io::Result<()>,
+) -> io::Result<IpAddr> {
+    if ipv6 {
+        Ok(Ipv6Addr::from(scalar::<16>(name, read)?).into())
+    } else {
+        Ok(Ipv4Addr::from(scalar::<4>(name, read)?).into())
+    }
+}
 fn decode(
     sampleIndex: u64,
     isUdp: bool,
@@ -21,25 +35,26 @@ fn decode(
     opcode: u8,
     mut read: impl FnMut(&str, &mut [u8]) -> io::Result<()>,
 ) -> io::Result<decodedFlowEvent> {
-    if !isUdp || version != 2 || !matches!(opcode, 10 | 11) {
+    if !isUdp || version != 2 || !matches!(opcode, 10 | 11 | 26 | 27) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Unsupported Windows UDP event schema",
         ));
     }
+    let ipv6 = matches!(opcode, 26 | 27);
     let processId = u32::from_ne_bytes(scalar("PID", &mut read)?);
     let source = socketEndpoint {
-        address: Ipv4Addr::from(scalar::<4>("saddr", &mut read)?).into(),
+        address: address("saddr", ipv6, &mut read)?,
         port: u16::from_be_bytes(scalar("sport", &mut read)?),
         scopeId: None,
     };
     let destination = socketEndpoint {
-        address: Ipv4Addr::from(scalar::<4>("daddr", &mut read)?).into(),
+        address: address("daddr", ipv6, &mut read)?,
         port: u16::from_be_bytes(scalar("dport", &mut read)?),
         scopeId: None,
     };
     let size = u64::from(u32::from_ne_bytes(scalar("size", &mut read)?));
-    let (localEndpoint, remoteEndpoint, sentBytes, receivedBytes) = if opcode == 10 {
+    let (localEndpoint, remoteEndpoint, sentBytes, receivedBytes) = if matches!(opcode, 10 | 26) {
         (source, destination, size, 0)
     } else {
         (destination, source, 0, size)
@@ -49,7 +64,11 @@ fn decode(
         flow: flowSample {
             sampleIndex,
             nativeSocketCookie: None,
-            family: addressFamily::ipv4,
+            family: if ipv6 {
+                addressFamily::ipv6
+            } else {
+                addressFamily::ipv4
+            },
             protocol: socketProtocol::udp,
             localEndpoint,
             remoteEndpoint,
@@ -63,7 +82,7 @@ fn decode(
         },
     })
 }
-/// Copies supported IPv4 UdpIp v2 send/receive metadata into one owned event delta.
+/// Copies supported IPv4/IPv6 UdpIp v2 send/receive metadata into one owned event delta.
 /// No header-PID fallback, process start, socket cookie, timestamp or payload is synthesized.
 /// # Safety
 /// For supported schemas, all event pointers must remain valid for TDH reads throughout
@@ -140,7 +159,7 @@ mod checks {
         for (provider, version, opcode) in [
             (0u128, 2, 10),
             (0xbf3a50c5_a9c9_4988_a005_2df0b7c80f80, 1, 10),
-            (0xbf3a50c5_a9c9_4988_a005_2df0b7c80f80, 2, 26),
+            (0xbf3a50c5_a9c9_4988_a005_2df0b7c80f80, 2, 17),
         ] {
             event.EventHeader.ProviderId = GUID::from_u128(provider);
             event.EventHeader.EventDescriptor.Version = version;
@@ -190,8 +209,33 @@ mod checks {
         assert!(!format!("{send:?}").contains("456789"));
     }
     #[test]
+    fn ipv6AddressesKeepFamilyDirectionAndUnknownScope() {
+        let source: Ipv6Addr = "fe80::1234".parse().unwrap();
+        let destination: Ipv6Addr = "::ffff:198.51.100.2".parse().unwrap();
+        let read = |name: &str, output: &mut [u8]| {
+            match name {
+                "saddr" => output.copy_from_slice(&source.octets()),
+                "daddr" => output.copy_from_slice(&destination.octets()),
+                _ => return fixture(name, output),
+            }
+            Ok(())
+        };
+        let send = decode(9, true, 2, 26, read).unwrap();
+        let receive = decode(10, true, 2, 27, read).unwrap();
+        assert_eq!(send.flow.family, addressFamily::ipv6);
+        assert_eq!(send.flow.localEndpoint.address, IpAddr::V6(source));
+        assert_eq!(send.flow.remoteEndpoint.address, IpAddr::V6(destination));
+        assert_eq!(send.flow.localEndpoint, receive.flow.remoteEndpoint);
+        assert_eq!(send.flow.remoteEndpoint, receive.flow.localEndpoint);
+        assert_eq!(send.flow.localEndpoint.scopeId, None);
+        assert_eq!((send.flow.sentBytes, receive.flow.receivedBytes), (29, 29));
+        assert_eq!((send.flow.receivedBytes, receive.flow.sentBytes), (0, 0));
+        assert_eq!(receive.byteBasis, "windowsUdpIpV2Size");
+        assert!(!format!("{send:?}").contains("fe80"));
+    }
+    #[test]
     fn unsupportedSchemaNeverReadsAndNativeErrorsRemainVisible() {
-        for (provider, version, opcode) in [(false, 2, 10), (true, 1, 10), (true, 2, 26)] {
+        for (provider, version, opcode) in [(false, 2, 10), (true, 1, 10), (true, 2, 17)] {
             assert_eq!(
                 decode(0, provider, version, opcode, |_, _| panic!(
                     "unexpected read"
