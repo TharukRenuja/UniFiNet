@@ -343,3 +343,28 @@ fn callerStreamUpgradeAuthenticatesNameAndOwnsFailure() {
         assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
     });
 }
+
+#[test]
+fn upgradeRetainsUnreadBufferedBytes() {
+    runtime().block_on(async {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let (client, mut peer) = tokio::io::duplex(8192);
+        let invalidTls = b"unexpected plaintext before TLS";
+        peer.write_all(invalidTls).await.unwrap();
+        let mut client = BufReader::new(client);
+        assert_eq!(client.fill_buf().await.unwrap(), invalidTls);
+        let result = tls::upgradeTls(
+            client,
+            "localhost",
+            Arc::new(clientConfig()),
+            Duration::from_secs(1),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let mut observed = Vec::new();
+        tokio::time::timeout(Duration::from_secs(1), peer.read_to_end(&mut observed))
+            .await
+            .unwrap()
+            .unwrap();
+    });
+}
