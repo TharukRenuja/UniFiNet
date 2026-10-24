@@ -115,6 +115,40 @@ mod checks {
         assert_eq!(definiteVerdict(flowDecision::outOfScope), None);
     }
     #[test]
+    fn decodedMetadataPreservesPolicyAndUnknownVerdicts() {
+        use crate::control::{firewall::subnetBlock, flows::flowPolicy};
+        let policy = flowPolicy::new(
+            9,
+            &[subnetBlock {
+                network: "192.0.2.0".parse().unwrap(),
+                prefixLength: 24,
+                port: 443,
+                protocol: socketProtocol::tcp,
+            }],
+        )
+        .unwrap();
+        for (nativeDirection, family, host, port, socketType, nativeProtocol, expected) in [
+            (2, 2, "192.0.2.1", "443", 1, 6, Some(false)),
+            (2, 2, "192.0.3.1", "443", 1, 6, Some(true)),
+            (2, 2, "192.0.2.1", "443", 2, 17, Some(true)),
+            (2, 2, "localhost", "443", 1, 6, None),
+            (2, 2, "192.0.2.1", "0", 1, 6, None),
+            (2, 2, "0.0.0.0", "443", 1, 6, None),
+            (2, 30, "::", "443", 1, 6, None),
+            (2, 2, "192.0.2.1", "443", 2, 6, None),
+            (0, 2, "192.0.2.1", "443", 1, 6, None),
+            (1, 2, "192.0.2.1", "443", 1, 6, None),
+        ] {
+            let result = policy.evaluate(
+                direction(nativeDirection),
+                destination(family, host, port),
+                protocol(socketType, nativeProtocol),
+            );
+            assert_eq!(result.revision, 9);
+            assert_eq!(definiteVerdict(result.decision), expected, "{host}:{port}");
+        }
+    }
+    #[test]
     fn numericEndpointsNeverResolveNamesOrCoerceFamilies() {
         assert_eq!(
             destination(2, "127.0.0.1", "443"),
