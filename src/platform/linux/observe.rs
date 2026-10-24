@@ -391,7 +391,7 @@ impl session {
             .ok_or_else(|| invalid("Observation loss counter missing"))?;
         number(&value)
     }
-    fn losses(&self) -> io::Result<observationLosses> {
+    pub(crate) fn losses(&self) -> io::Result<observationLosses> {
         Ok(observationLosses {
             missedCounterUpdates: self.loss("missedUpdates", 0)?,
             missedOwners: self.loss("missedUpdates", 1)?,

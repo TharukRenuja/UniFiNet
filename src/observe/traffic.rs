@@ -10,6 +10,21 @@ pub struct observationLosses {
     pub unsupportedTuples: u64,
     pub missedTuples: u64,
 }
+/// Cumulative provider-native loss counters; units must not be added across fields/providers.
+/// This is separate from per-query truncation and does not imply complete coverage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum providerLosses {
+    linuxCgroup(observationLosses),
+    /// Model for a future ETW provider, not a claim that a Windows collector is available.
+    windowsEtw {
+        eventsLost: u64,
+        logBuffersLost: u64,
+        realTimeBuffersLost: u64,
+        unsupportedEvents: u64,
+        decodeFailures: u64,
+    },
+}
 #[derive(Clone)]
 pub struct trafficSnapshot {
     pub context: measurementContext,
@@ -158,6 +173,21 @@ pub fn openScopedObservation(scope: observationScope<'_>) -> io::Result<trafficS
     }
 }
 impl trafficSession {
+    /// Reads native loss counters independently of record iteration. Reads are non-atomic;
+    /// compare only within the same owned collection session, without resetting counters.
+    pub fn readLosses(&self) -> io::Result<providerLosses> {
+        #[cfg(target_os = "linux")]
+        {
+            self.native.losses().map(providerLosses::linuxCgroup)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Native observation losses are unavailable",
+            ))
+        }
+    }
     /// Non-atomic cumulative map reads; no complete event history or collection-wide timestamp.
     pub fn readCounters(&self, sampleIndex: u64, limit: usize) -> io::Result<trafficSnapshot> {
         if limit == 0 || limit > 16384 {
