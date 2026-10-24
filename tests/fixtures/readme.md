@@ -1,1 +1,3 @@
 Test-only CA, localhost certificate and public test key for loopback TLS verification. Never use them in production or install this CA in an OS trust store. Tests add it only to a dedicated client. Valid for ten years from generation; regenerate before expiry. The CA signing key was discarded.
+
+The other-ca.pem/other.pem/other-key.pem fixtures form a separate disposable chain for DNS name other.fixture. FTPS tests first prove that chain succeeds for its correct name, then reject it for a localhost data connection. Its CA signing key was discarded; no fixture CA is installed in OS trust. The bundled server private key is public test material only.

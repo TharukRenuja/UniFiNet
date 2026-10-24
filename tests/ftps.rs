@@ -17,6 +17,9 @@ fn clientConfig() -> ClientConfig {
     roots
         .add(CertificateDer::from_pem_slice(include_bytes!("fixtures/ca.pem")).unwrap())
         .unwrap();
+    roots
+        .add(CertificateDer::from_pem_slice(include_bytes!("fixtures/other-ca.pem")).unwrap())
+        .unwrap();
     ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -31,6 +34,17 @@ fn serverConfig() -> ServerConfig {
         .with_single_cert(
             vec![CertificateDer::from_pem_slice(include_bytes!("fixtures/localhost.pem")).unwrap()],
             PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/localhost-key.pem")).unwrap(),
+        )
+        .unwrap()
+}
+fn otherServerConfig() -> ServerConfig {
+    ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from_pem_slice(include_bytes!("fixtures/other.pem")).unwrap()],
+            PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/other-key.pem")).unwrap(),
         )
         .unwrap()
 }
@@ -396,6 +410,122 @@ fn privateBinaryTransfersUseControlPeerAndConsumeFinalReplies() {
             transfer.finish().await.unwrap();
             client.noop().await.unwrap();
             client.quit().await.unwrap();
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
+fn dataChannelRejectsTrustedCertificateForAnotherName() {
+    runtime().block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            // Establish that this CA/key is trusted; only its hostname differs from localhost.
+            let (client, server) = tokio::io::duplex(8192);
+            let accepted = tokio::spawn(tls::acceptTls(
+                server,
+                Arc::new(otherServerConfig()),
+                Duration::from_secs(2),
+            ));
+            let mut client = tls::upgradeTls(
+                client,
+                "other.fixture",
+                Arc::new(clientConfig()),
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+            client.shutdown().await.unwrap();
+            let mut server = accepted.await.unwrap().unwrap();
+            assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let peer = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut plain = BufReader::new(socket);
+                plain.get_mut().write_all(b"220 Fixture\r\n").await.unwrap();
+                let mut command = String::new();
+                plain.read_line(&mut command).await.unwrap();
+                assert_eq!(command, "AUTH TLS\r\n");
+                plain
+                    .get_mut()
+                    .write_all(b"234 Begin TLS\r\n")
+                    .await
+                    .unwrap();
+                let mut control = BufReader::new(
+                    tls::acceptTls(
+                        plain.into_inner(),
+                        Arc::new(serverConfig()),
+                        Duration::from_secs(2),
+                    )
+                    .await
+                    .unwrap(),
+                );
+                for (expected, reply) in [
+                    ("PBSZ 0\r\n", "200 PBSZ\r\n"),
+                    ("PROT P\r\n", "200 Private\r\n"),
+                ] {
+                    command.clear();
+                    control.read_line(&mut command).await.unwrap();
+                    assert_eq!(command, expected);
+                    control.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                }
+                let data = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = data.local_addr().unwrap().port();
+                command.clear();
+                control.read_line(&mut command).await.unwrap();
+                assert_eq!(command, "PASV\r\n");
+                control
+                    .get_mut()
+                    .write_all(
+                        format!("227 Passive (127,0,0,1,{},{})\r\n", port / 256, port % 256)
+                            .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                command.clear();
+                control.read_line(&mut command).await.unwrap();
+                assert_eq!(command, "STOR fixture\r\n");
+                control
+                    .get_mut()
+                    .write_all(b"150 Protected upload\r\n")
+                    .await
+                    .unwrap();
+                let (socket, _) = data.accept().await.unwrap();
+                assert!(
+                    tls::acceptTls(
+                        socket,
+                        Arc::new(otherServerConfig()),
+                        Duration::from_secs(2)
+                    )
+                    .await
+                    .is_err()
+                );
+                let read = control.read(&mut [0]).await;
+                assert!(
+                    matches!(read, Ok(0))
+                        || read.is_err_and(|error| error.kind() == io::ErrorKind::UnexpectedEof)
+                );
+            });
+            let mut ftp = connectFtps(
+                address,
+                "localhost",
+                Arc::new(clientConfig()),
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+            let error = ftp
+                .put_with_stream("fixture")
+                .await
+                .err()
+                .expect("Wrong-name data certificate accepted");
+            assert!(matches!(
+                error,
+                unifinet::protocols::ftp::suppaftp::FtpError::SecureError(_)
+            ));
+            drop(ftp);
             peer.await.unwrap();
         })
         .await
