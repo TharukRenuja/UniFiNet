@@ -27,6 +27,13 @@ static void prepare(struct proofProperties *buffer) {
     buffer->properties.MaximumBuffers = 8;
     buffer->properties.FlushTimer = 1;
 }
+static void printStats(const char *phase, const EVENT_TRACE_PROPERTIES *properties) {
+    printf("%s bufferSizeKb=%lu minimumBuffers=%lu maximumBuffers=%lu buffers=%lu "
+        "eventsLost=%lu logBuffersLost=%lu realTimeBuffersLost=%lu\n",
+        phase, properties->BufferSize, properties->MinimumBuffers,
+        properties->MaximumBuffers, properties->NumberOfBuffers,
+        properties->EventsLost, properties->LogBuffersLost, properties->RealTimeBuffersLost);
+}
 int main(int argc, char **argv) {
     struct proofProperties first, second, query;
     TRACEHANDLE owned = 0, other = 0;
@@ -52,10 +59,9 @@ int main(int argc, char **argv) {
     if (collision != ERROR_ALREADY_EXISTS) goto cleanup;
     prepare(&query);
     status = ControlTraceW(owned, NULL, &query.properties, EVENT_TRACE_CONTROL_QUERY);
-    printf("query=%lu buffers=%lu eventsLost=%lu realTimeBuffersLost=%lu\n",
-        status, query.properties.NumberOfBuffers, query.properties.EventsLost,
-        query.properties.RealTimeBuffersLost);
+    printf("query=%lu\n", status);
     if (status != ERROR_SUCCESS) goto cleanup;
+    printStats("queryStats", &query.properties);
     if (!(query.properties.LogFileMode & EVENT_TRACE_SYSTEM_LOGGER_MODE) ||
         !(query.properties.LogFileMode & EVENT_TRACE_REAL_TIME_MODE) ||
         !(query.properties.EnableFlags & EVENT_TRACE_FLAG_NETWORK_TCPIP)) goto cleanup;
@@ -65,6 +71,7 @@ cleanup:
     stopped = ControlTraceW(owned, NULL, &query.properties, EVENT_TRACE_CONTROL_STOP);
     printf("stop=%lu\n", stopped);
     if (stopped != ERROR_SUCCESS) result = 1;
+    else printStats("stopStats", &query.properties);
     prepare(&query);
     status = ControlTraceW(0, sessionName, &query.properties, EVENT_TRACE_CONTROL_QUERY);
     printf("afterStopQuery=%lu\n", status);
