@@ -60,7 +60,7 @@ dnsTls = ["dns", "hickory-resolver/tls-aws-lc-rs", "hickory-resolver/rustls-plat
 dnsHttps = ["dnsTls", "hickory-resolver/https-aws-lc-rs"]
 dnsQuic = ["dnsTls", "hickory-resolver/quic-aws-lc-rs"]
 packetInfo = ["dep:etherparse"]
-trafficObserve = ["dep:libbpf-rs", "dep:libc"]
+trafficObserve = ["dep:libbpf-rs", "dep:libc", "dep:windows-sys", "windows-sys?/Win32_System_Diagnostics_Etw"]
 quic = ["tls", "dep:quinn"]
 http3 = ["quic", "dep:h3", "dep:h3-quinn", "dep:bytes", "dep:http"]
 

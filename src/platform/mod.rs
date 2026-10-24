@@ -67,7 +67,8 @@ mod macosDnsModel;
         feature = "firewall",
         feature = "proxyInfo",
         feature = "wifiInfo",
-        feature = "vpnInfo"
+        feature = "vpnInfo",
+        feature = "trafficObserve"
     ),
     target_os = "windows"
 ))]
@@ -206,3 +207,7 @@ mod tcp;
 #[cfg(all(test, feature = "macosFilter", not(target_os = "macos")))]
 #[path = "macos/filter.rs"]
 mod macosFilterChecks;
+
+#[cfg(all(test, feature = "trafficObserve", not(windows)))]
+#[path = "windows/observe.rs"]
+mod windowsObserveChecks;

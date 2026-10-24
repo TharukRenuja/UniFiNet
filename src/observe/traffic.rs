@@ -360,3 +360,14 @@ mod checks {
         assert_eq!(format!("{:?}", trafficIdentity::shared), "shared");
     }
 }
+
+/// One decoded event delta, not a cumulative snapshot or established connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct decodedFlowEvent {
+    pub flow: flowSample,
+    pub byteBasis: &'static str,
+}
+#[cfg(windows)]
+pub use crate::platform::windows::observe::decodeWindowsUdpEvent;
+#[cfg(windows)]
+pub use windows_sys::Win32::System::Diagnostics::Etw::EVENT_RECORD as nativeWindowsEvent;

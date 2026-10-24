@@ -96,3 +96,6 @@ pub(crate) use processSockets::listProcessSockets;
 
 #[cfg(feature = "tcpInfo")]
 pub(crate) mod tcp;
+
+#[cfg(feature = "trafficObserve")]
+pub(crate) mod observe;
