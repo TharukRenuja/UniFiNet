@@ -1217,6 +1217,8 @@ With `firewall`, `control::flows::flowPolicy::new(revision, rules)` builds an im
 This helper installs nothing, performs no I/O, allocates nothing during evaluation and does not authenticate policy writers or convert decisions into native verdicts. The host must publish/revoke authenticated snapshots, enforce revision ordering, and decide how to handle insufficient evidence or unavailable policy. Keeping an old snapshot does not make it current. IPv4/IPv6 are exact families, mapped IPv6 is not normalized, and these rules have no interface scope. Native per-flow admission does not imply re-evaluation of established flows or equality with Linux packet filtering. macOS endpointBlocker remains Unsupported until its provider/control integration exists.
 
 
+Run `cargo run --locked --features firewall --example flows` for a self-checking, data-only example of blocked, allowed and missing-evidence decisions. It opens no sockets and installs no rules.
+
 ### macOS native flow bridge
 
 Optional `macosFilter` supplies `control::flows::evaluateMacosFlow(policy, flow)` and `macosFlowVerdict(result)` on macOS10.15+ for an existing signed NetworkExtension host. Native NEFilterFlow/NEFilterNewFlowVerdict types are re-exported. The bridge reads direction, socket type/protocol and a bounded numeric legacy NWHostEndpoint; it makes no DNS calls, exports no app token/content and registers/activates no provider. Only TCP stream/UDP datagram combinations and matching native IPv4/IPv6 endpoint families are classified. Named/scoped-text ports/hosts, nil endpoints, unsupported types, unknown direction and oversized metadata stay insufficient evidence.

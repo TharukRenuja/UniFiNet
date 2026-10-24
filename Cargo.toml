@@ -187,3 +187,7 @@ required-features = ["linkInfo"]
 [[example]]
 name = "queues"
 required-features = ["queueInfo"]
+
+[[example]]
+name = "flows"
+required-features = ["firewall"]
