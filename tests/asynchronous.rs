@@ -1,7 +1,7 @@
 #![cfg(feature = "transportAsync")]
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
-use unifinet::protocols::asynchronous::{acceptTcp, bindTcp, connectTcp};
+use unifinet::protocols::asynchronous::{acceptTcp, bindTcp, bindUdp, connectTcp};
 #[test]
 fn cancelledAndExpiredAcceptPreserveListener() {
     tokio::runtime::Builder::new_current_thread()
@@ -61,5 +61,41 @@ fn cancelledAndExpiredAcceptPreserveListener() {
             let (server, peer) = acceptTcp(&listener, Duration::from_secs(1)).await.unwrap();
             assert_eq!(peer, client.local_addr().unwrap());
             drop((client, server));
+        });
+}
+
+#[test]
+fn udpTimeoutPreservesEmptyDatagramsAndPeerAddresses() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                let address = "127.0.0.1:0".parse().unwrap();
+                assert!(bindUdp(address, Duration::ZERO).await.is_err());
+                let first = bindUdp(address, Duration::from_secs(1)).await.unwrap();
+                let second = bindUdp(address, Duration::from_secs(1)).await.unwrap();
+                let mut buffer = [0; 8];
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(10), second.recv_from(&mut buffer))
+                        .await
+                        .is_err()
+                );
+                for payload in [&b""[..], &b"message"[..]] {
+                    assert_eq!(
+                        first
+                            .send_to(payload, second.local_addr().unwrap())
+                            .await
+                            .unwrap(),
+                        payload.len()
+                    );
+                    let (length, peer) = second.recv_from(&mut buffer).await.unwrap();
+                    assert_eq!(peer, first.local_addr().unwrap());
+                    assert_eq!(&buffer[..length], payload);
+                }
+            })
+            .await
+            .unwrap();
         });
 }
