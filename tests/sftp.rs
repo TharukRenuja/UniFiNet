@@ -131,6 +131,9 @@ impl russh::server::Handler for sshServer {
             return Ok(());
         }
         session.channel_success(id)?;
+        if self.mode == 4 {
+            session.data(id, u32::MAX.to_be_bytes().to_vec())?;
+        }
         if self.mode == 2 {
             let channel = self.channels.remove(&id).unwrap();
             russh_sftp::server::run(
@@ -269,5 +272,32 @@ fn subsystemDenialTimeoutAndCancellationReleaseSshOwner() {
                 .unwrap()
                 .unwrap();
         }
+    });
+}
+
+#[test]
+fn oversizedPacketHeaderFailsWithoutWaitingForBody() {
+    run(async {
+        let (connection, peer) = fixture(
+            4,
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+        let error = startSftp(connection, Duration::from_secs(2))
+            .await
+            .err()
+            .expect("Oversized header accepted");
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert!(
+            error
+                .get_ref()
+                .unwrap()
+                .is::<russh_sftp::client::error::Error>()
+        );
+        tokio::time::timeout(Duration::from_secs(2), peer)
+            .await
+            .unwrap()
+            .unwrap();
     });
 }
