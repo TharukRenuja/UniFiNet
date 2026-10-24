@@ -191,3 +191,7 @@ required-features = ["queueInfo"]
 [[example]]
 name = "flows"
 required-features = ["firewall"]
+
+[[example]]
+name = "trace"
+required-features = ["trafficObserve"]

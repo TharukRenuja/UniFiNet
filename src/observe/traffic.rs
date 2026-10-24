@@ -371,3 +371,8 @@ pub struct decodedFlowEvent {
 pub use crate::platform::windows::observe::{decodeWindowsTcpEvent, decodeWindowsUdpEvent};
 #[cfg(windows)]
 pub use windows_sys::Win32::System::Diagnostics::Etw::EVENT_RECORD as nativeWindowsEvent;
+
+#[cfg(windows)]
+pub use crate::platform::windows::trace::{
+    startWindowsTrace, windowsTraceController, windowsTraceStatus,
+};

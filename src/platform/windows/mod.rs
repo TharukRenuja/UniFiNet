@@ -99,3 +99,6 @@ pub(crate) mod tcp;
 
 #[cfg(feature = "trafficObserve")]
 pub(crate) mod observe;
+
+#[cfg(feature = "trafficObserve")]
+pub(crate) mod trace;
