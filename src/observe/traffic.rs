@@ -1,7 +1,7 @@
 //! Explicit native traffic collection, separate from accounting, storage and IPC authorization.
 #![allow(non_snake_case, non_camel_case_types)]
 use super::accounting::{counterSample, measurementContext};
-use std::{fs::File, io};
+use std::{fmt, fs::File, io};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct observationLosses {
     pub missedCounterUpdates: u64,
@@ -18,13 +18,13 @@ pub struct trafficSnapshot {
     pub truncated: bool,
 }
 /// Synchronous socket-operation evidence, not lifetime or exclusive ownership.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum trafficIdentity {
     unknown,
     shared,
     operation { processId: u32, processStart: u64 },
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct flowSample {
     pub sampleIndex: u64,
     /// Provider-scoped evidence; future providers may not supply a socket cookie.
@@ -51,7 +51,7 @@ pub enum peerOperation {
     connectAttempt,
     sendRequest,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct requestedPeerSample {
     pub sampleIndex: u64,
     pub nativeSocketCookie: Option<u64>,
@@ -72,6 +72,37 @@ pub struct requestedPeerSnapshot {
     pub records: Vec<requestedPeerSample>,
     pub losses: observationLosses,
     pub truncated: bool,
+}
+
+// Omit identifying metadata from Debug; explicit public-field access remains sensitive.
+impl fmt::Debug for trafficIdentity {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output.write_str(match self {
+            Self::unknown => "unknown",
+            Self::shared => "shared",
+            Self::operation { .. } => "operation { identity: <redacted> }",
+        })
+    }
+}
+impl fmt::Debug for flowSample {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output
+            .debug_struct("flowSample")
+            .field("family", &self.family)
+            .field("protocol", &self.protocol)
+            .field("identity", &self.identity)
+            .finish_non_exhaustive()
+    }
+}
+impl fmt::Debug for requestedPeerSample {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output
+            .debug_struct("requestedPeerSample")
+            .field("family", &self.family)
+            .field("protocol", &self.protocol)
+            .field("operation", &self.operation)
+            .finish_non_exhaustive()
+    }
 }
 
 pub struct trafficSession {
@@ -163,5 +194,92 @@ impl trafficSession {
                 "Native requested-peer sampling is unavailable",
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod checks {
+    use super::*;
+    #[test]
+    fn debugOmitsTrafficIdentifiersButRawFieldsRemainAvailable() {
+        let localEndpoint = crate::system::socketEndpoint {
+            address: "198.51.100.23".parse().unwrap(),
+            port: 54321,
+            scopeId: None,
+        };
+        let remoteEndpoint = crate::system::socketEndpoint {
+            address: "203.0.113.77".parse().unwrap(),
+            port: 443,
+            scopeId: None,
+        };
+        let identity = trafficIdentity::operation {
+            processId: 456789,
+            processStart: 918273645,
+        };
+        let flow = flowSample {
+            sampleIndex: 839271645,
+            nativeSocketCookie: Some(729381746),
+            family: crate::system::addressFamily::ipv4,
+            protocol: crate::system::socketProtocol::tcp,
+            localEndpoint,
+            remoteEndpoint: remoteEndpoint.clone(),
+            sentBytes: 100,
+            receivedBytes: 200,
+            identity,
+        };
+        let peer = requestedPeerSample {
+            sampleIndex: flow.sampleIndex,
+            nativeSocketCookie: flow.nativeSocketCookie,
+            family: flow.family,
+            protocol: Some(flow.protocol),
+            nativeProtocol: Some(6),
+            destinationAddress: remoteEndpoint.address,
+            destinationPort: Some(54321),
+            scopeId: None,
+            operation: peerOperation::connectAttempt,
+            requestCount: 123456789,
+        };
+        let snapshot = requestedPeerSnapshot {
+            provider: "fixture",
+            records: vec![peer.clone()],
+            truncated: false,
+            losses: observationLosses {
+                missedCounterUpdates: 0,
+                missedOwners: 0,
+                missedPeers: 0,
+                unsupportedTuples: 0,
+                missedTuples: 0,
+            },
+        };
+        for output in [
+            format!("{flow:?}"),
+            format!("{peer:?}"),
+            format!("{:?}", flow.identity),
+            format!("{snapshot:?}"),
+        ] {
+            for secret in [
+                "198.51.100.23",
+                "203.0.113.77",
+                "54321",
+                "456789",
+                "918273645",
+                "839271645",
+                "729381746",
+                "123456789",
+            ] {
+                assert!(!output.contains(secret), "Debug exposed {secret}: {output}");
+            }
+        }
+        assert_eq!(flow.remoteEndpoint.address, peer.destinationAddress);
+        assert_eq!(peer.destinationPort, Some(54321));
+        assert_eq!(
+            flow.identity,
+            trafficIdentity::operation {
+                processId: 456789,
+                processStart: 918273645
+            }
+        );
+        assert_eq!(format!("{:?}", trafficIdentity::unknown), "unknown");
+        assert_eq!(format!("{:?}", trafficIdentity::shared), "shared");
     }
 }
