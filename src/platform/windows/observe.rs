@@ -66,8 +66,9 @@ fn decode(
 /// Copies supported IPv4 UdpIp v2 send/receive metadata into one owned event delta.
 /// No header-PID fallback, process start, socket cookie, timestamp or payload is synthesized.
 /// # Safety
-/// All pointers in event must remain valid for TDH reads throughout this call, as in a
-/// live EVENT_RECORD callback. No callback-owned memory is retained after return.
+/// For supported schemas, all event pointers must remain valid for TDH reads throughout
+/// this call, as in a live callback. Unsupported headers do not inspect payload pointers.
+/// No callback-owned memory is retained after return.
 #[cfg(windows)]
 pub unsafe fn decodeWindowsUdpEvent(
     event: &crate::observe::traffic::nativeWindowsEvent,
@@ -130,6 +131,25 @@ pub unsafe fn decodeWindowsUdpEvent(
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn nativeEntryRejectsUnsupportedHeadersBeforeProperties() {
+        use crate::observe::traffic::nativeWindowsEvent;
+        use windows_sys::core::GUID;
+        let mut event = nativeWindowsEvent::default();
+        for (provider, version, opcode) in [
+            (0u128, 2, 10),
+            (0xbf3a50c5_a9c9_4988_a005_2df0b7c80f80, 1, 10),
+            (0xbf3a50c5_a9c9_4988_a005_2df0b7c80f80, 2, 26),
+        ] {
+            event.EventHeader.ProviderId = GUID::from_u128(provider);
+            event.EventHeader.EventDescriptor.Version = version;
+            event.EventHeader.EventDescriptor.Opcode = opcode;
+            // Only unsupported headers are supplied; no payload is accessed by contract.
+            let error = unsafe { decodeWindowsUdpEvent(&event, 0) }.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        }
+    }
     fn fixture(name: &str, output: &mut [u8]) -> io::Result<()> {
         let value = match name {
             "PID" => 456789u32.to_ne_bytes().to_vec(),
