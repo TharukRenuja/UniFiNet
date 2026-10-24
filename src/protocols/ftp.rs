@@ -19,8 +19,8 @@ use suppaftp::tokio::{AsyncRustlsConnector, AsyncRustlsFtpStream};
 /// After explicit native login, select FileType::Binary before binary transfers.
 /// Caller-supplied TLS config owns verification policy. Later commands/transfers need their
 /// own deadlines/limits; interrupted writes may already have changed remote state.
-/// Native TRACE logs include command text/passwords: exclude the suppaftp target from trace
-/// logging. Do not enable its no-log feature, which suppresses unrelated log consumers too.
+/// Native DEBUG logs include usernames; TRACE includes command text/passwords. Keep the
+/// suppaftp target at INFO or stricter. Its no-log feature suppresses unrelated log consumers.
 pub async fn connectFtps(
     address: SocketAddr,
     serverName: &str,
