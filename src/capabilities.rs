@@ -146,6 +146,7 @@ pub enum inspectionOperation {
     queueDisciplines,
     interfaceCounters,
     interfaceKinds,
+    trafficObservation,
 }
 /// Protocol integrations; availability does not imply equivalent protocol coverage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +210,7 @@ pub fn getCompiledInspection(operation: inspectionOperation) -> capabilityStatus
         queueDisciplines => (cfg!(feature = "queueInfo"), linux),
         interfaceCounters => (cfg!(feature = "counterInfo"), desktop),
         interfaceKinds => (cfg!(feature = "linkInfo"), desktop),
+        trafficObservation => (cfg!(feature = "trafficObserve"), linux),
     };
     classify(enabled, implemented)
 }
@@ -265,10 +267,31 @@ mod discoveryChecks {
         assert_eq!(classify(true, true), capabilityStatus::compiled);
     }
     #[test]
+    fn trafficDiscoveryDoesNotClaimUnimplementedProviders() {
+        let expected = if !cfg!(feature = "trafficObserve") {
+            capabilityStatus::featureDisabled
+        } else if cfg!(target_os = "linux") {
+            capabilityStatus::compiled
+        } else {
+            capabilityStatus::notImplemented
+        };
+        assert_eq!(
+            getCompiledInspection(inspectionOperation::trafficObservation),
+            expected
+        );
+    }
+    #[test]
     fn icmpDiscoveryDoesNotRequireOpeningNativeSockets() {
         assert_eq!(
             getCompiledProtocol(protocolOperation::icmpProbe),
-            classify(cfg!(feature = "icmp"), cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos")))
+            classify(
+                cfg!(feature = "icmp"),
+                cfg!(any(
+                    target_os = "linux",
+                    target_os = "windows",
+                    target_os = "macos"
+                ))
+            )
         );
     }
     #[test]
