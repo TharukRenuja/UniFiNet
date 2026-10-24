@@ -108,43 +108,48 @@ fn connectedUdpSelectsPeerWithoutSendingAndPreservesEmptyDatagrams() {
         .unwrap()
         .block_on(async {
             tokio::time::timeout(Duration::from_secs(3), async {
-                let localAddress = "127.0.0.1:0".parse().unwrap();
-                let peer = bindUdp(localAddress, Duration::from_secs(1)).await.unwrap();
-                let peerAddress = peer.local_addr().unwrap();
-                for timeout in [Duration::ZERO, Duration::MAX] {
+                for address in ["127.0.0.1:0", "[::1]:0"] {
+                    let localAddress = address.parse().unwrap();
+                    let peer = bindUdp(localAddress, Duration::from_secs(1)).await.unwrap();
+                    let peerAddress = peer.local_addr().unwrap();
+                    for timeout in [Duration::ZERO, Duration::MAX] {
+                        assert_eq!(
+                            connectUdp(localAddress, peerAddress, timeout)
+                                .await
+                                .unwrap_err()
+                                .kind(),
+                            io::ErrorKind::InvalidInput
+                        );
+                    }
                     assert_eq!(
-                        connectUdp(localAddress, peerAddress, timeout)
+                        connectUdp(peerAddress, peerAddress, Duration::from_secs(1))
                             .await
                             .unwrap_err()
                             .kind(),
-                        io::ErrorKind::InvalidInput
+                        io::ErrorKind::AddrInUse
                     );
-                }
-                assert_eq!(
-                    connectUdp(peerAddress, peerAddress, Duration::from_secs(1))
+                    let client = connectUdp(localAddress, peerAddress, Duration::from_secs(1))
                         .await
-                        .unwrap_err()
-                        .kind(),
-                    io::ErrorKind::AddrInUse
-                );
-                let client = connectUdp(localAddress, peerAddress, Duration::from_secs(1))
-                    .await
-                    .unwrap();
-                assert_eq!(client.peer_addr().unwrap(), peerAddress);
-                let mut buffer = [0; 8];
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(10), peer.recv_from(&mut buffer))
+                        .unwrap();
+                    assert_eq!(client.peer_addr().unwrap(), peerAddress);
+                    let mut buffer = [0; 8];
+                    assert!(
+                        tokio::time::timeout(
+                            Duration::from_millis(10),
+                            peer.recv_from(&mut buffer)
+                        )
                         .await
                         .is_err()
-                );
-                for payload in [&b""[..], &b"message"[..]] {
-                    assert_eq!(client.send(payload).await.unwrap(), payload.len());
-                    let (length, sender) = peer.recv_from(&mut buffer).await.unwrap();
-                    assert_eq!(sender, client.local_addr().unwrap());
-                    assert_eq!(&buffer[..length], payload);
-                    peer.send_to(payload, sender).await.unwrap();
-                    let length = client.recv(&mut buffer).await.unwrap();
-                    assert_eq!(&buffer[..length], payload);
+                    );
+                    for payload in [&b""[..], &b"message"[..]] {
+                        assert_eq!(client.send(payload).await.unwrap(), payload.len());
+                        let (length, sender) = peer.recv_from(&mut buffer).await.unwrap();
+                        assert_eq!(sender, client.local_addr().unwrap());
+                        assert_eq!(&buffer[..length], payload);
+                        peer.send_to(payload, sender).await.unwrap();
+                        let length = client.recv(&mut buffer).await.unwrap();
+                        assert_eq!(&buffer[..length], payload);
+                    }
                 }
             })
             .await
