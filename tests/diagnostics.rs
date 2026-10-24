@@ -186,3 +186,60 @@ mod asynchronous {
         });
     }
 }
+
+#[cfg(feature = "diagnosticsAsync")]
+#[test]
+fn explicitTargetListPreservesOrderAndRejectsInvalidBoundsBeforeTraffic() {
+    use unifinet::diagnostics::probeTcpTargetsAsync;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let target = listener.local_addr().unwrap();
+                let timeout = Duration::from_secs(1);
+                assert!(probeTcpTargetsAsync(&[], timeout).await.is_err());
+                assert!(
+                    probeTcpTargetsAsync(&vec![target; 257], timeout)
+                        .await
+                        .is_err()
+                );
+                for timeout in [Duration::ZERO, Duration::MAX] {
+                    assert!(probeTcpTargetsAsync(&[target], timeout).await.is_err());
+                }
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(10), listener.accept())
+                        .await
+                        .is_err()
+                );
+                let refused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let refusedTarget = refused.local_addr().unwrap();
+                drop(refused);
+                let targets = [target, refusedTarget, target];
+                let reports = probeTcpTargetsAsync(&targets, timeout).await.unwrap();
+                assert_eq!(reports.len(), targets.len());
+                assert_eq!(
+                    reports
+                        .iter()
+                        .map(|report| report.target)
+                        .collect::<Vec<_>>(),
+                    targets
+                );
+                assert!(reports[0].connection.is_ok());
+                assert_eq!(
+                    reports[1].connection.as_ref().unwrap_err().kind(),
+                    std::io::ErrorKind::ConnectionRefused
+                );
+                assert!(reports[2].connection.is_ok());
+                for _ in 0..2 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    use tokio::io::AsyncReadExt;
+                    assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+                }
+            })
+            .await
+            .unwrap();
+        });
+}

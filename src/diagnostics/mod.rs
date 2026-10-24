@@ -79,3 +79,29 @@ pub async fn probeTcpAsync(target: SocketAddr, timeout: Duration) -> io::Result<
 
 #[cfg(feature = "icmp")]
 pub mod icmp;
+
+/// Probes1..=256 caller-supplied numeric endpoints sequentially, preserving order/duplicates.
+/// Timeout applies separately to each attempt, not to the whole list; callers may wrap the
+/// returned future in an overall deadline. Each native failure remains in its own report.
+/// Cancelling drops the current attempt and starts no later targets. Already emitted traffic
+/// cannot be undone. No range expansion, DNS, retry, task or application payload is supplied.
+#[cfg(feature = "diagnosticsAsync")]
+pub async fn probeTcpTargetsAsync(
+    targets: &[SocketAddr],
+    timeout: Duration,
+) -> io::Result<Vec<tcpProbe>> {
+    if !(1..=256).contains(&targets.len())
+        || timeout.is_zero()
+        || Instant::now().checked_add(timeout).is_none()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "TCP probes require1..=256 targets and a positive representable per-target timeout",
+        ));
+    }
+    let mut reports = Vec::with_capacity(targets.len());
+    for target in targets {
+        reports.push(probeTcpAsync(*target, timeout).await?);
+    }
+    Ok(reports)
+}
