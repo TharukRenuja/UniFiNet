@@ -1,0 +1,17 @@
+# Build in a Windows SDK Developer PowerShell. Execution requires explicit -run.
+param([switch]$run)
+$ErrorActionPreference = 'Stop'
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Run on Windows.' }
+$source = Join-Path $PSScriptRoot 'trace.c'
+$folder = Join-Path ([IO.Path]::GetTempPath()) ('unifinet-trace-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $folder | Out-Null
+try {
+    $program = Join-Path $folder 'trace.exe'
+    $object = Join-Path $folder 'trace.obj'
+    & cl.exe /nologo /W4 /WX /TC $source "/Fo$object" "/Fe$program" /link advapi32.lib
+    if ($LASTEXITCODE -ne 0) { throw 'ETW proof compilation failed.' }
+    if ($run) {
+        & $program --run
+        if ($LASTEXITCODE -ne 0) { throw 'ETW lifecycle proof failed; retain native error output.' }
+    }
+} finally { Remove-Item -Recurse -Force $folder }
