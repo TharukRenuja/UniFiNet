@@ -4,7 +4,10 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fmt,
+};
 
 #[allow(non_upper_case_globals)]
 const maxCounters: usize = 16384;
@@ -50,7 +53,7 @@ pub fn validateUtcTimestamp(date: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct counterSample {
     pub sampleIndex: u64,
     pub socketCookie: u64,
@@ -61,6 +64,13 @@ pub struct counterSample {
     pub receivedBytes: u64,
     pub monotonicNs: Option<u64>,
     pub observedAt: Option<String>,
+}
+
+// Diagnostic formatting must not implicitly log process, timing or usage evidence.
+impl fmt::Debug for counterSample {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output.debug_struct("counterSample").finish_non_exhaustive()
+    }
 }
 
 impl counterSample {
@@ -372,6 +382,31 @@ mod checks {
             monotonicNs: None,
             observedAt: None,
         }
+    }
+    #[test]
+    fn sampleDebugOmitsRawObservationEvidence() {
+        let mut record = sample(123456789, 729381746, 456789, 918273645, 314159265);
+        record.identityState = "sensitive-unvalidated-marker".into();
+        record.monotonicNs = Some(271828182);
+        record.observedAt = Some("2026-10-24T12:34:56Z".into());
+        let output = format!("{record:?}");
+        for secret in [
+            "123456789",
+            "729381746",
+            "456789",
+            "918273645",
+            "314159265",
+            "271828182",
+            "2026-10-24T12:34:56Z",
+            "sensitive-unvalidated-marker",
+        ] {
+            assert!(
+                !output.contains(secret),
+                "Sample Debug exposed private evidence"
+            );
+        }
+        assert_eq!(record.ownerPid, 456789);
+        assert_eq!(record.sentBytes, 314159265);
     }
     #[test]
     fn accountingAndTrustBoundary() {
