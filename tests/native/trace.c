@@ -98,6 +98,21 @@ static void checkSchemas(void) {
     assert(state.schemaCount == 64 && state.schemaOverflowEvents == 1);
     assert(state.schemas[0].events == 2 && state.records == 66);
     assert(state.schemas[0].dataLength == 17);
+    ZeroMemory(&state, sizeof(state));
+    onEvent(&event);
+    event.EventHeader.EventDescriptor.Version = 1;
+    onEvent(&event);
+    event.EventHeader.EventDescriptor.Opcode = 10;
+    onEvent(&event);
+    event.EventHeader.Flags = 1;
+    onEvent(&event);
+    event.UserDataLength = 18;
+    onEvent(&event);
+    event.EventHeader.ProviderId.Data1 = 1;
+    onEvent(&event);
+    event.EventHeader.EventDescriptor.Id = 1;
+    onEvent(&event);
+    assert(state.schemaCount == 7 && state.records == 7 && state.schemaOverflowEvents == 0);
 }
 static void printSchemas(const struct consumerState *state) {
     ULONG index;
