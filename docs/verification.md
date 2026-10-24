@@ -17,4 +17,4 @@ SFTP uses a separate gate: `sh tests/native/sftp.sh` or `./tests/native/sftp.ps1
 
 Explicit FTPS setup has its own gate: `sh tests/native/ftps.sh` or `./tests/native/ftps.ps1`. It checks control-channel security and cleanup using disposable loopback TLS certificates; data transfer requires additional qualification.
 
-For the planned macOS content-filter integration, `sh tests/native/filter.sh` performs an SDK-only Swift type check. It creates no bundle, installs/activates nothing and proves no enforcement. This gate still needs execution with a real Apple SDK; macOS firewall control remains unimplemented.
+For the macOS content-filter bridge, `sh tests/native/filter.sh` checks the Swift and Objective-C Apple SDK fixtures, type-checks the native Rust bridge and runs the library and shared flow-policy tests. Run as an ordinary user with Xcode command-line tools and Rust installed. The script creates no bundle, installs/activates nothing and proves no enforcement or native callback behavior. This gate still needs execution on macOS with a real Apple SDK; provider installation and firewall control remain unimplemented.
