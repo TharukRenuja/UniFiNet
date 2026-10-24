@@ -97,17 +97,19 @@ async fn clientHandshake<stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + 
     Ok(stream)
 }
 
-/// Completes a server handshake on an already accepted TCP connection.
+/// Completes a server handshake on an already connected async byte stream.
 /// The caller supplies certificates, client-authentication policy and ALPN in ServerConfig.
 /// Does not bind, accept TCP connections, load keys or start background tasks.
-/// Takes ownership: invalid input, handshake failure, timeout or future cancellation closes the socket.
+/// Takes ownership: invalid input, failure, timeout or cancellation drops the transport value.
+/// External borrowed/shared handles may remain open; preserve unread bytes in buffered transports.
 /// The cooperative deadline covers the handshake only; synchronous crypto/callbacks can return late.
 /// Subsequent stream I/O and application authorization require their own limits and policy.
-pub async fn acceptTls(
-    socket: TcpStream,
+#[allow(non_camel_case_types)]
+pub async fn acceptTls<stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    socket: stream,
     config: Arc<rustls::ServerConfig>,
     timeout: Duration,
-) -> io::Result<tokio_rustls::server::TlsStream<TcpStream>> {
+) -> io::Result<tokio_rustls::server::TlsStream<stream>> {
     let started = Instant::now();
     if timeout.is_zero() {
         return Err(io::Error::new(

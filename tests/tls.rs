@@ -293,9 +293,8 @@ fn callerStreamUpgradeAuthenticatesNameAndOwnsFailure() {
             let (client, server) = tokio::io::duplex(8192);
             let accepted = name == "localhost";
             let peer = tokio::spawn(async move {
-                let result = tokio_rustls::TlsAcceptor::from(Arc::new(serverConfig()))
-                    .accept(server)
-                    .await;
+                let result =
+                    tls::acceptTls(server, Arc::new(serverConfig()), Duration::from_secs(2)).await;
                 if !accepted {
                     assert!(result.is_err());
                     return;
@@ -366,5 +365,39 @@ fn upgradeRetainsUnreadBufferedBytes() {
             .await
             .unwrap()
             .unwrap();
+    });
+}
+
+#[test]
+fn genericServerDeadlineAndCancellationReleaseOwnedStream() {
+    runtime().block_on(async {
+        for cancel in [false, true] {
+            let (server, mut peer) = tokio::io::duplex(64);
+            let operation = tls::acceptTls(
+                server,
+                Arc::new(serverConfig()),
+                if cancel {
+                    Duration::from_secs(1)
+                } else {
+                    Duration::from_millis(10)
+                },
+            );
+            if cancel {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(10), operation)
+                        .await
+                        .is_err()
+                );
+            } else {
+                assert_eq!(operation.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            }
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), peer.read(&mut [0]))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                0
+            );
+        }
     });
 }
