@@ -3,9 +3,15 @@
 #[cfg(target_os = "linux")]
 #[test]
 fn publicObserverRejectsNonCgroupBeforeLoading() {
-    let file = std::fs::File::open("/dev/null").unwrap();
-    let result = unifinet::observe::traffic::openObservation(&file);
-    assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::InvalidInput));
+    for path in [
+        std::path::PathBuf::from("/dev/null"),
+        std::env::current_exe().unwrap(),
+        std::env::temp_dir(),
+    ] {
+        let file = std::fs::File::open(path).unwrap();
+        let result = unifinet::observe::traffic::openObservation(&file);
+        assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::InvalidInput));
+    }
 }
 #[cfg(target_os = "linux")]
 #[test]
