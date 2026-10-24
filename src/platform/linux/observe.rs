@@ -166,6 +166,11 @@ fn sample(
     let (pid, started, identity) = match identity(Some(counterPid), owner)? {
         trafficIdentity::unknown => (0, 0, "unknown"),
         trafficIdentity::shared => (0, 0, "shared"),
+        trafficIdentity::processIdOnly { .. } => {
+            return Err(invalid(
+                "PID-only evidence cannot form a Linux accounting sample",
+            ));
+        }
         trafficIdentity::operation {
             processId,
             processStart,

@@ -17,12 +17,20 @@ pub struct trafficSnapshot {
     pub losses: observationLosses,
     pub truncated: bool,
 }
-/// Synchronous socket-operation evidence, not lifetime or exclusive ownership.
+/// Provider evidence, not lifetime or exclusive ownership.
 #[derive(Clone, PartialEq, Eq)]
 pub enum trafficIdentity {
     unknown,
     shared,
-    operation { processId: u32, processStart: u64 },
+    /// Native request PID only; no process-instance or start-time evidence.
+    processIdOnly {
+        processId: u32,
+    },
+    /// Synchronous socket-operation PID/start evidence in the snapshot time basis.
+    operation {
+        processId: u32,
+        processStart: u64,
+    },
 }
 #[derive(Clone, PartialEq, Eq)]
 pub struct flowSample {
@@ -80,6 +88,7 @@ impl fmt::Debug for trafficIdentity {
         output.write_str(match self {
             Self::unknown => "unknown",
             Self::shared => "shared",
+            Self::processIdOnly { .. } => "processIdOnly { identity: <redacted> }",
             Self::operation { .. } => "operation { identity: <redacted> }",
         })
     }
@@ -221,6 +230,23 @@ impl trafficSession {
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn pidOnlyEvidenceIsDistinctAndDebugRedacted() {
+        let evidence = trafficIdentity::processIdOnly { processId: 456789 };
+        assert!(matches!(
+            evidence,
+            trafficIdentity::processIdOnly { processId: 456789 }
+        ));
+        assert_ne!(evidence, trafficIdentity::unknown);
+        assert_ne!(
+            evidence,
+            trafficIdentity::operation {
+                processId: 456789,
+                processStart: 0
+            }
+        );
+        assert!(!format!("{evidence:?}").contains("456789"));
+    }
     #[test]
     fn debugOmitsTrafficIdentifiersButRawFieldsRemainAvailable() {
         let localEndpoint = crate::system::socketEndpoint {
