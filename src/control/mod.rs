@@ -113,3 +113,6 @@ pub mod tunnels;
 
 #[cfg(feature="queueControl")]
 pub mod queues;
+
+#[cfg(feature = "firewall")]
+pub mod flows;

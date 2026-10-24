@@ -1,0 +1,100 @@
+//! Immutable flow decisions for native filter callbacks. This module installs no enforcement.
+#![allow(non_snake_case, non_camel_case_types)]
+use super::firewall::{subnetBlock, validateSubnetBlocks};
+use crate::system::socketProtocol;
+use std::{
+    io,
+    net::{IpAddr, SocketAddr},
+};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum flowDirection {
+    inbound,
+    outbound,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum flowDecision {
+    allow,
+    block { ruleIndex: usize },
+    insufficientEvidence,
+    outOfScope,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct flowPolicyResult {
+    pub revision: u64,
+    pub decision: flowDecision,
+}
+/// Validated, bounded, immutable snapshot. The host owns authenticated publication, revision
+/// ordering/revocation and native verdict delivery; keeping this value does not keep it current.
+pub struct flowPolicy {
+    revision: u64,
+    rules: Vec<subnetBlock>,
+}
+impl flowPolicy {
+    /// Copies at most256 canonical outbound destination/port/protocol block rules.
+    /// A zero revision is reserved for unavailable policy and rejected. No native state changes.
+    pub fn new(revision: u64, rules: &[subnetBlock]) -> io::Result<Self> {
+        if revision == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Flow policy needs a nonzero revision",
+            ));
+        }
+        validateSubnetBlocks(rules)?;
+        Ok(Self {
+            revision,
+            rules: rules.to_vec(),
+        })
+    }
+    /// Pure bounded evaluation; no network, allocation, DNS, file or IPC operation.
+    /// Inbound is out of scope. Missing direction/endpoint/protocol, zero port or unspecified
+    /// address is insufficient evidence, never an implicit allow. The host must choose how to
+    /// defer/handle such a native flow. This does not re-evaluate already allowed native flows.
+    /// Address families are exact; mapped IPv6 is not normalized. Rules have no interface scope.
+    pub fn evaluate(
+        &self,
+        direction: Option<flowDirection>,
+        destination: Option<SocketAddr>,
+        protocol: Option<socketProtocol>,
+    ) -> flowPolicyResult {
+        let decision = match (direction, destination, protocol) {
+            (Some(flowDirection::inbound), _, _) => flowDecision::outOfScope,
+            (Some(flowDirection::outbound), Some(destination), Some(protocol))
+                if destination.port() != 0 && !destination.ip().is_unspecified() =>
+            {
+                self.rules
+                    .iter()
+                    .position(|rule| {
+                        rule.port == destination.port()
+                            && rule.protocol == protocol
+                            && contains(rule, destination.ip())
+                    })
+                    .map_or(flowDecision::allow, |ruleIndex| flowDecision::block {
+                        ruleIndex,
+                    })
+            }
+            _ => flowDecision::insufficientEvidence,
+        };
+        flowPolicyResult {
+            revision: self.revision,
+            decision,
+        }
+    }
+}
+fn contains(rule: &subnetBlock, address: IpAddr) -> bool {
+    match (rule.network, address) {
+        (IpAddr::V4(network), IpAddr::V4(address)) => {
+            let mask = u32::MAX
+                .checked_shl(32 - u32::from(rule.prefixLength))
+                .unwrap_or(0);
+            u32::from(address) & mask == u32::from(network)
+        }
+        (IpAddr::V6(network), IpAddr::V6(address)) => {
+            let mask = u128::MAX
+                .checked_shl(128 - u32::from(rule.prefixLength))
+                .unwrap_or(0);
+            u128::from(address) & mask == u128::from(network)
+        }
+        _ => false,
+    }
+}

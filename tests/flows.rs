@@ -1,0 +1,166 @@
+#![cfg(feature = "firewall")]
+#![allow(non_snake_case)]
+use std::net::SocketAddr;
+use unifinet::{
+    control::{
+        firewall::subnetBlock,
+        flows::{flowDecision, flowDirection, flowPolicy},
+    },
+    system::socketProtocol,
+};
+fn rule(network: &str, prefixLength: u8) -> subnetBlock {
+    subnetBlock {
+        network: network.parse().unwrap(),
+        prefixLength,
+        port: 443,
+        protocol: socketProtocol::tcp,
+    }
+}
+fn decision(policy: &flowPolicy, address: &str) -> flowDecision {
+    let result = policy.evaluate(
+        Some(flowDirection::outbound),
+        Some(address.parse().unwrap()),
+        Some(socketProtocol::tcp),
+    );
+    assert_eq!(result.revision, 7);
+    result.decision
+}
+#[test]
+fn prefixBoundariesAndFamiliesRemainExact() {
+    for (network, prefix, inside, outside) in [
+        ("192.0.2.0", 24, "192.0.2.255:443", "192.0.3.0:443"),
+        ("192.0.2.0", 25, "192.0.2.127:443", "192.0.2.128:443"),
+        ("192.0.2.1", 32, "192.0.2.1:443", "192.0.2.2:443"),
+        (
+            "2001:db8:1::",
+            64,
+            "[2001:db8:1::ffff]:443",
+            "[2001:db8:2::]:443",
+        ),
+        ("2001:db8::1", 128, "[2001:db8::1]:443", "[2001:db8::2]:443"),
+    ] {
+        let policy = flowPolicy::new(7, &[rule(network, prefix)]).unwrap();
+        assert_eq!(
+            decision(&policy, inside),
+            flowDecision::block { ruleIndex: 0 }
+        );
+        assert_eq!(decision(&policy, outside), flowDecision::allow);
+    }
+    let v4 = flowPolicy::new(7, &[rule("0.0.0.0", 0)]).unwrap();
+    assert_eq!(
+        decision(&v4, "192.0.2.1:443"),
+        flowDecision::block { ruleIndex: 0 }
+    );
+    assert_eq!(decision(&v4, "[::ffff:192.0.2.1]:443"), flowDecision::allow);
+    let v6 = flowPolicy::new(7, &[rule("::", 0)]).unwrap();
+    assert_eq!(
+        decision(&v6, "[2001:db8::1]:443"),
+        flowDecision::block { ruleIndex: 0 }
+    );
+    assert_eq!(decision(&v6, "192.0.2.1:443"), flowDecision::allow);
+}
+#[test]
+fn missingEvidenceAndUnrelatedFlowsAreNotConflated() {
+    let policy = flowPolicy::new(7, &[rule("192.0.2.0", 24)]).unwrap();
+    let address: SocketAddr = "192.0.2.1:443".parse().unwrap();
+    for (direction, destination, protocol) in [
+        (None, Some(address), Some(socketProtocol::tcp)),
+        (
+            Some(flowDirection::outbound),
+            None,
+            Some(socketProtocol::tcp),
+        ),
+        (Some(flowDirection::outbound), Some(address), None),
+        (
+            Some(flowDirection::outbound),
+            Some("192.0.2.1:0".parse().unwrap()),
+            Some(socketProtocol::tcp),
+        ),
+        (
+            Some(flowDirection::outbound),
+            Some("0.0.0.0:443".parse().unwrap()),
+            Some(socketProtocol::tcp),
+        ),
+    ] {
+        assert_eq!(
+            policy.evaluate(direction, destination, protocol).decision,
+            flowDecision::insufficientEvidence
+        );
+    }
+    assert_eq!(
+        policy
+            .evaluate(
+                Some(flowDirection::inbound),
+                Some(address),
+                Some(socketProtocol::tcp)
+            )
+            .decision,
+        flowDecision::outOfScope
+    );
+    assert_eq!(
+        policy
+            .evaluate(
+                Some(flowDirection::outbound),
+                Some(address),
+                Some(socketProtocol::udp)
+            )
+            .decision,
+        flowDecision::allow
+    );
+    assert_eq!(decision(&policy, "192.0.2.1:80"), flowDecision::allow);
+}
+#[test]
+fn immutableSnapshotsRetainRevisionAndRejectInvalidReplacements() {
+    fn shared<T: Send + Sync>() {}
+    shared::<flowPolicy>();
+    let rules = [rule("192.0.2.1", 32), rule("192.0.2.0", 24)];
+    let previous = flowPolicy::new(7, &rules).unwrap();
+    assert_eq!(
+        decision(&previous, "192.0.2.1:443"),
+        flowDecision::block { ruleIndex: 0 }
+    );
+    let empty = flowPolicy::new(8, &[]).unwrap();
+    let next = empty.evaluate(
+        Some(flowDirection::outbound),
+        Some("192.0.2.1:443".parse().unwrap()),
+        Some(socketProtocol::tcp),
+    );
+    assert_eq!(next.revision, 8);
+    assert_eq!(next.decision, flowDecision::allow);
+    assert!(flowPolicy::new(0, &[]).is_err());
+    for invalid in [
+        rule("192.0.2.1", 24),
+        rule("192.0.2.0", 33),
+        rule("2001:db8::", 129),
+    ] {
+        assert!(flowPolicy::new(8, &[invalid]).is_err());
+    }
+    assert!(flowPolicy::new(8, &vec![rules[0].clone(); 257]).is_err());
+    assert!(
+        flowPolicy::new(
+            8,
+            &[subnetBlock {
+                port: 0,
+                ..rules[0].clone()
+            }]
+        )
+        .is_err()
+    );
+    assert_eq!(
+        decision(&previous, "192.0.2.1:443"),
+        flowDecision::block { ruleIndex: 0 }
+    );
+}
+
+#[test]
+fn partialIpv6PrefixDoesNotWidenToWholeSegment() {
+    let policy = flowPolicy::new(7, &[rule("2001:db8::", 33)]).unwrap();
+    assert_eq!(
+        decision(&policy, "[2001:db8:7fff::]:443"),
+        flowDecision::block { ruleIndex: 0 }
+    );
+    assert_eq!(
+        decision(&policy, "[2001:db8:8000::]:443"),
+        flowDecision::allow
+    );
+}
