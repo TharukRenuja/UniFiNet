@@ -14,3 +14,5 @@ Record OS/build, Rust version, commit, exact command and full result when handin
 For the optional pinned-key SSH connector, run `sh tests/native/ssh.sh` or `./tests/native/ssh.ps1` separately. These fixtures use a disposable in-process server with deterministic test keys, never a host shell or real account. They verify changed-key rejection before authentication, fixture-only explicit authentication, unsolicited agent-channel rejection and socket shutdown during stalled key exchange. Native task joining, host certificates, SFTP and wider interoperability need additional qualification.
 
 SFTP uses a separate gate: `sh tests/native/sftp.sh` or `./tests/native/sftp.ps1`. It includes the SSH trust checks and bounded in-memory SFTP fixture, with no host filesystem exposure.
+
+Explicit FTPS setup has its own gate: `sh tests/native/ftps.sh` or `./tests/native/ftps.ps1`. It checks control-channel security and cleanup using disposable loopback TLS certificates; data transfer requires additional qualification.

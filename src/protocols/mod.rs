@@ -40,3 +40,6 @@ pub mod ssh;
 
 #[cfg(feature = "sftp")]
 pub mod sftp;
+
+#[cfg(feature = "ftps")]
+pub mod ftp;
