@@ -63,6 +63,87 @@ fn unsupportedNativeCollectionIsExplicit() {
 }
 
 #[cfg(target_os = "linux")]
+fn scopeMembers(scope: &std::fs::File) -> std::io::Result<Vec<u32>> {
+    use std::{
+        io::Read,
+        os::fd::{AsRawFd, FromRawFd},
+    };
+    // Anchor membership to the exact directory descriptor used for attachment.
+    let descriptor = unsafe {
+        libc::openat(
+            scope.as_raw_fd(),
+            c"cgroup.procs".as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if descriptor < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut input = unsafe { std::fs::File::from_raw_fd(descriptor) }.take(4097);
+    let mut text = String::new();
+    input.read_to_string(&mut text)?;
+    if text.len() > 4096 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Proof scope membership exceeds bound",
+        ));
+    }
+    text.split_whitespace()
+        .map(|value| {
+            value.parse().map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Invalid proof scope member",
+                )
+            })
+        })
+        .collect()
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn scopeMembershipPinsDirectoryAndRejectsInvalidInput() {
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, symlink},
+    };
+    let folder = std::env::temp_dir().join(format!(
+        "unifinet-scope-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+    let path = folder.join("scope");
+    let original = folder.join("original");
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("cgroup.procs"), "123\n456\n").unwrap();
+    let scope = fs::File::open(&path).unwrap();
+    fs::rename(&path, &original).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("cgroup.procs"), "999\n").unwrap();
+    assert_eq!(scopeMembers(&scope).unwrap(), vec![123, 456]);
+    fs::write(original.join("cgroup.procs"), " ".repeat(4097)).unwrap();
+    assert_eq!(
+        scopeMembers(&scope).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    fs::write(original.join("cgroup.procs"), "invalid").unwrap();
+    assert_eq!(
+        scopeMembers(&scope).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    fs::remove_file(original.join("cgroup.procs")).unwrap();
+    symlink(path.join("cgroup.procs"), original.join("cgroup.procs")).unwrap();
+    assert_eq!(
+        scopeMembers(&scope).unwrap_err().raw_os_error(),
+        Some(libc::ELOOP)
+    );
+    drop(scope);
+    fs::remove_dir_all(&folder).unwrap();
+}
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "Explicit root-run dedicated cgroup only; never attach to the host root cgroup"]
 fn dedicatedCgroupObservation() {
@@ -87,14 +168,9 @@ fn dedicatedCgroupObservation() {
         (metadata.dev(), metadata.ino()),
         (nativeRoot.dev(), nativeRoot.ino())
     );
-    let members = fs::read_to_string(path.join("cgroup.procs"))
-        .unwrap()
-        .split_whitespace()
-        .map(|value| value.parse::<u32>().unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        members,
-        vec![std::process::id()],
+    let members = scopeMembers(&scope).unwrap();
+    assert!(
+        members.as_slice() == [std::process::id()],
         "Only this proof process may belong to the cgroup"
     );
     std::thread::spawn(|| {
