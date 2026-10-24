@@ -34,3 +34,6 @@ pub mod framing;
 
 #[cfg(feature = "imap")]
 pub mod imap;
+
+#[cfg(feature = "ssh")]
+pub mod ssh;

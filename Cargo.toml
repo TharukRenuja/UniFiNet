@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+ssh = ["dep:russh", "dep:tokio", "tokio/io-util"]
 imap = ["dep:async-imap", "tls"]
 framingDuplex = ["framing", "dep:tokio-util", "dep:futures-util", "dep:bytes"]
 processTcpInfo = ["tcpConnections", "processSockets"]
@@ -61,6 +62,7 @@ quic = ["tls", "dep:quinn"]
 http3 = ["quic", "dep:h3", "dep:h3-quinn", "dep:bytes", "dep:http"]
 
 [dependencies]
+russh = { version = "=0.64.1", optional = true, default-features = false, features = ["aws-lc-rs"] }
 async-imap = { version = "=0.12.0", optional = true, default-features = false, features = ["runtime-tokio"] }
 tokio-util = { version = "=0.7.20", optional = true, default-features = false, features = ["codec"] }
 surge-ping = { version = "=0.9.1", optional = true }
