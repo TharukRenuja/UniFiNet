@@ -105,6 +105,9 @@ fn mandatoryTlsPrivateProtectionAndNoAutomaticLogin() {
                                 "200 Private data accepted\r\n"
                             },
                         ),
+                        ("USER fixture\r\n", "331 Password required\r\n"),
+                        ("USER fixture\r\n", "331 Password required\r\n"),
+                        ("USER fixture\r\n", "331 Password required\r\n"),
                         ("NOOP\r\n", "200 OK\r\n"),
                         ("QUIT\r\n", "221 Goodbye\r\n"),
                     ] {
@@ -141,7 +144,14 @@ fn mandatoryTlsPrivateProtectionAndNoAutomaticLogin() {
                         assert!(client.login(injected, "disposable").await.is_err());
                         assert!(client.cwd(injected).await.is_err());
                     }
-                    // The fixture expects NOOP next: rejected arguments must emit no command.
+                    for injected in [
+                        "disposable\r\nDELE victim",
+                        "disposable\nDELE victim",
+                        "disposable\rDELE victim",
+                    ] {
+                        assert!(client.login("fixture", injected).await.is_err());
+                    }
+                    // Only USER exchanges then NOOP may arrive; no injected PASS/path command.
                     client.noop().await.unwrap();
                     client.quit().await.unwrap();
                 } else {
