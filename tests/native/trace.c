@@ -1,10 +1,12 @@
-/* Opt-in ETW lifecycle proof; counts callbacks without reading event data. */
+/* Opt-in ETW lifecycle/schema proof; only selected request PID metadata is decoded. */
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <windows.h>
 #include <wmistr.h>
 #include <evntrace.h>
 #include <evntcons.h>
+#include <tdh.h>
+#include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -49,14 +51,46 @@ struct consumerState {
     struct schemaEntry schemas[64];
     ULONG schemaCount;
     ULONGLONG schemaOverflowEvents;
+    ULONGLONG ownUdpSendRequests, ownUdpReceiveRequests, unsupportedUdpEvents, pidDecodeErrors;
+    ULONG lastPidDecodeError;
 };
 /* Static lifetime remains valid even on a failed worker join; no borrowed event is retained. */
 static struct consumerState consumer;
+static const GUID udpProvider = {0xbf3a50c5, 0xa9c9, 0x4988, {0xa0, 0x05, 0x2d, 0xf0, 0xb7, 0xc8, 0x0f, 0x80}};
+static void countRequestPid(PEVENT_RECORD event, struct consumerState *state) {
+    PROPERTY_DATA_DESCRIPTOR property;
+    ULONG size = 0, pid = 0, status;
+    UCHAR opcode = event->EventHeader.EventDescriptor.Opcode;
+    if (!IsEqualGUID(&event->EventHeader.ProviderId, &udpProvider)) return;
+    if (event->EventHeader.EventDescriptor.Version != 2 || (opcode != 10 && opcode != 11)) {
+        ++state->unsupportedUdpEvents;
+        return;
+    }
+    ZeroMemory(&property, sizeof(property));
+    property.PropertyName = (ULONGLONG)(ULONG_PTR)L"PID";
+    property.ArrayIndex = ULONG_MAX;
+    status = TdhGetPropertySize(event, 0, NULL, 1, &property, &size);
+    if (status == ERROR_SUCCESS) {
+        status = size == sizeof(pid)
+            ? TdhGetProperty(event, 0, NULL, 1, &property, (ULONG)sizeof(pid), (PBYTE)&pid)
+            : ERROR_INVALID_DATA;
+    }
+    if (status != ERROR_SUCCESS) {
+        ++state->pidDecodeErrors;
+        state->lastPidDecodeError = status;
+        return;
+    }
+    /* The schema's request PID is used, never the event header's logging-thread PID. */
+    if (pid != GetCurrentProcessId()) return;
+    if (opcode == 10) ++state->ownUdpSendRequests;
+    else ++state->ownUdpReceiveRequests;
+}
 static void WINAPI onEvent(PEVENT_RECORD event) {
     struct consumerState *state = (struct consumerState *)event->UserContext;
     ULONG index;
     struct schemaEntry *entry;
     InterlockedIncrement(&state->records);
+    countRequestPid(event, state);
     for (index = 0; index < state->schemaCount; ++index) {
         entry = &state->schemas[index];
         if (IsEqualGUID(&entry->provider, &event->EventHeader.ProviderId) &&
@@ -265,6 +299,17 @@ cleanup:
             result = 1;
         } else {
             printSchemas(&consumer); /* Only after worker join: callback owns this table. */
+            printf("ownUdpSendRequests=%llu ownUdpReceiveRequests=%llu unsupportedUdpEvents=%llu "
+                "pidDecodeErrors=%llu lastPidDecodeError=%lu\n",
+                (unsigned long long)consumer.ownUdpSendRequests,
+                (unsigned long long)consumer.ownUdpReceiveRequests,
+                (unsigned long long)consumer.unsupportedUdpEvents,
+                (unsigned long long)consumer.pidDecodeErrors, consumer.lastPidDecodeError);
+            if (consumer.ownUdpSendRequests == 0 || consumer.ownUdpReceiveRequests == 0 ||
+                consumer.pidDecodeErrors != 0) {
+                fputs("Own-process UDP request PID evidence incomplete\n", stderr);
+                result = 1;
+            }
             if (consumer.records <= 0) {
                 fputs("No callbacks observed; event delivery was not demonstrated\n", stderr);
                 result = 1;
