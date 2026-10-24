@@ -156,3 +156,33 @@ fn connectedUdpSelectsPeerWithoutSendingAndPreservesEmptyDatagrams() {
             .unwrap();
         });
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn failedUdpPeerSelectionReleasesExplicitLocalPort() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let reserved = bindUdp("127.0.0.1:0".parse().unwrap(), Duration::from_secs(1))
+                .await
+                .unwrap();
+            let localAddress = reserved.local_addr().unwrap();
+            drop(reserved);
+            // Linux rejects an IPv6 peer on this explicitly IPv4 socket after binding it.
+            let error = connectUdp(
+                localAddress,
+                "[::1]:9".parse().unwrap(),
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap_err();
+            let native = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let nativeError = native.connect("[::1]:9").unwrap_err();
+            assert!(nativeError.raw_os_error().is_some());
+            assert_eq!(error.raw_os_error(), nativeError.raw_os_error());
+            let rebound = bindUdp(localAddress, Duration::from_secs(1)).await.unwrap();
+            assert_eq!(rebound.local_addr().unwrap(), localAddress);
+        });
+}
