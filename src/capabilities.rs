@@ -156,6 +156,7 @@ pub enum protocolOperation {
     tcp,
     udp,
     asyncTcpUdp,
+    icmpProbe,
     localIpc,
     localUserAdmission,
     windowsLocalServer,
@@ -218,6 +219,7 @@ pub fn getCompiledProtocol(operation: protocolOperation) -> capabilityStatus {
         duplexFraming => cfg!(feature = "framingDuplex"),
         tcp | udp => true,
         asyncTcpUdp => cfg!(feature = "transportAsync"),
+        icmpProbe => cfg!(feature = "icmp"),
         localIpc | localUserAdmission | windowsLocalServer => cfg!(feature = "localIpc"),
         tls => cfg!(feature = "tls"),
         http => cfg!(feature = "http"),
@@ -255,6 +257,13 @@ mod discoveryChecks {
         assert_eq!(classify(false, true), capabilityStatus::featureDisabled);
         assert_eq!(classify(true, false), capabilityStatus::notImplemented);
         assert_eq!(classify(true, true), capabilityStatus::compiled);
+    }
+    #[test]
+    fn icmpDiscoveryDoesNotRequireOpeningNativeSockets() {
+        assert_eq!(
+            getCompiledProtocol(protocolOperation::icmpProbe),
+            classify(cfg!(feature = "icmp"), cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos")))
+        );
     }
     #[test]
     fn windowsServerDiscoveryRetainsPlatformAndFeatureLimits() {

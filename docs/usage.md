@@ -1054,7 +1054,7 @@ Run tests/native/smtp.sh on Linux/macOS or tests/native/smtp.ps1 on Windows for 
 
 ## Discovering inspection and protocol entry points
 
-The dependency-free capabilities module now also exports getCompiledInspection(inspectionOperation) and getCompiledProtocol(protocolOperation). They use the same featureDisabled/notImplemented/compiled statuses as control discovery. Inspection entries cover process inventory, process-scoped sockets, global socket tables, descriptor queries, route lookup, policy rules, next-hop objects, queue disciplines, counters and interface kinds. Protocol entries cover TCP/UDP, async transport, local IPC, TLS, HTTP, WebSocket, QUIC/HTTP3, explicit DNS variants, MQTT3/MQTT5/TLS and SMTP.
+The dependency-free capabilities module now also exports getCompiledInspection(inspectionOperation) and getCompiledProtocol(protocolOperation). They use the same featureDisabled/notImplemented/compiled statuses as control discovery. Inspection entries cover process inventory, process-scoped sockets, global socket tables, descriptor queries, route lookup, policy rules, next-hop objects, queue disciplines, counters and interface kinds. Protocol entries cover TCP/UDP, ICMP echo probes, async transport, local IPC, TLS, HTTP, WebSocket, QUIC/HTTP3, explicit DNS variants, MQTT3/MQTT5/TLS, SMTP and IMAP.
 
 These calls report this crate's compiled features and implemented target adapters, not native permission, installation, connectivity or tested readiness. Feature-disabled takes precedence over missing target implementation. Protocol target qualification currently covers Linux, Windows and macOS; compiled does not claim every protocol feature/property. No trust store, runtime, DLL, socket or service is opened by discovery.
 
@@ -1154,3 +1154,5 @@ Read and validate the server greeting before authenticating; the native API supp
 The convenience connector supports implicit TLS. STARTTLS negotiation and additional native extensions remain caller-managed and unqualified here; do not authenticate over a plaintext native client. Run `sh tests/native/imap.sh` or `tests/native/imap.ps1` for local TLS fixtures using disposable fixture credentials and certificates. No real email account is contacted.
 
 `getCompiledProtocol(protocolOperation::windowsLocalServer)` reports this Windows-only server constructor separately from Unix `localUserAdmission`. A compiled entry point does not certify runtime access, narrow SID policy or action authorization.
+
+`getCompiledProtocol(protocolOperation::icmpProbe)` reports build availability without creating a socket or sending a packet. Native ICMP permissions, datagram/raw fallback and runtime reachability remain separate from this status.
