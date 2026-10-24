@@ -176,6 +176,7 @@ pub enum protocolOperation {
     smtp,
     imap,
     ssh,
+    sftp,
 }
 fn classify(enabled: bool, implemented: bool) -> capabilityStatus {
     if !enabled {
@@ -237,6 +238,7 @@ pub fn getCompiledProtocol(operation: protocolOperation) -> capabilityStatus {
         smtp => cfg!(feature = "smtp"),
         imap => cfg!(feature = "imap"),
         ssh => cfg!(feature = "ssh"),
+        sftp => cfg!(feature = "sftp"),
     };
     let desktop = cfg!(any(
         target_os = "linux",

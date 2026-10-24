@@ -37,3 +37,6 @@ pub mod imap;
 
 #[cfg(feature = "ssh")]
 pub mod ssh;
+
+#[cfg(feature = "sftp")]
+pub mod sftp;
