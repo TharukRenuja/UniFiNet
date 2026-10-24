@@ -1,4 +1,4 @@
-/* Opt-in ETW lifecycle/schema proof; only selected request PID metadata is decoded. */
+/* Opt-in ETW lifecycle/schema proof; only selected network metadata is decoded. */
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <windows.h>
@@ -57,6 +57,8 @@ struct consumerState {
     ULONG expectedSourceAddress, expectedDestinationAddress;
     USHORT expectedSourcePort, expectedDestinationPort;
     ULONGLONG matchedUdpSend, matchedUdpReceive, endpointDecodeErrors;
+    ULONGLONG sendNativeSize, receiveNativeSize, sizeDecodeErrors;
+    ULONG lastSizeDecodeError;
 };
 /* Static lifetime remains valid even on a failed worker join; no borrowed event is retained. */
 static struct consumerState consumer;
@@ -73,8 +75,9 @@ static ULONG readProperty(PEVENT_RECORD event, const WCHAR *name, ULONG expected
     return TdhGetProperty(event, 0, NULL, 1, &property, expectedSize, (PBYTE)value);
 }
 static void countOwnedTuple(PEVENT_RECORD event, struct consumerState *state, UCHAR opcode) {
-    ULONG sourceAddress = 0, destinationAddress = 0, status;
+    ULONG sourceAddress = 0, destinationAddress = 0, status, nativeSize = 0;
     USHORT sourcePort = 0, destinationPort = 0;
+    ULONGLONG *total;
     if (InterlockedCompareExchange(&state->fixtureReady, 0, 0) != 1) return;
     status = readProperty(event, L"saddr", (ULONG)sizeof(sourceAddress), &sourceAddress);
     if (status == ERROR_SUCCESS) status = readProperty(event, L"daddr", (ULONG)sizeof(destinationAddress), &destinationAddress);
@@ -90,6 +93,15 @@ static void countOwnedTuple(PEVENT_RECORD event, struct consumerState *state, UC
         sourcePort != state->expectedSourcePort || destinationPort != state->expectedDestinationPort) return;
     if (opcode == 10) ++state->matchedUdpSend;
     else ++state->matchedUdpReceive;
+    total = opcode == 10 ? &state->sendNativeSize : &state->receiveNativeSize;
+    status = readProperty(event, L"size", (ULONG)sizeof(nativeSize), &nativeSize);
+    if (status == ERROR_SUCCESS && ULLONG_MAX - *total < nativeSize) status = ERROR_ARITHMETIC_OVERFLOW;
+    if (status != ERROR_SUCCESS) {
+        ++state->sizeDecodeErrors;
+        state->lastSizeDecodeError = status;
+        return;
+    }
+    *total += nativeSize; /* Native size-field sum, not application payload or wire-byte normalization. */
 }
 static void countRequestPid(PEVENT_RECORD event, struct consumerState *state) {
     ULONG pid = 0, status;
@@ -339,6 +351,11 @@ cleanup:
             printf("matchedUdpSend=%llu matchedUdpReceive=%llu endpointDecodeErrors=%llu lastEndpointDecodeError=%lu\n",
                 (unsigned long long)consumer.matchedUdpSend, (unsigned long long)consumer.matchedUdpReceive,
                 (unsigned long long)consumer.endpointDecodeErrors, consumer.lastEndpointDecodeError);
+            printf("nativeSizeBasis=windowsUdpIpV2Size sendNativeSize=%llu receiveNativeSize=%llu "
+                "sizeDecodeErrors=%llu lastSizeDecodeError=%lu\n",
+                (unsigned long long)consumer.sendNativeSize, (unsigned long long)consumer.receiveNativeSize,
+                (unsigned long long)consumer.sizeDecodeErrors, consumer.lastSizeDecodeError);
+            if (consumer.sizeDecodeErrors != 0) result = 1;
             if (consumer.matchedUdpSend == 0 || consumer.matchedUdpReceive == 0 || consumer.endpointDecodeErrors != 0) {
                 fputs("Own loopback UDP tuple evidence incomplete\n", stderr);
                 result = 1;

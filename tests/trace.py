@@ -8,6 +8,7 @@ nativeShim = r'''
 #include <string.h>
 #include <wchar.h>
 #include <assert.h>
+#include <limits.h>
 typedef uint8_t UCHAR;
 typedef uint16_t USHORT;
 typedef uint32_t ULONG;
@@ -31,10 +32,12 @@ typedef struct { ULONGLONG PropertyName; ULONG ArrayIndex, Reserved; } PROPERTY_
 #define ULONG_MAX UINT32_MAX
 #define ERROR_SUCCESS 0
 #define ERROR_INVALID_DATA 13
+#define ERROR_ARITHMETIC_OVERFLOW 534
 static ULONG propertySize=4, requestPid=42, sizeError=0, readError=0, queries=0, reads=0;
 static ULONG sourceAddress=0x0100007f, destinationAddress=0x0100007f, endpointReadError=0;
 static USHORT sourcePort=0x1234, destinationPort=0x5678;
 static int endpointSizeWrong=0;
+static ULONG nativeSize=29, nativeSizeBytes=4, nativeSizeReadError=0;
 static ULONG GetCurrentProcessId(void) { return 42; }
 static LONG InterlockedCompareExchange(volatile LONG *value,LONG replacement,LONG expected) {
     LONG previous=*value; if(previous==expected) *value=replacement; return previous;
@@ -42,6 +45,7 @@ static LONG InterlockedCompareExchange(volatile LONG *value,LONG replacement,LON
 static ULONG mockPropertySize(PROPERTY_DATA_DESCRIPTOR *property) {
     const wchar_t *name=(const wchar_t *)(uintptr_t)property->PropertyName;
     if(wcscmp(name,L"PID")==0) return propertySize;
+    if(wcscmp(name,L"size")==0) return nativeSizeBytes;
     if(endpointSizeWrong) return 1;
     if(wcscmp(name,L"saddr")==0 || wcscmp(name,L"daddr")==0) return 4;
     assert(wcscmp(name,L"sport")==0 || wcscmp(name,L"dport")==0);
@@ -59,6 +63,7 @@ static ULONG TdhGetProperty(PEVENT_RECORD event,ULONG contexts,void *context,ULO
     (void)event;assert(contexts==0 && context==0 && count==1 && size==mockPropertySize(property));
     ++reads;
     if(wcscmp(name,L"PID")==0) value=&requestPid;
+    else if(wcscmp(name,L"size")==0) { value=&nativeSize; if(!error) error=nativeSizeReadError; }
     else {
         if(!error) error=endpointReadError;
         if(wcscmp(name,L"saddr")==0) value=&sourceAddress;
@@ -104,9 +109,9 @@ int main(void) {
     state.expectedSourceAddress=sourceAddress;state.expectedDestinationAddress=destinationAddress;
     state.expectedSourcePort=sourcePort;state.expectedDestinationPort=destinationPort;
     state.fixtureReady=1;
-    countRequestPid(&event,&state);assert(state.matchedUdpSend==1);
+    countRequestPid(&event,&state);assert(state.matchedUdpSend==1 && state.sendNativeSize==29);
     event.EventHeader.EventDescriptor.Opcode=11;
-    countRequestPid(&event,&state);assert(state.matchedUdpReceive==1);
+    countRequestPid(&event,&state);assert(state.matchedUdpReceive==1 && state.receiveNativeSize==29);
     ++sourceAddress;
     countRequestPid(&event,&state);assert(state.matchedUdpReceive==1);
     --sourceAddress;++destinationPort;
@@ -117,6 +122,14 @@ int main(void) {
     countRequestPid(&event,&state);assert(state.endpointDecodeErrors==1 && state.lastEndpointDecodeError==5);
     endpointReadError=0;endpointSizeWrong=1;before=reads;
     countRequestPid(&event,&state);assert(reads==before+1 && state.endpointDecodeErrors==2 && state.lastEndpointDecodeError==13);
+    endpointSizeWrong=0;nativeSizeReadError=1168;
+    countRequestPid(&event,&state);assert(state.sizeDecodeErrors==1 && state.lastSizeDecodeError==1168 && state.receiveNativeSize==29);
+    nativeSizeReadError=0;nativeSizeBytes=8;
+    countRequestPid(&event,&state);assert(state.sizeDecodeErrors==2 && state.lastSizeDecodeError==13 && state.receiveNativeSize==29);
+    nativeSizeBytes=4;nativeSize=0;
+    countRequestPid(&event,&state);assert(state.sizeDecodeErrors==2 && state.receiveNativeSize==29);
+    state.receiveNativeSize=ULLONG_MAX-1;nativeSize=2;
+    countRequestPid(&event,&state);assert(state.sizeDecodeErrors==3 && state.lastSizeDecodeError==ERROR_ARITHMETIC_OVERFLOW && state.receiveNativeSize==ULLONG_MAX-1);
     return 0;
 }
 '''
@@ -134,7 +147,7 @@ def main():
         sourcePath.write_text(nativeShim + logic + checks)
         subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", str(sourcePath), "-o", str(executablePath)], check=True, timeout=30)
         subprocess.run([str(executablePath)], check=True, timeout=10)
-    print("PID/tuple selection/error checks passed with mocked TDH; not native Windows proof")
+    print("PID/tuple/native-size checks passed with mocked TDH; not native Windows proof")
 
 
 if __name__ == "__main__":
