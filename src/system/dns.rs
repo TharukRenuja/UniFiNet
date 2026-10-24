@@ -118,3 +118,66 @@ pub fn getDnsConfiguration() -> io::Result<dnsConfiguration> {
         "Configured DNS backend is not implemented for this OS",
     ))
 }
+
+#[cfg(feature = "transportAsync")]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct hostResolution {
+    pub addresses: Vec<SocketAddr>,
+    pub truncated: bool,
+}
+/// Resolves through Tokio's OS resolver on the caller's runtime, preserving order/duplicates.
+/// The deadline bounds waiting, not the underlying blocking OS lookup: native work may
+/// continue after cancellation and allocate its full result before this output limit.
+/// No socket connection, explicit DNS server selection, cache or retry is added.
+#[cfg(feature = "transportAsync")]
+pub async fn resolveHostAsync(
+    host: &str,
+    port: u16,
+    timeout: std::time::Duration,
+    maxAddresses: usize,
+) -> io::Result<hostResolution> {
+    use std::time::Instant;
+    if host.is_empty()
+        || host.len() > 255
+        || host.contains('\0')
+        || !(1..=16384).contains(&maxAddresses)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a bounded host and1..=16384 addresses",
+        ));
+    }
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Resolution deadline must be positive and representable",
+            )
+        })?;
+    let expired = || io::Error::new(io::ErrorKind::TimedOut, "OS resolution deadline expired");
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    let result = tokio::time::timeout_at(
+        tokio::time::Instant::from_std(deadline),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .map_err(|_| expired())?;
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    let mut addresses = result?;
+    let output = addresses.by_ref().take(maxAddresses).collect();
+    let truncated = addresses.next().is_some();
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    Ok(hostResolution {
+        addresses: output,
+        truncated,
+    })
+}

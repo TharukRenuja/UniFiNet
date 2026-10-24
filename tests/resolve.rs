@@ -44,3 +44,40 @@ fn originalEngineExportsStillComposeWithNewModules() {
             oldPath;
     }
 }
+
+#[cfg(feature = "transportAsync")]
+#[test]
+fn asynchronousOsResolutionHasExplicitBounds() {
+    use std::time::Duration;
+    use unifinet::system::dns::resolveHostAsync;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for host in ["127.0.0.1", "::1"] {
+                let expected = resolveHost(host, 443).unwrap();
+                let result = resolveHostAsync(host, 443, Duration::from_secs(1), 1)
+                    .await
+                    .unwrap();
+                assert_eq!(result.addresses, expected);
+                assert!(!result.truncated);
+            }
+            for (host, timeout, limit) in [
+                ("", Duration::from_secs(1), 1),
+                ("bad\0host", Duration::from_secs(1), 1),
+                ("127.0.0.1", Duration::ZERO, 1),
+                ("127.0.0.1", Duration::MAX, 1),
+                ("127.0.0.1", Duration::from_secs(1), 0),
+                ("127.0.0.1", Duration::from_secs(1), 16385),
+            ] {
+                assert_eq!(
+                    resolveHostAsync(host, 443, timeout, limit)
+                        .await
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::InvalidInput
+                );
+            }
+        });
+}
