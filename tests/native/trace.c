@@ -52,29 +52,54 @@ struct consumerState {
     ULONG schemaCount;
     ULONGLONG schemaOverflowEvents;
     ULONGLONG ownUdpSendRequests, ownUdpReceiveRequests, unsupportedUdpEvents, pidDecodeErrors;
-    ULONG lastPidDecodeError;
+    ULONG lastPidDecodeError, lastEndpointDecodeError;
+    volatile LONG fixtureReady;
+    ULONG expectedSourceAddress, expectedDestinationAddress;
+    USHORT expectedSourcePort, expectedDestinationPort;
+    ULONGLONG matchedUdpSend, matchedUdpReceive, endpointDecodeErrors;
 };
 /* Static lifetime remains valid even on a failed worker join; no borrowed event is retained. */
 static struct consumerState consumer;
 static const GUID udpProvider = {0xbf3a50c5, 0xa9c9, 0x4988, {0xa0, 0x05, 0x2d, 0xf0, 0xb7, 0xc8, 0x0f, 0x80}};
-static void countRequestPid(PEVENT_RECORD event, struct consumerState *state) {
+static ULONG readProperty(PEVENT_RECORD event, const WCHAR *name, ULONG expectedSize, void *value) {
     PROPERTY_DATA_DESCRIPTOR property;
-    ULONG size = 0, pid = 0, status;
+    ULONG size = 0, status;
+    ZeroMemory(&property, sizeof(property));
+    property.PropertyName = (ULONGLONG)(ULONG_PTR)name;
+    property.ArrayIndex = ULONG_MAX;
+    status = TdhGetPropertySize(event, 0, NULL, 1, &property, &size);
+    if (status != ERROR_SUCCESS) return status;
+    if (size != expectedSize) return ERROR_INVALID_DATA;
+    return TdhGetProperty(event, 0, NULL, 1, &property, expectedSize, (PBYTE)value);
+}
+static void countOwnedTuple(PEVENT_RECORD event, struct consumerState *state, UCHAR opcode) {
+    ULONG sourceAddress = 0, destinationAddress = 0, status;
+    USHORT sourcePort = 0, destinationPort = 0;
+    if (InterlockedCompareExchange(&state->fixtureReady, 0, 0) != 1) return;
+    status = readProperty(event, L"saddr", (ULONG)sizeof(sourceAddress), &sourceAddress);
+    if (status == ERROR_SUCCESS) status = readProperty(event, L"daddr", (ULONG)sizeof(destinationAddress), &destinationAddress);
+    if (status == ERROR_SUCCESS) status = readProperty(event, L"sport", (ULONG)sizeof(sourcePort), &sourcePort);
+    if (status == ERROR_SUCCESS) status = readProperty(event, L"dport", (ULONG)sizeof(destinationPort), &destinationPort);
+    if (status != ERROR_SUCCESS) {
+        ++state->endpointDecodeErrors;
+        state->lastEndpointDecodeError = status;
+        return;
+    }
+    /* Compare raw native network-order scalars; no guessed byte swap or address normalization. */
+    if (sourceAddress != state->expectedSourceAddress || destinationAddress != state->expectedDestinationAddress ||
+        sourcePort != state->expectedSourcePort || destinationPort != state->expectedDestinationPort) return;
+    if (opcode == 10) ++state->matchedUdpSend;
+    else ++state->matchedUdpReceive;
+}
+static void countRequestPid(PEVENT_RECORD event, struct consumerState *state) {
+    ULONG pid = 0, status;
     UCHAR opcode = event->EventHeader.EventDescriptor.Opcode;
     if (!IsEqualGUID(&event->EventHeader.ProviderId, &udpProvider)) return;
     if (event->EventHeader.EventDescriptor.Version != 2 || (opcode != 10 && opcode != 11)) {
         ++state->unsupportedUdpEvents;
         return;
     }
-    ZeroMemory(&property, sizeof(property));
-    property.PropertyName = (ULONGLONG)(ULONG_PTR)L"PID";
-    property.ArrayIndex = ULONG_MAX;
-    status = TdhGetPropertySize(event, 0, NULL, 1, &property, &size);
-    if (status == ERROR_SUCCESS) {
-        status = size == sizeof(pid)
-            ? TdhGetProperty(event, 0, NULL, 1, &property, (ULONG)sizeof(pid), (PBYTE)&pid)
-            : ERROR_INVALID_DATA;
-    }
+    status = readProperty(event, L"PID", (ULONG)sizeof(pid), &pid);
     if (status != ERROR_SUCCESS) {
         ++state->pidDecodeErrors;
         state->lastPidDecodeError = status;
@@ -84,6 +109,7 @@ static void countRequestPid(PEVENT_RECORD event, struct consumerState *state) {
     if (pid != GetCurrentProcessId()) return;
     if (opcode == 10) ++state->ownUdpSendRequests;
     else ++state->ownUdpReceiveRequests;
+    countOwnedTuple(event, state, opcode);
 }
 static void WINAPI onEvent(PEVENT_RECORD event) {
     struct consumerState *state = (struct consumerState *)event->UserContext;
@@ -191,6 +217,11 @@ static int loopbackWorkload(void) {
     if (getsockname(receiver, (struct sockaddr *)&address, &length) == SOCKET_ERROR) goto nativeFailure;
     length = (int)sizeof(expected);
     if (getsockname(sender, (struct sockaddr *)&expected, &length) == SOCKET_ERROR) goto nativeFailure;
+    consumer.expectedSourceAddress = expected.sin_addr.s_addr;
+    consumer.expectedDestinationAddress = address.sin_addr.s_addr;
+    consumer.expectedSourcePort = expected.sin_port;
+    consumer.expectedDestinationPort = address.sin_port;
+    InterlockedExchange(&consumer.fixtureReady, 1); /* Publish once before traffic; callback acquires it. */
     if (setsockopt(receiver, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, (int)sizeof(timeout)) == SOCKET_ERROR ||
         setsockopt(sender, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, (int)sizeof(timeout)) == SOCKET_ERROR ||
         connect(sender, (const struct sockaddr *)&address, (int)sizeof(address)) == SOCKET_ERROR ||
@@ -305,6 +336,13 @@ cleanup:
                 (unsigned long long)consumer.ownUdpReceiveRequests,
                 (unsigned long long)consumer.unsupportedUdpEvents,
                 (unsigned long long)consumer.pidDecodeErrors, consumer.lastPidDecodeError);
+            printf("matchedUdpSend=%llu matchedUdpReceive=%llu endpointDecodeErrors=%llu lastEndpointDecodeError=%lu\n",
+                (unsigned long long)consumer.matchedUdpSend, (unsigned long long)consumer.matchedUdpReceive,
+                (unsigned long long)consumer.endpointDecodeErrors, consumer.lastEndpointDecodeError);
+            if (consumer.matchedUdpSend == 0 || consumer.matchedUdpReceive == 0 || consumer.endpointDecodeErrors != 0) {
+                fputs("Own loopback UDP tuple evidence incomplete\n", stderr);
+                result = 1;
+            }
             if (consumer.ownUdpSendRequests == 0 || consumer.ownUdpReceiveRequests == 0 ||
                 consumer.pidDecodeErrors != 0) {
                 fputs("Own-process UDP request PID evidence incomplete\n", stderr);

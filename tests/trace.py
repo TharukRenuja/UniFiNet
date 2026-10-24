@@ -16,6 +16,7 @@ typedef uint64_t ULONGLONG;
 typedef uintptr_t ULONG_PTR;
 typedef uint64_t TRACEHANDLE;
 typedef unsigned char *PBYTE;
+typedef wchar_t WCHAR;
 typedef struct { uint32_t Data1; uint16_t Data2, Data3; uint8_t Data4[8]; } GUID;
 typedef struct { USHORT Id; UCHAR Version, Opcode; } descriptor;
 typedef struct { GUID ProviderId; descriptor EventDescriptor; USHORT Flags; ULONG ProcessId; } header;
@@ -31,16 +32,42 @@ typedef struct { ULONGLONG PropertyName; ULONG ArrayIndex, Reserved; } PROPERTY_
 #define ERROR_SUCCESS 0
 #define ERROR_INVALID_DATA 13
 static ULONG propertySize=4, requestPid=42, sizeError=0, readError=0, queries=0, reads=0;
+static ULONG sourceAddress=0x0100007f, destinationAddress=0x0100007f, endpointReadError=0;
+static USHORT sourcePort=0x1234, destinationPort=0x5678;
+static int endpointSizeWrong=0;
 static ULONG GetCurrentProcessId(void) { return 42; }
+static LONG InterlockedCompareExchange(volatile LONG *value,LONG replacement,LONG expected) {
+    LONG previous=*value; if(previous==expected) *value=replacement; return previous;
+}
+static ULONG mockPropertySize(PROPERTY_DATA_DESCRIPTOR *property) {
+    const wchar_t *name=(const wchar_t *)(uintptr_t)property->PropertyName;
+    if(wcscmp(name,L"PID")==0) return propertySize;
+    if(endpointSizeWrong) return 1;
+    if(wcscmp(name,L"saddr")==0 || wcscmp(name,L"daddr")==0) return 4;
+    assert(wcscmp(name,L"sport")==0 || wcscmp(name,L"dport")==0);
+    return 2;
+}
 static ULONG TdhGetPropertySize(PEVENT_RECORD event,ULONG contexts,void *context,ULONG count,PROPERTY_DATA_DESCRIPTOR *property,ULONG *size) {
     (void)event; assert(contexts==0 && context==0 && count==1);
     assert(property->ArrayIndex==UINT32_MAX && property->Reserved==0);
-    assert(wcscmp((const wchar_t *)(uintptr_t)property->PropertyName,L"PID")==0);
-    ++queries; *size=propertySize; return sizeError;
+    ++queries; *size=mockPropertySize(property); return sizeError;
 }
 static ULONG TdhGetProperty(PEVENT_RECORD event,ULONG contexts,void *context,ULONG count,PROPERTY_DATA_DESCRIPTOR *property,ULONG size,PBYTE bytes) {
-    (void)event;(void)property;assert(contexts==0 && context==0 && count==1 && size==4);
-    ++reads; if(!readError) memcpy(bytes,&requestPid,4); return readError;
+    const wchar_t *name=(const wchar_t *)(uintptr_t)property->PropertyName;
+    const void *value=0;
+    ULONG error=readError;
+    (void)event;assert(contexts==0 && context==0 && count==1 && size==mockPropertySize(property));
+    ++reads;
+    if(wcscmp(name,L"PID")==0) value=&requestPid;
+    else {
+        if(!error) error=endpointReadError;
+        if(wcscmp(name,L"saddr")==0) value=&sourceAddress;
+        else if(wcscmp(name,L"daddr")==0) value=&destinationAddress;
+        else if(wcscmp(name,L"sport")==0) value=&sourcePort;
+        else { assert(wcscmp(name,L"dport")==0); value=&destinationPort; }
+    }
+    if(!error) memcpy(bytes,value,size);
+    return error;
 }
 '''
 
@@ -68,6 +95,28 @@ int main(void) {
     countRequestPid(&event,&state);assert(queries==before && state.unsupportedUdpEvents==2);
     event.EventHeader.ProviderId.Data1=0;
     countRequestPid(&event,&state);assert(queries==before && state.unsupportedUdpEvents==2);
+    ZeroMemory(&state,sizeof(state));
+    requestPid=42;propertySize=4;sizeError=0;readError=0;
+    event.EventHeader.ProviderId=udpProvider;event.EventHeader.EventDescriptor.Version=2;
+    event.EventHeader.EventDescriptor.Opcode=10;
+    before=queries;countRequestPid(&event,&state);
+    assert(queries==before+1 && state.matchedUdpSend==0);
+    state.expectedSourceAddress=sourceAddress;state.expectedDestinationAddress=destinationAddress;
+    state.expectedSourcePort=sourcePort;state.expectedDestinationPort=destinationPort;
+    state.fixtureReady=1;
+    countRequestPid(&event,&state);assert(state.matchedUdpSend==1);
+    event.EventHeader.EventDescriptor.Opcode=11;
+    countRequestPid(&event,&state);assert(state.matchedUdpReceive==1);
+    ++sourceAddress;
+    countRequestPid(&event,&state);assert(state.matchedUdpReceive==1);
+    --sourceAddress;++destinationPort;
+    countRequestPid(&event,&state);assert(state.matchedUdpReceive==1);
+    --destinationPort;requestPid=77;before=queries;
+    countRequestPid(&event,&state);assert(queries==before+1 && state.matchedUdpReceive==1);
+    requestPid=42;endpointReadError=5;
+    countRequestPid(&event,&state);assert(state.endpointDecodeErrors==1 && state.lastEndpointDecodeError==5);
+    endpointReadError=0;endpointSizeWrong=1;before=reads;
+    countRequestPid(&event,&state);assert(reads==before+1 && state.endpointDecodeErrors==2 && state.lastEndpointDecodeError==13);
     return 0;
 }
 '''
@@ -85,7 +134,7 @@ def main():
         sourcePath.write_text(nativeShim + logic + checks)
         subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", str(sourcePath), "-o", str(executablePath)], check=True, timeout=30)
         subprocess.run([str(executablePath)], check=True, timeout=10)
-    print("Request-PID selection/error checks passed with mocked TDH; not native Windows proof")
+    print("PID/tuple selection/error checks passed with mocked TDH; not native Windows proof")
 
 
 if __name__ == "__main__":
