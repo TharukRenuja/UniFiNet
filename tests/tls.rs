@@ -285,3 +285,61 @@ fn serverRetainsRequiredClientCertificatePolicy() {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     });
 }
+
+#[test]
+fn callerStreamUpgradeAuthenticatesNameAndOwnsFailure() {
+    runtime().block_on(async {
+        for name in ["localhost", "wrong.example"] {
+            let (client, server) = tokio::io::duplex(8192);
+            let accepted = name == "localhost";
+            let peer = tokio::spawn(async move {
+                let result = tokio_rustls::TlsAcceptor::from(Arc::new(serverConfig()))
+                    .accept(server)
+                    .await;
+                if !accepted {
+                    assert!(result.is_err());
+                    return;
+                }
+                let mut stream = result.unwrap();
+                stream.write_all(b"ready").await.unwrap();
+                let mut byte = [0];
+                assert_eq!(stream.read(&mut byte).await.unwrap(), 0);
+            });
+            tokio::time::timeout(Duration::from_secs(3), async {
+                let result = tls::upgradeTls(
+                    client,
+                    name,
+                    Arc::new(clientConfig()),
+                    Duration::from_secs(2),
+                )
+                .await;
+                if accepted {
+                    let mut stream = result.unwrap();
+                    let mut bytes = [0; 5];
+                    stream.read_exact(&mut bytes).await.unwrap();
+                    assert_eq!(&bytes, b"ready");
+                    stream.shutdown().await.unwrap();
+                } else {
+                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+                }
+                peer.await.unwrap();
+            })
+            .await
+            .unwrap();
+        }
+        let (client, mut peer) = tokio::io::duplex(8);
+        assert_eq!(
+            tls::upgradeTls(
+                client,
+                "localhost",
+                Arc::new(clientConfig()),
+                Duration::ZERO
+            )
+            .await
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+    });
+}

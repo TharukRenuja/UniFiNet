@@ -43,6 +43,30 @@ pub async fn connectTls(
     config: Arc<ClientConfig>,
     timeout: Duration,
 ) -> io::Result<TlsStream<TcpStream>> {
+    clientHandshake(TcpStream::connect(address), serverName, config, timeout).await
+}
+/// Upgrades an owned connected async stream after caller-verified protocol negotiation.
+/// Does not send STARTTLS or validate its negotiation. Preserve unread bytes by passing
+/// the full buffered transport; require successful TLS before credentials. No plaintext fallback.
+/// The positive cooperative deadline covers this handshake only; later I/O needs bounds.
+/// Invalid input, failure or cancellation drops the transport value. Shared/borrowed native
+/// handles may remain open elsewhere. Caller-supplied TLS config owns verification policy.
+#[allow(non_camel_case_types)]
+pub async fn upgradeTls<stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    transport: stream,
+    serverName: &str,
+    config: Arc<ClientConfig>,
+    timeout: Duration,
+) -> io::Result<TlsStream<stream>> {
+    clientHandshake(async { Ok(transport) }, serverName, config, timeout).await
+}
+#[allow(non_camel_case_types)]
+async fn clientHandshake<stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    transport: impl std::future::Future<Output = io::Result<stream>>,
+    serverName: &str,
+    config: Arc<ClientConfig>,
+    timeout: Duration,
+) -> io::Result<TlsStream<stream>> {
     let started = Instant::now();
     if timeout.is_zero() || serverName.is_empty() || serverName.len() > 255 {
         return Err(io::Error::new(
@@ -62,7 +86,7 @@ pub async fn connectTls(
         return Err(expired());
     }
     let stream = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
-        let socket = TcpStream::connect(address).await?;
+        let socket = transport.await?;
         TlsConnector::from(config).connect(name, socket).await
     })
     .await
