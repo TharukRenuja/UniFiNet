@@ -30,17 +30,18 @@ fn address(
 }
 fn decode(
     sampleIndex: u64,
-    isUdp: bool,
+    protocol: Option<socketProtocol>,
     version: u8,
     opcode: u8,
     mut read: impl FnMut(&str, &mut [u8]) -> io::Result<()>,
 ) -> io::Result<decodedFlowEvent> {
-    if !isUdp || version != 2 || !matches!(opcode, 10 | 11 | 26 | 27) {
+    if protocol.is_none() || version != 2 || !matches!(opcode, 10 | 11 | 26 | 27) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Unsupported Windows UDP event schema",
+            "Unsupported Windows network event schema",
         ));
     }
+    let protocol = protocol.unwrap();
     let ipv6 = matches!(opcode, 26 | 27);
     let processId = u32::from_ne_bytes(scalar("PID", &mut read)?);
     let source = socketEndpoint {
@@ -60,7 +61,11 @@ fn decode(
         (destination, source, 0, size)
     };
     Ok(decodedFlowEvent {
-        byteBasis: "windowsUdpIpV2Size",
+        byteBasis: if protocol == socketProtocol::tcp {
+            "windowsTcpIpV2Size"
+        } else {
+            "windowsUdpIpV2Size"
+        },
         flow: flowSample {
             sampleIndex,
             nativeSocketCookie: None,
@@ -69,7 +74,7 @@ fn decode(
             } else {
                 addressFamily::ipv4
             },
-            protocol: socketProtocol::udp,
+            protocol,
             localEndpoint,
             remoteEndpoint,
             sentBytes,
@@ -93,21 +98,49 @@ pub unsafe fn decodeWindowsUdpEvent(
     event: &crate::observe::traffic::nativeWindowsEvent,
     sampleIndex: u64,
 ) -> io::Result<decodedFlowEvent> {
+    unsafe { decodeNative(event, sampleIndex, false) }
+}
+/// Copies supported TcpIp v2 IPv4/IPv6 send/receive metadata into an owned event delta.
+/// Retransmit, copy and connection lifecycle events are rejected; no process start is inferred.
+/// # Safety
+/// For supported schemas, event pointers must remain valid for TDH reads throughout this call.
+/// Unsupported headers do not inspect payload pointers. No event buffers are retained.
+#[cfg(windows)]
+pub unsafe fn decodeWindowsTcpEvent(
+    event: &crate::observe::traffic::nativeWindowsEvent,
+    sampleIndex: u64,
+) -> io::Result<decodedFlowEvent> {
+    unsafe { decodeNative(event, sampleIndex, true) }
+}
+#[cfg(windows)]
+unsafe fn decodeNative(
+    event: &crate::observe::traffic::nativeWindowsEvent,
+    sampleIndex: u64,
+    tcp: bool,
+) -> io::Result<decodedFlowEvent> {
     use windows_sys::{
         Win32::System::Diagnostics::Etw::{
             PROPERTY_DATA_DESCRIPTOR, TdhGetProperty, TdhGetPropertySize,
         },
         core::GUID,
     };
-    let provider = GUID::from_u128(0xbf3a50c5_a9c9_4988_a005_2df0b7c80f80);
+    let provider = GUID::from_u128(if tcp {
+        0x9a280ac0_c8e0_11d1_84e2_00c04fb998a2
+    } else {
+        0xbf3a50c5_a9c9_4988_a005_2df0b7c80f80
+    });
     let actual = &event.EventHeader.ProviderId;
-    let isUdp = actual.data1 == provider.data1
+    let matchesProvider = actual.data1 == provider.data1
         && actual.data2 == provider.data2
         && actual.data3 == provider.data3
         && actual.data4 == provider.data4;
     decode(
         sampleIndex,
-        isUdp,
+        matchesProvider.then_some(if tcp {
+            socketProtocol::tcp
+        } else {
+            socketProtocol::udp
+        }),
         event.EventHeader.EventDescriptor.Version,
         event.EventHeader.EventDescriptor.Opcode,
         |name, output| {
@@ -126,7 +159,7 @@ pub unsafe fn decodeWindowsUdpEvent(
             if size as usize != output.len() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Windows UDP property size mismatch",
+                    "Windows network property size mismatch",
                 ));
             }
             let status = unsafe {
@@ -185,8 +218,8 @@ mod checks {
     }
     #[test]
     fn eventDirectionsAndNativeBasisRemainExplicit() {
-        let send = decode(7, true, 2, 10, fixture).unwrap();
-        let receive = decode(8, true, 2, 11, fixture).unwrap();
+        let send = decode(7, Some(socketProtocol::udp), 2, 10, fixture).unwrap();
+        let receive = decode(8, Some(socketProtocol::udp), 2, 11, fixture).unwrap();
         assert_eq!(send.flow.localEndpoint, receive.flow.remoteEndpoint);
         assert_eq!(send.flow.remoteEndpoint, receive.flow.localEndpoint);
         assert_eq!(send.flow.localEndpoint.address.to_string(), "192.0.2.1");
@@ -220,8 +253,8 @@ mod checks {
             }
             Ok(())
         };
-        let send = decode(9, true, 2, 26, read).unwrap();
-        let receive = decode(10, true, 2, 27, read).unwrap();
+        let send = decode(9, Some(socketProtocol::udp), 2, 26, read).unwrap();
+        let receive = decode(10, Some(socketProtocol::udp), 2, 27, read).unwrap();
         assert_eq!(send.flow.family, addressFamily::ipv6);
         assert_eq!(send.flow.localEndpoint.address, IpAddr::V6(source));
         assert_eq!(send.flow.remoteEndpoint.address, IpAddr::V6(destination));
@@ -234,10 +267,43 @@ mod checks {
         assert!(!format!("{send:?}").contains("fe80"));
     }
     #[test]
-    fn unsupportedSchemaNeverReadsAndNativeErrorsRemainVisible() {
-        for (provider, version, opcode) in [(false, 2, 10), (true, 1, 10), (true, 2, 17)] {
+    fn tcpOnlyDecodesTransferEventsWithItsOwnBasis() {
+        for opcode in [10, 11, 26, 27] {
+            let record = decode(1, Some(socketProtocol::tcp), 2, opcode, |name, output| {
+                if output.len() == 16 && matches!(name, "saddr" | "daddr") {
+                    let address: Ipv6Addr = if name == "saddr" {
+                        "2001:db8::1"
+                    } else {
+                        "2001:db8::2"
+                    }
+                    .parse()
+                    .unwrap();
+                    output.copy_from_slice(&address.octets());
+                    Ok(())
+                } else {
+                    fixture(name, output)
+                }
+            })
+            .unwrap();
+            assert_eq!(record.flow.protocol, socketProtocol::tcp);
+            assert_eq!(record.byteBasis, "windowsTcpIpV2Size");
+            let sending = matches!(opcode, 10 | 26);
             assert_eq!(
-                decode(0, provider, version, opcode, |_, _| panic!(
+                (record.flow.sentBytes, record.flow.receivedBytes),
+                if sending { (29, 0) } else { (0, 29) }
+            );
+            assert_eq!(
+                record.flow.family,
+                if opcode >= 26 {
+                    addressFamily::ipv6
+                } else {
+                    addressFamily::ipv4
+                }
+            );
+        }
+        for opcode in [12, 13, 14, 15, 16, 18, 28, 29, 30, 31, 32, 34] {
+            assert_eq!(
+                decode(0, Some(socketProtocol::tcp), 2, opcode, |_, _| panic!(
                     "unexpected read"
                 ))
                 .unwrap_err()
@@ -245,8 +311,25 @@ mod checks {
                 io::ErrorKind::Unsupported
             );
         }
+    }
+    #[test]
+    fn unsupportedSchemaNeverReadsAndNativeErrorsRemainVisible() {
+        for (provider, version, opcode) in [(false, 2u8, 10u8), (true, 1, 10), (true, 2, 17)] {
+            assert_eq!(
+                decode(
+                    0,
+                    provider.then_some(socketProtocol::udp),
+                    version,
+                    opcode,
+                    |_, _| panic!("unexpected read")
+                )
+                .unwrap_err()
+                .kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
         for failed in ["PID", "saddr", "sport", "daddr", "dport", "size"] {
-            let error = decode(0, true, 2, 10, |name, output| {
+            let error = decode(0, Some(socketProtocol::udp), 2, 10, |name, output| {
                 if name == failed {
                     Err(io::Error::from_raw_os_error(5))
                 } else {
@@ -256,7 +339,7 @@ mod checks {
             .unwrap_err();
             assert_eq!(error.raw_os_error(), Some(5));
         }
-        let zero = decode(0, true, 2, 10, |name, output| {
+        let zero = decode(0, Some(socketProtocol::udp), 2, 10, |name, output| {
             if matches!(name, "PID" | "size") {
                 output.fill(0);
                 Ok(())

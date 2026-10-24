@@ -368,6 +368,6 @@ pub struct decodedFlowEvent {
     pub byteBasis: &'static str,
 }
 #[cfg(windows)]
-pub use crate::platform::windows::observe::decodeWindowsUdpEvent;
+pub use crate::platform::windows::observe::{decodeWindowsTcpEvent, decodeWindowsUdpEvent};
 #[cfg(windows)]
 pub use windows_sys::Win32::System::Diagnostics::Etw::EVENT_RECORD as nativeWindowsEvent;
