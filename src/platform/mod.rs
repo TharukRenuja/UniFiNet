@@ -26,6 +26,7 @@
 pub(crate) mod linux;
 #[cfg(all(
     any(
+        feature = "macosFilter",
         feature = "tcpInfo",
         feature = "tunnel",
         feature = "interfaceControl",
@@ -201,3 +202,7 @@ mod packetWait;
 
 #[cfg(feature = "tcpInfo")]
 mod tcp;
+
+#[cfg(all(test, feature = "macosFilter", not(target_os = "macos")))]
+#[path = "macos/filter.rs"]
+mod macosFilterChecks;

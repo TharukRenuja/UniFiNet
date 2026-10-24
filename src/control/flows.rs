@@ -98,3 +98,21 @@ fn contains(rule: &subnetBlock, address: IpAddr) -> bool {
         _ => false,
     }
 }
+
+#[cfg(all(feature = "macosFilter", target_os = "macos"))]
+pub use objc2_network_extension::{NEFilterFlow, NEFilterNewFlowVerdict};
+/// Evaluates a native macOS10.15+ provider callback flow using bounded scalar metadata.
+/// No DNS, app-token export, provider registration or policy installation. Nil/non-numeric/
+/// unsupported endpoint evidence remains insufficient; legacy endpoint API is used for older OSes.
+#[cfg(all(feature = "macosFilter", target_os = "macos"))]
+pub fn evaluateMacosFlow(policy: &flowPolicy, flow: &NEFilterFlow) -> flowPolicyResult {
+    crate::platform::macos::filter::evaluate(policy, flow)
+}
+/// Converts only definite allow/block decisions. None requires the host's explicit native
+/// deferral/out-of-scope policy; it must never be silently treated as an allow verdict.
+#[cfg(all(feature = "macosFilter", target_os = "macos"))]
+pub fn macosFlowVerdict(
+    result: &flowPolicyResult,
+) -> Option<objc2::rc::Retained<NEFilterNewFlowVerdict>> {
+    crate::platform::macos::filter::verdict(result)
+}

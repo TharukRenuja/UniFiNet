@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+macosFilter = ["firewall", "dep:objc2-network-extension", "dep:objc2", "dep:objc2-foundation"]
 ftps = ["dep:suppaftp", "tls"]
 sftp = ["ssh", "dep:russh-sftp"]
 ssh = ["dep:russh", "dep:tokio", "tokio/io-util"]
@@ -134,6 +135,7 @@ required-features = ["systemDns"]
 windows-sys = { version = "=0.61.2", optional = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2-network-extension = { version = "=0.3.2", optional = true, default-features = false, features = ["std"] }
 objc2-core-location = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "CLLocationManager"] }
 objc2-foundation = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "NSData", "NSString", "NSEnumerator"] }
 objc2 = { version = "=0.6.5", optional = true, default-features = false, features = ["std"] }

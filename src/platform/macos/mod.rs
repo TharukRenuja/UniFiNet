@@ -88,3 +88,6 @@ pub(crate) use processSockets::listProcessSockets;
 
 #[cfg(feature = "tcpInfo")]
 pub(crate) mod tcp;
+
+#[cfg(feature = "macosFilter")]
+pub(crate) mod filter;
