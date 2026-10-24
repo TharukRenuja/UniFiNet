@@ -133,6 +133,15 @@ fn mandatoryTlsPrivateProtectionAndNoAutomaticLogin() {
                 .await;
                 if mode == 0 {
                     let mut client = result.unwrap();
+                    for injected in [
+                        "fixture\r\nDELE victim",
+                        "fixture\nDELE victim",
+                        "fixture\rDELE victim",
+                    ] {
+                        assert!(client.login(injected, "disposable").await.is_err());
+                        assert!(client.cwd(injected).await.is_err());
+                    }
+                    // The fixture expects NOOP next: rejected arguments must emit no command.
                     client.noop().await.unwrap();
                     client.quit().await.unwrap();
                 } else {
