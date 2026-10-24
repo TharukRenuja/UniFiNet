@@ -378,3 +378,9 @@ pub use windows_sys::Win32::System::Diagnostics::Etw::EVENT_RECORD as nativeWind
 pub use crate::platform::windows::trace::{
     startWindowsTrace, windowsTraceController, windowsTraceStatus,
 };
+
+#[cfg(windows)]
+pub use crate::platform::windows::consumer::{
+    openWindowsTraceConsumer, windowsTraceCancellation, windowsTraceClose, windowsTraceCompletion,
+    windowsTraceConsumer,
+};

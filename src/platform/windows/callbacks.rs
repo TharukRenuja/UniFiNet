@@ -1,0 +1,150 @@
+//! Owned callback state; no borrowed native event is retained.
+#![allow(non_snake_case, non_camel_case_types)]
+use crate::observe::traffic::decodedFlowEvent;
+use std::{
+    io,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+struct state {
+    handler: Box<dyn FnMut(io::Result<decodedFlowEvent>) -> bool + Send>,
+    delivered: u64,
+    stopped: bool,
+    panicked: bool,
+    exhausted: bool,
+}
+pub(super) struct context {
+    inner: Mutex<state>,
+    failed: AtomicBool,
+}
+impl context {
+    pub(super) fn new(
+        handler: impl FnMut(io::Result<decodedFlowEvent>) -> bool + Send + 'static,
+    ) -> Self {
+        Self {
+            inner: Mutex::new(state {
+                handler: Box::new(handler),
+                delivered: 0,
+                stopped: false,
+                panicked: false,
+                exhausted: false,
+            }),
+            failed: AtomicBool::new(false),
+        }
+    }
+    pub(super) fn deliver(&self, decode: impl FnOnce(u64) -> io::Result<decodedFlowEvent>) {
+        let Ok(mut inner) = self.inner.try_lock() else {
+            self.failed.store(true, Ordering::SeqCst);
+            return;
+        };
+        if inner.stopped || self.failed.load(Ordering::SeqCst) {
+            return;
+        }
+        let index = inner.delivered;
+        let Some(next) = index.checked_add(1) else {
+            inner.exhausted = true;
+            inner.stopped = true;
+            return;
+        };
+        inner.delivered = next;
+        let outcome = catch_unwind(AssertUnwindSafe(|| (inner.handler)(decode(index))));
+        match outcome {
+            Ok(true) => (),
+            Ok(false) => inner.stopped = true,
+            Err(payload) => {
+                // A custom panic payload destructor could itself unwind across the native ABI.
+                std::mem::forget(payload);
+                inner.panicked = true;
+                inner.stopped = true;
+            }
+        }
+    }
+    pub(super) fn canContinue(&self) -> bool {
+        if self.failed.load(Ordering::SeqCst) {
+            return false;
+        }
+        match self.inner.try_lock() {
+            Ok(inner) => !inner.stopped,
+            Err(_) => {
+                self.failed.store(true, Ordering::SeqCst);
+                false
+            }
+        }
+    }
+    /// Call only after native processing returns and callbacks have quiesced.
+    pub(super) fn finish(&self) -> io::Result<(u64, bool)> {
+        if self.failed.load(Ordering::SeqCst) {
+            return Err(io::Error::other(
+                "Windows trace callback synchronization failed",
+            ));
+        }
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| io::Error::other("Windows trace callback state is poisoned"))?;
+        if inner.panicked {
+            return Err(io::Error::other("Windows trace callback panicked"));
+        }
+        if inner.exhausted {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Windows trace sequence exhausted",
+            ));
+        }
+        Ok((inner.delivered, inner.stopped))
+    }
+}
+#[cfg(test)]
+mod checks {
+    use super::*;
+    use std::sync::Arc;
+    #[test]
+    fn stopPreservesSequenceAndSuppressesFurtherDelivery() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let captured = seen.clone();
+        let state = context::new(move |event| {
+            assert_eq!(event.unwrap_err().raw_os_error(), Some(5));
+            captured.lock().unwrap().push(());
+            false
+        });
+        state.deliver(|index| {
+            assert_eq!(index, 0);
+            Err(io::Error::from_raw_os_error(5))
+        });
+        state.deliver(|_| panic!("delivery after stop"));
+        assert!(!state.canContinue());
+        assert_eq!(state.finish().unwrap(), (1, true));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+    #[test]
+    fn panicAndSequenceExhaustionAreTerminalWithoutUnwind() {
+        let state = context::new(|_| panic!("private panic payload"));
+        state.deliver(|_| Err(io::Error::other("fixture")));
+        assert!(!state.canContinue());
+        let error = state.finish().unwrap_err();
+        assert!(!error.to_string().contains("private panic payload"));
+        let decoding = context::new(|_| panic!("decoder panic must not reach handler"));
+        decoding.deliver(|_| panic!("decoder failure"));
+        assert!(!decoding.canContinue());
+        assert!(decoding.finish().is_err());
+        let state = context::new(|_| panic!("exhausted handler must not run"));
+        state.inner.lock().unwrap().delivered = u64::MAX;
+        state.deliver(|_| panic!("exhausted decoder must not run"));
+        assert_eq!(
+            state.finish().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+    #[test]
+    fn concurrentOrReentrantDeliveryIsVisibleRatherThanBlocking() {
+        let state = context::new(|_| true);
+        let guard = state.inner.lock().unwrap();
+        state.deliver(|_| panic!("contended decoder must not run"));
+        drop(guard);
+        assert!(!state.canContinue());
+        assert!(state.finish().is_err());
+    }
+}

@@ -211,3 +211,7 @@ mod macosFilterChecks;
 #[cfg(all(test, feature = "trafficObserve", not(windows)))]
 #[path = "windows/observe.rs"]
 mod windowsObserveChecks;
+
+#[cfg(all(test, feature = "trafficObserve", not(windows)))]
+#[path = "windows/callbacks.rs"]
+mod windowsCallbackChecks;
