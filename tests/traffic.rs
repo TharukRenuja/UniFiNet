@@ -63,7 +63,7 @@ fn unsupportedNativeCollectionIsExplicit() {
 }
 
 #[cfg(target_os = "linux")]
-fn scopeMembers(scope: &std::fs::File) -> std::io::Result<Vec<u32>> {
+fn scopeText(scope: &std::fs::File, name: &std::ffi::CStr) -> std::io::Result<String> {
     use std::{
         io::Read,
         os::fd::{AsRawFd, FromRawFd},
@@ -72,7 +72,7 @@ fn scopeMembers(scope: &std::fs::File) -> std::io::Result<Vec<u32>> {
     let descriptor = unsafe {
         libc::openat(
             scope.as_raw_fd(),
-            c"cgroup.procs".as_ptr(),
+            name.as_ptr(),
             libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
         )
     };
@@ -85,10 +85,15 @@ fn scopeMembers(scope: &std::fs::File) -> std::io::Result<Vec<u32>> {
     if text.len() > 4096 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "Proof scope membership exceeds bound",
+            "Proof scope input exceeds bound",
         ));
     }
-    text.split_whitespace()
+    Ok(text)
+}
+#[cfg(target_os = "linux")]
+fn scopeMembers(scope: &std::fs::File) -> std::io::Result<Vec<u32>> {
+    scopeText(scope, c"cgroup.procs")?
+        .split_whitespace()
         .map(|value| {
             value.parse().map_err(|_| {
                 std::io::Error::new(
@@ -98,6 +103,35 @@ fn scopeMembers(scope: &std::fs::File) -> std::io::Result<Vec<u32>> {
             })
         })
         .collect()
+}
+#[cfg(target_os = "linux")]
+fn scopeHasNoDescendants(scope: &std::fs::File) -> std::io::Result<bool> {
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Invalid proof scope statistics",
+        )
+    };
+    let mut counts = [None, None];
+    for line in scopeText(scope, c"cgroup.stat")?.lines() {
+        let mut fields = line.split_whitespace();
+        let index = match fields.next() {
+            Some("nr_descendants") => 0,
+            Some("nr_dying_descendants") => 1,
+            _ => continue,
+        };
+        let value = fields
+            .next()
+            .ok_or_else(invalid)?
+            .parse::<u64>()
+            .map_err(|_| invalid())?;
+        if fields.next().is_some() || counts[index].replace(value).is_some() {
+            return Err(invalid());
+        }
+    }
+    let descendants = counts[0].ok_or_else(invalid)?;
+    let dying = counts[1].ok_or_else(invalid)?;
+    Ok(descendants == 0 && dying == 0)
 }
 #[cfg(target_os = "linux")]
 #[test]
@@ -140,6 +174,27 @@ fn scopeMembershipPinsDirectoryAndRejectsInvalidInput() {
         scopeMembers(&scope).unwrap_err().raw_os_error(),
         Some(libc::ELOOP)
     );
+    for (text, expected) in [
+        (
+            "nr_descendants 0\nnr_dying_descendants 0\nfuture_field 1\n",
+            true,
+        ),
+        ("nr_descendants 1\nnr_dying_descendants 0\n", false),
+        ("nr_descendants 0\nnr_dying_descendants 1\n", false),
+    ] {
+        fs::write(original.join("cgroup.stat"), text).unwrap();
+        assert_eq!(scopeHasNoDescendants(&scope).unwrap(), expected);
+    }
+    for text in [
+        "nr_descendants 0",
+        "nr_descendants 1",
+        "nr_descendants 0\nnr_dying_descendants invalid",
+        "nr_descendants 0 extra\nnr_dying_descendants 0",
+        "nr_descendants 0\nnr_descendants 0\nnr_dying_descendants 0",
+    ] {
+        fs::write(original.join("cgroup.stat"), text).unwrap();
+        assert!(scopeHasNoDescendants(&scope).is_err());
+    }
     drop(scope);
     fs::remove_dir_all(&folder).unwrap();
 }
@@ -172,6 +227,11 @@ fn dedicatedCgroupObservation() {
     assert!(
         members.as_slice() == [std::process::id()],
         "Only this proof process may belong to the cgroup"
+    );
+    // shortcut: snapshot only; use a trusted isolated runner until concurrent changes are prevented.
+    assert!(
+        scopeHasNoDescendants(&scope).unwrap(),
+        "Proof scope must have no descendant cgroups"
     );
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(30));
