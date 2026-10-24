@@ -1,8 +1,9 @@
-/* Opt-in ETW lifecycle proof, not a consumer or traffic-accounting test. */
+/* Opt-in ETW lifecycle proof; counts callbacks without reading event data. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <wmistr.h>
 #include <evntrace.h>
+#include <evntcons.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -34,11 +35,29 @@ static void printStats(const char *phase, const EVENT_TRACE_PROPERTIES *properti
         properties->MaximumBuffers, properties->NumberOfBuffers,
         properties->EventsLost, properties->LogBuffersLost, properties->RealTimeBuffersLost);
 }
+struct consumerState {
+    TRACEHANDLE handle;
+    volatile LONG records;
+};
+/* Static lifetime remains valid even on a failed worker join; no borrowed event is retained. */
+static struct consumerState consumer;
+static void WINAPI onEvent(PEVENT_RECORD event) {
+    struct consumerState *state = (struct consumerState *)event->UserContext;
+    InterlockedIncrement(&state->records);
+}
+static DWORD WINAPI consume(LPVOID value) {
+    struct consumerState *state = (struct consumerState *)value;
+    return ProcessTrace(&state->handle, 1, NULL, NULL);
+}
 int main(int argc, char **argv) {
     struct proofProperties first, second, query;
     TRACEHANDLE owned = 0, other = 0;
-    ULONG status, collision, stopped;
+    EVENT_TRACE_LOGFILEW logfile;
+    HANDLE worker = NULL;
+    DWORD workerStatus = ERROR_SUCCESS;
+    ULONG status, collision, stopped, closeStatus = ERROR_INVALID_HANDLE;
     int result = 1;
+    consumer.handle = INVALID_PROCESSTRACE_HANDLE;
     if (argc != 2 || strcmp(argv[1], "--run") != 0) {
         fputs("Explicit --run required on a disposable Windows machine; no session started.\n", stderr);
         return 2;
@@ -47,6 +66,21 @@ int main(int argc, char **argv) {
     status = StartTraceW(&owned, sessionName, &first.properties);
     printf("start=%lu\n", status);
     if (status != ERROR_SUCCESS) return 1; /* Never stop/attach after failed creation. */
+    ZeroMemory(&logfile, sizeof(logfile));
+    logfile.LoggerName = (LPWSTR)sessionName;
+    logfile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+    logfile.EventRecordCallback = onEvent;
+    logfile.Context = &consumer;
+    consumer.handle = OpenTraceW(&logfile);
+    if (consumer.handle == INVALID_PROCESSTRACE_HANDLE) {
+        printf("openConsumer=%lu\n", GetLastError());
+        goto cleanup;
+    }
+    worker = CreateThread(NULL, 0, consume, &consumer, 0, NULL);
+    if (worker == NULL) {
+        printf("startWorker=%lu\n", GetLastError());
+        goto cleanup;
+    }
     prepare(&second);
     collision = StartTraceW(&other, sessionName, &second.properties);
     printf("collision=%lu\n", collision);
@@ -72,6 +106,36 @@ cleanup:
     printf("stop=%lu\n", stopped);
     if (stopped != ERROR_SUCCESS) result = 1;
     else printStats("stopStats", &query.properties);
+    if (consumer.handle != INVALID_PROCESSTRACE_HANDLE) {
+        closeStatus = CloseTrace(consumer.handle);
+        printf("closeConsumer=%lu\n", closeStatus);
+        if (closeStatus != ERROR_SUCCESS && closeStatus != ERROR_CTX_CLOSE_PENDING) result = 1;
+    }
+    if (worker != NULL) {
+        status = WaitForSingleObject(worker, 5000);
+        printf("workerWait=%lu\n", status);
+        if (status != WAIT_OBJECT_0) {
+            if (status == WAIT_FAILED) printf("workerWaitError=%lu\n", GetLastError());
+            fputs("Consumer did not join; terminating failed proof, not claiming cleanup.\n", stderr);
+            ExitProcess(1);
+        }
+        if (!GetExitCodeThread(worker, &workerStatus)) {
+            printf("workerStatusError=%lu\n", GetLastError());
+            result = 1;
+        } else {
+            printf("workerStatus=%lu callbackRecords=%ld\n", workerStatus,
+                (long)InterlockedCompareExchange(&consumer.records, 0, 0));
+            if (workerStatus == ERROR_INVALID_HANDLE &&
+                (closeStatus == ERROR_SUCCESS || closeStatus == ERROR_CTX_CLOSE_PENDING)) {
+                /* Owned CloseTrace can race the worker's initial ProcessTrace call. */
+                puts("workerStartupCancelled=true; no processing readiness claim");
+            } else if (workerStatus != ERROR_SUCCESS && workerStatus != ERROR_CANCELLED) result = 1;
+        }
+        if (!CloseHandle(worker)) {
+            printf("closeWorkerError=%lu\n", GetLastError());
+            result = 1;
+        }
+    }
     prepare(&query);
     status = ControlTraceW(0, sessionName, &query.properties, EVENT_TRACE_CONTROL_QUERY);
     printf("afterStopQuery=%lu\n", status);
