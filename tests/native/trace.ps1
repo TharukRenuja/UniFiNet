@@ -8,7 +8,7 @@ New-Item -ItemType Directory -Path $folder | Out-Null
 try {
     $program = Join-Path $folder 'trace.exe'
     $object = Join-Path $folder 'trace.obj'
-    & cl.exe /nologo /W4 /WX /TC $source "/Fo$object" "/Fe$program" /link advapi32.lib
+    & cl.exe /nologo /W4 /WX /TC $source "/Fo$object" "/Fe$program" /link advapi32.lib ws2_32.lib
     if ($LASTEXITCODE -ne 0) { throw 'ETW proof compilation failed.' }
     if ($run) {
         & $program --run

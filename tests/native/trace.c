@@ -1,5 +1,6 @@
 /* Opt-in ETW lifecycle proof; counts callbacks without reading event data. */
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
 #include <wmistr.h>
 #include <evntrace.h>
@@ -118,6 +119,59 @@ static DWORD WINAPI consume(LPVOID value) {
     struct consumerState *state = (struct consumerState *)value;
     return ProcessTrace(&state->handle, 1, NULL, NULL);
 }
+static int loopbackWorkload(void) {
+    WSADATA startup;
+    SOCKET receiver = INVALID_SOCKET, sender = INVALID_SOCKET;
+    struct sockaddr_in address, expected, source;
+    int length, sourceLength, received, status;
+    DWORD timeout = 1000;
+    char bytes[2] = {0, 0};
+    int passed = 0;
+    status = WSAStartup(MAKEWORD(2, 2), &startup);
+    if (status != 0) { printf("winsockStartup=%d\n", status); return 0; }
+    receiver = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (receiver == INVALID_SOCKET) goto nativeFailure;
+    sender = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (sender == INVALID_SOCKET) goto nativeFailure;
+    ZeroMemory(&address, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(receiver, (const struct sockaddr *)&address, (int)sizeof(address)) == SOCKET_ERROR ||
+        bind(sender, (const struct sockaddr *)&address, (int)sizeof(address)) == SOCKET_ERROR) goto nativeFailure;
+    length = (int)sizeof(address);
+    if (getsockname(receiver, (struct sockaddr *)&address, &length) == SOCKET_ERROR) goto nativeFailure;
+    length = (int)sizeof(expected);
+    if (getsockname(sender, (struct sockaddr *)&expected, &length) == SOCKET_ERROR) goto nativeFailure;
+    if (setsockopt(receiver, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, (int)sizeof(timeout)) == SOCKET_ERROR ||
+        setsockopt(sender, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, (int)sizeof(timeout)) == SOCKET_ERROR ||
+        connect(sender, (const struct sockaddr *)&address, (int)sizeof(address)) == SOCKET_ERROR ||
+        send(sender, "M", 1, 0) == SOCKET_ERROR) goto nativeFailure;
+    sourceLength = (int)sizeof(source);
+    received = recvfrom(receiver, bytes, (int)sizeof(bytes), 0, (struct sockaddr *)&source, &sourceLength);
+    if (received == SOCKET_ERROR) goto nativeFailure;
+    if (received != 1 || bytes[0] != 'M' || sourceLength != (int)sizeof(source) ||
+        source.sin_family != expected.sin_family || source.sin_port != expected.sin_port ||
+        source.sin_addr.s_addr != expected.sin_addr.s_addr) {
+        fputs("Unexpected loopback fixture datagram\n", stderr);
+        goto finish;
+    }
+    passed = 1;
+    goto finish;
+nativeFailure:
+    printf("loopbackNativeError=%d\n", WSAGetLastError());
+finish:
+    if (sender != INVALID_SOCKET && closesocket(sender) == SOCKET_ERROR) {
+        printf("closeSenderError=%d\n", WSAGetLastError()); passed = 0;
+    }
+    if (receiver != INVALID_SOCKET && closesocket(receiver) == SOCKET_ERROR) {
+        printf("closeReceiverError=%d\n", WSAGetLastError()); passed = 0;
+    }
+    if (WSACleanup() == SOCKET_ERROR) {
+        printf("winsockCleanupError=%d\n", WSAGetLastError()); passed = 0;
+    }
+    printf("loopbackUdpFixture=%s\n", passed ? "passed" : "failed");
+    return passed;
+}
 int main(int argc, char **argv) {
     struct proofProperties first, second, query;
     TRACEHANDLE owned = 0, other = 0;
@@ -169,6 +223,8 @@ int main(int argc, char **argv) {
     if (!(query.properties.LogFileMode & EVENT_TRACE_SYSTEM_LOGGER_MODE) ||
         !(query.properties.LogFileMode & EVENT_TRACE_REAL_TIME_MODE) ||
         !(query.properties.EnableFlags & EVENT_TRACE_FLAG_NETWORK_TCPIP)) goto cleanup;
+    if (!loopbackWorkload()) goto cleanup;
+    Sleep(1200); /* Allow one flush interval; callback count is checked after join. */
     result = 0;
 cleanup:
     prepare(&query);
@@ -194,6 +250,10 @@ cleanup:
             result = 1;
         } else {
             printSchemas(&consumer); /* Only after worker join: callback owns this table. */
+            if (consumer.records <= 0) {
+                fputs("No callbacks observed; event delivery was not demonstrated\n", stderr);
+                result = 1;
+            }
             printf("workerStatus=%lu callbackRecords=%ld\n", workerStatus,
                 (long)InterlockedCompareExchange(&consumer.records, 0, 0));
             if (workerStatus == ERROR_INVALID_HANDLE &&
