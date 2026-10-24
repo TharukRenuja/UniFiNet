@@ -1156,3 +1156,5 @@ The convenience connector supports implicit TLS. STARTTLS negotiation and additi
 `getCompiledProtocol(protocolOperation::windowsLocalServer)` reports this Windows-only server constructor separately from Unix `localUserAdmission`. A compiled entry point does not certify runtime access, narrow SID policy or action authorization.
 
 `getCompiledProtocol(protocolOperation::icmpProbe)` reports build availability without creating a socket or sending a packet. Native ICMP permissions, datagram/raw fallback and runtime reachability remain separate from this status.
+
+The `transportAsync` module also exports `bindTcp(address, timeout)` for numeric listener setup. It returns the native Tokio listener, preserves native bind/listen errors and applies the existing positive cooperative setup deadline with late-result rejection. No task or accept loop starts; callers own interface exposure, `acceptTcp` deadlines and peer authorization. Binding may block synchronously beyond the requested wall time.

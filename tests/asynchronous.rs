@@ -1,7 +1,7 @@
 #![cfg(feature = "transportAsync")]
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
-use unifinet::protocols::asynchronous::{acceptTcp, connectTcp, net};
+use unifinet::protocols::asynchronous::{acceptTcp, bindTcp, connectTcp};
 #[test]
 fn cancelledAndExpiredAcceptPreserveListener() {
     tokio::runtime::Builder::new_current_thread()
@@ -9,7 +9,23 @@ fn cancelledAndExpiredAcceptPreserveListener() {
         .build()
         .unwrap()
         .block_on(async {
-            let listener = net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = "127.0.0.1:0".parse().unwrap();
+            assert_eq!(
+                bindTcp(address, Duration::ZERO).await.unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                bindTcp(address, Duration::MAX).await.unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            let listener = bindTcp(address, Duration::from_secs(1)).await.unwrap();
+            assert_eq!(
+                bindTcp(listener.local_addr().unwrap(), Duration::from_secs(1))
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::AddrInUse
+            );
             assert_eq!(
                 acceptTcp(&listener, Duration::ZERO)
                     .await

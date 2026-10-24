@@ -47,6 +47,13 @@ pub async fn connectTcp(address: SocketAddr, timeout: Duration) -> io::Result<ne
 pub async fn bindUdp(address: SocketAddr, timeout: Duration) -> io::Result<net::UdpSocket> {
     bounded(timeout, net::UdpSocket::bind(address)).await
 }
+/// Binds one numeric TCP listener with a cooperative setup deadline.
+/// Native bind/listen permissions and errors are retained; no accept loop or task is started.
+/// Binding may complete synchronously and return late; late listeners are dropped.
+/// Caller chooses the interface exposure and must separately bound/authenticate accepted peers.
+pub async fn bindTcp(address: SocketAddr, timeout: Duration) -> io::Result<net::TcpListener> {
+    bounded(timeout, net::TcpListener::bind(address)).await
+}
 /// Accepts one TCP connection from a caller-owned listener with a cooperative deadline.
 /// Cancelling or expiring this wait preserves the listener; pending connections belong
 /// to its native backlog. A late accepted stream is dropped rather than returned.
