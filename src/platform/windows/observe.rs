@@ -98,7 +98,7 @@ pub unsafe fn decodeWindowsUdpEvent(
     event: &crate::observe::traffic::nativeWindowsEvent,
     sampleIndex: u64,
 ) -> io::Result<decodedFlowEvent> {
-    unsafe { decodeNative(event, sampleIndex, false) }
+    unsafe { decodeNative(event, sampleIndex, Some(socketProtocol::udp)) }
 }
 /// Copies supported TcpIp v2 IPv4/IPv6 send/receive metadata into an owned event delta.
 /// Retransmit, copy and connection lifecycle events are rejected; no process start is inferred.
@@ -110,13 +110,25 @@ pub unsafe fn decodeWindowsTcpEvent(
     event: &crate::observe::traffic::nativeWindowsEvent,
     sampleIndex: u64,
 ) -> io::Result<decodedFlowEvent> {
-    unsafe { decodeNative(event, sampleIndex, true) }
+    unsafe { decodeNative(event, sampleIndex, Some(socketProtocol::tcp)) }
+}
+/// Translates supported TcpIp or UdpIp v2 transfer events through one native ingress.
+/// Protocol-specific entrypoints remain available when callers require a strict protocol.
+/// # Safety
+/// For supported schemas, event pointers must remain valid throughout TDH reads.
+/// Unsupported headers do not inspect payload pointers. No event buffers are retained.
+#[cfg(windows)]
+pub unsafe fn decodeWindowsFlowEvent(
+    event: &crate::observe::traffic::nativeWindowsEvent,
+    sampleIndex: u64,
+) -> io::Result<decodedFlowEvent> {
+    unsafe { decodeNative(event, sampleIndex, None) }
 }
 #[cfg(windows)]
 unsafe fn decodeNative(
     event: &crate::observe::traffic::nativeWindowsEvent,
     sampleIndex: u64,
-    tcp: bool,
+    expected: Option<socketProtocol>,
 ) -> io::Result<decodedFlowEvent> {
     use windows_sys::{
         Win32::System::Diagnostics::Etw::{
@@ -124,23 +136,27 @@ unsafe fn decodeNative(
         },
         core::GUID,
     };
-    let provider = GUID::from_u128(if tcp {
-        0x9a280ac0_c8e0_11d1_84e2_00c04fb998a2
-    } else {
-        0xbf3a50c5_a9c9_4988_a005_2df0b7c80f80
-    });
     let actual = &event.EventHeader.ProviderId;
-    let matchesProvider = actual.data1 == provider.data1
-        && actual.data2 == provider.data2
-        && actual.data3 == provider.data3
-        && actual.data4 == provider.data4;
+    let matches = |provider: GUID| {
+        actual.data1 == provider.data1
+            && actual.data2 == provider.data2
+            && actual.data3 == provider.data3
+            && actual.data4 == provider.data4
+    };
+    let protocol = if matches(GUID::from_u128(0x9a280ac0_c8e0_11d1_84e2_00c04fb998a2)) {
+        Some(socketProtocol::tcp)
+    } else if matches(GUID::from_u128(0xbf3a50c5_a9c9_4988_a005_2df0b7c80f80)) {
+        Some(socketProtocol::udp)
+    } else {
+        None
+    };
+    let protocol = match expected {
+        Some(expected) if protocol != Some(expected) => None,
+        _ => protocol,
+    };
     decode(
         sampleIndex,
-        matchesProvider.then_some(if tcp {
-            socketProtocol::tcp
-        } else {
-            socketProtocol::udp
-        }),
+        protocol,
         event.EventHeader.EventDescriptor.Version,
         event.EventHeader.EventDescriptor.Opcode,
         |name, output| {
@@ -193,12 +209,15 @@ mod checks {
             (0u128, 2, 10),
             (0xbf3a50c5_a9c9_4988_a005_2df0b7c80f80, 1, 10),
             (0xbf3a50c5_a9c9_4988_a005_2df0b7c80f80, 2, 17),
+            (0x9a280ac0_c8e0_11d1_84e2_00c04fb998a2, 2, 14),
         ] {
             event.EventHeader.ProviderId = GUID::from_u128(provider);
             event.EventHeader.EventDescriptor.Version = version;
             event.EventHeader.EventDescriptor.Opcode = opcode;
             // Only unsupported headers are supplied; no payload is accessed by contract.
             let error = unsafe { decodeWindowsUdpEvent(&event, 0) }.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            let error = unsafe { decodeWindowsFlowEvent(&event, 0) }.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         }
     }
