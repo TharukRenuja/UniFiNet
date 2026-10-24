@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <assert.h>
 
 struct proofProperties {
     EVENT_TRACE_PROPERTIES properties;
@@ -35,15 +36,83 @@ static void printStats(const char *phase, const EVENT_TRACE_PROPERTIES *properti
         properties->MaximumBuffers, properties->NumberOfBuffers,
         properties->EventsLost, properties->LogBuffersLost, properties->RealTimeBuffersLost);
 }
+struct schemaEntry {
+    GUID provider;
+    USHORT eventId, flags, dataLength;
+    UCHAR version, opcode;
+    ULONGLONG events;
+};
 struct consumerState {
     TRACEHANDLE handle;
     volatile LONG records;
+    struct schemaEntry schemas[64];
+    ULONG schemaCount;
+    ULONGLONG schemaOverflowEvents;
 };
 /* Static lifetime remains valid even on a failed worker join; no borrowed event is retained. */
 static struct consumerState consumer;
 static void WINAPI onEvent(PEVENT_RECORD event) {
     struct consumerState *state = (struct consumerState *)event->UserContext;
+    ULONG index;
+    struct schemaEntry *entry;
     InterlockedIncrement(&state->records);
+    for (index = 0; index < state->schemaCount; ++index) {
+        entry = &state->schemas[index];
+        if (IsEqualGUID(&entry->provider, &event->EventHeader.ProviderId) &&
+            entry->eventId == event->EventHeader.EventDescriptor.Id &&
+            entry->version == event->EventHeader.EventDescriptor.Version &&
+            entry->opcode == event->EventHeader.EventDescriptor.Opcode &&
+            entry->flags == event->EventHeader.Flags && entry->dataLength == event->UserDataLength) {
+            ++entry->events;
+            return;
+        }
+    }
+    if (state->schemaCount == 64) {
+        ++state->schemaOverflowEvents;
+        return;
+    }
+    entry = &state->schemas[state->schemaCount++];
+    entry->provider = event->EventHeader.ProviderId;
+    entry->eventId = event->EventHeader.EventDescriptor.Id;
+    entry->version = event->EventHeader.EventDescriptor.Version;
+    entry->opcode = event->EventHeader.EventDescriptor.Opcode;
+    entry->flags = event->EventHeader.Flags;
+    entry->dataLength = event->UserDataLength;
+    entry->events = 1;
+}
+static void checkSchemas(void) {
+    struct consumerState state;
+    EVENT_RECORD event;
+    ULONG index;
+    ZeroMemory(&state, sizeof(state));
+    ZeroMemory(&event, sizeof(event));
+    event.UserContext = &state;
+    event.UserDataLength = 17; /* No event-data buffer: the callback must not read it. */
+    for (index = 0; index < 65; ++index) {
+        event.EventHeader.EventDescriptor.Id = (USHORT)index;
+        onEvent(&event);
+    }
+    event.EventHeader.EventDescriptor.Id = 0;
+    onEvent(&event);
+    assert(state.schemaCount == 64 && state.schemaOverflowEvents == 1);
+    assert(state.schemas[0].events == 2 && state.records == 66);
+    assert(state.schemas[0].dataLength == 17);
+}
+static void printSchemas(const struct consumerState *state) {
+    ULONG index;
+    printf("schemaCount=%lu schemaOverflowEvents=%llu\n", state->schemaCount,
+        (unsigned long long)state->schemaOverflowEvents);
+    for (index = 0; index < state->schemaCount; ++index) {
+        const struct schemaEntry *entry = &state->schemas[index];
+        const GUID *id = &entry->provider;
+        printf("provider=%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x "
+            "eventId=%u version=%u opcode=%u flags=%u dataLength=%u events=%llu\n",
+            (unsigned long)id->Data1, (unsigned)id->Data2, (unsigned)id->Data3,
+            (unsigned)id->Data4[0], (unsigned)id->Data4[1], (unsigned)id->Data4[2], (unsigned)id->Data4[3],
+            (unsigned)id->Data4[4], (unsigned)id->Data4[5], (unsigned)id->Data4[6], (unsigned)id->Data4[7],
+            (unsigned)entry->eventId, (unsigned)entry->version, (unsigned)entry->opcode,
+            (unsigned)entry->flags, (unsigned)entry->dataLength, (unsigned long long)entry->events);
+    }
 }
 static DWORD WINAPI consume(LPVOID value) {
     struct consumerState *state = (struct consumerState *)value;
@@ -62,6 +131,7 @@ int main(int argc, char **argv) {
         fputs("Explicit --run required on a disposable Windows machine; no session started.\n", stderr);
         return 2;
     }
+    checkSchemas();
     prepare(&first);
     status = StartTraceW(&owned, sessionName, &first.properties);
     printf("start=%lu\n", status);
@@ -123,6 +193,7 @@ cleanup:
             printf("workerStatusError=%lu\n", GetLastError());
             result = 1;
         } else {
+            printSchemas(&consumer); /* Only after worker join: callback owns this table. */
             printf("workerStatus=%lu callbackRecords=%ld\n", workerStatus,
                 (long)InterlockedCompareExchange(&consumer.records, 0, 0));
             if (workerStatus == ERROR_INVALID_HANDLE &&
