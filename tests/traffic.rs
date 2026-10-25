@@ -3,6 +3,10 @@
 #[test]
 fn systemScopeNeverFallsBackToCgroupObservation() {
     use unifinet::observe::traffic::{observationScope, openScopedObservation};
+    #[cfg(not(windows))]
+    assert!(
+        matches!(unifinet::observe::traffic::openObservationStream(observationScope::system), Err(error) if error.kind() == std::io::ErrorKind::Unsupported)
+    );
     let result = openScopedObservation(observationScope::system);
     assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::Unsupported));
 }
@@ -19,6 +23,10 @@ fn publicObserverRejectsNonCgroupBeforeLoading() {
             unifinet::observe::traffic::observationScope::linuxCgroup(&file),
         );
         assert!(matches!(scoped, Err(error) if error.kind() == std::io::ErrorKind::InvalidInput));
+        let stream = unifinet::observe::traffic::openObservationStream(
+            unifinet::observe::traffic::observationScope::linuxCgroup(&file),
+        );
+        assert!(matches!(stream, Err(error) if error.kind() == std::io::ErrorKind::InvalidInput));
         let result = unifinet::observe::traffic::openObservation(&file);
         assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::InvalidInput));
     }
@@ -76,6 +84,10 @@ fn unsupportedNativeCollectionIsExplicit() {
     let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
     let result = unifinet::observe::traffic::openObservation(&file);
     assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::Unsupported));
+    let stream = unifinet::observe::traffic::openObservationStream(
+        unifinet::observe::traffic::observationScope::linuxCgroup(&file),
+    );
+    assert!(matches!(stream, Err(error) if error.kind() == std::io::ErrorKind::Unsupported));
 }
 
 #[cfg(target_os = "linux")]
@@ -255,7 +267,11 @@ fn dedicatedCgroupObservation() {
     });
     let descriptorCount = || fs::read_dir("/proc/self/fd").unwrap().count();
     let before = descriptorCount();
-    let session = unifinet::observe::traffic::openObservation(&scope).unwrap();
+    let (session, processor) = unifinet::observe::traffic::openObservationStream(
+        unifinet::observe::traffic::observationScope::linuxCgroup(&scope),
+    )
+    .unwrap();
+    assert!(processor.is_none());
     assert!(session.readCounters(0, 0).is_err());
     assert!(session.readCounters(0, 16385).is_err());
     let mut peers = Vec::new();

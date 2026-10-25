@@ -110,3 +110,6 @@ pub(crate) mod consumer;
 
 #[cfg(feature = "trafficObserve")]
 pub(crate) mod window;
+
+#[cfg(feature = "trafficObserve")]
+pub(crate) mod stream;

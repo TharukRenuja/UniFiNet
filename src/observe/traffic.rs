@@ -16,7 +16,7 @@ pub struct observationLosses {
 #[non_exhaustive]
 pub enum providerLosses {
     linuxCgroup(observationLosses),
-    /// Native session losses plus consumer-run decode counts; system-session integration is pending.
+    /// Native session losses plus consumer-run decode counts; measurement intervals may differ.
     windowsEtw {
         eventsLost: u64,
         logBuffersLost: u64,
@@ -144,13 +144,15 @@ impl fmt::Debug for requestedPeerSample {
 pub struct trafficSession {
     #[cfg(target_os = "linux")]
     native: crate::platform::linux::observe::session,
+    #[cfg(windows)]
+    native: crate::platform::windows::stream::session,
 }
 /// Explicit collection boundary; unsupported scopes are never broadened or substituted.
 #[non_exhaustive]
 pub enum observationScope<'scope> {
     /// A caller-opened cgroup v2 directory, supported only by the Linux adapter.
     linuxCgroup(&'scope File),
-    /// System-wide native observation. No provider implements this scope yet.
+    /// System-wide observation; Windows requires the explicit stream/processor factory.
     system,
 }
 /// Compatibility entrypoint for explicit Linux cgroup observation.
@@ -184,6 +186,44 @@ pub fn openScopedObservation(scope: observationScope<'_>) -> io::Result<trafficS
         )),
     }
 }
+/// Explicit processing side of a stream. Create and run it on the host's chosen thread.
+/// No background runtime is started. Windows processing is blocking and requires supervision.
+pub struct trafficProcessor {
+    #[cfg(windows)]
+    native: crate::platform::windows::consumer::windowsTraceConsumer,
+    #[cfg(not(windows))]
+    unavailable: std::convert::Infallible,
+}
+impl trafficProcessor {
+    pub fn process(self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            let mut native = self.native;
+            native.process().map(|_| ())
+        }
+        #[cfg(not(windows))]
+        {
+            match self.unavailable {}
+        }
+    }
+}
+/// Open the exact scope and return its query session plus an optional caller-run processor.
+/// Linux cgroups need no processor; Windows system observation requires running Some(processor).
+/// To use a worker, create/process there and send the query session to the host. No elevation,
+/// thread creation, automatic reconnect or fallback to a broader scope is performed.
+pub fn openObservationStream(
+    scope: observationScope<'_>,
+) -> io::Result<(trafficSession, Option<trafficProcessor>)> {
+    #[cfg(windows)]
+    if matches!(scope, observationScope::system) {
+        let (native, processor) = crate::platform::windows::stream::open()?;
+        return Ok((
+            trafficSession { native },
+            Some(trafficProcessor { native: processor }),
+        ));
+    }
+    openScopedObservation(scope).map(|session| (session, None))
+}
 impl trafficSession {
     /// Reads native loss counters independently of record iteration. Reads are non-atomic;
     /// compare only within the same owned collection session, without resetting counters.
@@ -192,7 +232,11 @@ impl trafficSession {
         {
             self.native.losses().map(providerLosses::linuxCgroup)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            self.native.losses()
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -242,12 +286,40 @@ impl trafficSession {
             ))
         }
     }
-    /// Reads typed flow data. Current Linux sessions return cumulative snapshots;
-    /// other session providers remain Unsupported until their integration is implemented.
-    /// Existing bounds/native errors and per-record sample-index behavior are preserved.
+    /// Linux returns cumulative samples; Windows streams drain event deltas and retain native
+    /// event indices (sampleIndex is unused there). Neither mode implies complete coverage.
     pub fn readFlowData(&self, sampleIndex: u64, limit: usize) -> io::Result<flowReadout> {
-        self.readFlows(sampleIndex, limit)
-            .map(flowReadout::cumulative)
+        if !(1..=16384).contains(&limit) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Flow query requires 1..=16384 records",
+            ));
+        }
+        #[cfg(windows)]
+        {
+            let _ = sampleIndex;
+            self.native.readFlowData(limit)
+        }
+        #[cfg(not(windows))]
+        {
+            self.readFlows(sampleIndex, limit)
+                .map(flowReadout::cumulative)
+        }
+    }
+    /// Request the caller-run processor to stop; acknowledgement is not quiescence or source
+    /// cleanup. Join/supervise processing, read final data, then drop the query session.
+    pub fn stopProcessing(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.native.stopProcessing()
+        }
+        #[cfg(not(windows))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "This provider has no caller-run processor; drop the session to detach",
+            ))
+        }
     }
     /// Requested destinations only; does not establish success, byte transfer or per-request actor.
     pub fn readRequestedPeers(
