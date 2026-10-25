@@ -3,7 +3,7 @@
 use super::traffic::{decodedFlowEvent, flowSample, trafficIdentity};
 use crate::system::{addressFamily, socketEndpoint, socketProtocol};
 use std::{collections::HashMap, io, net::IpAddr};
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 struct flowKey {
     family: addressFamily,
     protocol: socketProtocol,
@@ -25,6 +25,8 @@ pub struct flowWindowBatch {
     /// Local capacity drops only; native provider/decoder losses remain separate.
     pub capacityDroppedEvents: u64,
     pub processTimeBasis: Option<&'static str>,
+    /// Keys retained for a later read, at the moment this drain completed.
+    pub remainingRecords: usize,
 }
 pub struct flowWindow {
     capacity: usize,
@@ -146,29 +148,51 @@ impl flowWindow {
     /// Drains totals and local capacity-drop counts, retaining the stream replay guard.
     /// Repeated tuples/PIDs can represent multiple native lifetimes; no lifetime is inferred.
     pub fn take(&mut self) -> flowWindowBatch {
-        let records = self
-            .entries
-            .drain()
-            .map(|(key, totals)| decodedFlowEvent {
-                byteBasis: key.byteBasis,
-                flow: flowSample {
-                    sampleIndex: totals.sampleIndex,
-                    nativeSocketCookie: key.nativeSocketCookie,
-                    family: key.family,
-                    protocol: key.protocol,
-                    localEndpoint: key.localEndpoint,
-                    remoteEndpoint: key.remoteEndpoint,
-                    identity: key.identity,
-                    sentBytes: totals.sentBytes,
-                    receivedBytes: totals.receivedBytes,
-                },
+        let records = self.entries.drain().map(flowEvent).collect();
+        self.batch(records)
+    }
+    /// Drains at most 1..=16384 keys without discarding the remainder. Pages are not
+    /// a frozen snapshot if producers add/update records between calls; order is unspecified.
+    pub fn takeLimited(&mut self, limit: usize) -> io::Result<flowWindowBatch> {
+        if !(1..=16384).contains(&limit) {
+            return Err(invalid("Invalid flow window read limit"));
+        }
+        let keys: Vec<_> = self.entries.keys().take(limit).cloned().collect();
+        let records = keys
+            .into_iter()
+            .map(|key| {
+                flowEvent(
+                    self.entries
+                        .remove_entry(&key)
+                        .expect("Selected flow key must remain present"),
+                )
             })
             .collect();
+        Ok(self.batch(records))
+    }
+    fn batch(&mut self, records: Vec<decodedFlowEvent>) -> flowWindowBatch {
         flowWindowBatch {
             records,
             capacityDroppedEvents: std::mem::take(&mut self.capacityDroppedEvents),
             processTimeBasis: self.processTimeBasis,
+            remainingRecords: self.entries.len(),
         }
+    }
+}
+fn flowEvent((key, totals): (flowKey, totals)) -> decodedFlowEvent {
+    decodedFlowEvent {
+        byteBasis: key.byteBasis,
+        flow: flowSample {
+            sampleIndex: totals.sampleIndex,
+            nativeSocketCookie: key.nativeSocketCookie,
+            family: key.family,
+            protocol: key.protocol,
+            localEndpoint: key.localEndpoint,
+            remoteEndpoint: key.remoteEndpoint,
+            identity: key.identity,
+            sentBytes: totals.sentBytes,
+            receivedBytes: totals.receivedBytes,
+        },
     }
 }
 #[cfg(test)]
@@ -267,6 +291,30 @@ mod checks {
             ),
             (u64::MAX - 1, u64::MAX)
         );
+    }
+    #[test]
+    fn limitedDrainsRetainAllRowsAndReportDropsOnlyOnce() {
+        let mut window = flowWindow::new(3, None).unwrap();
+        for index in 0..4 {
+            let mut record = event(index);
+            record.flow.remoteEndpoint.port += index as u16;
+            assert_eq!(window.record(record).unwrap(), index < 3);
+        }
+        assert!(window.takeLimited(0).is_err());
+        assert!(window.takeLimited(16385).is_err());
+        let mut ports = Vec::new();
+        for page in 0..3 {
+            let batch = window.takeLimited(1).unwrap();
+            assert_eq!(batch.records.len(), 1);
+            assert_eq!(batch.remainingRecords, 2 - page);
+            assert_eq!(batch.capacityDroppedEvents, if page == 0 { 1 } else { 0 });
+            ports.push(batch.records[0].flow.remoteEndpoint.port);
+        }
+        ports.sort_unstable();
+        assert_eq!(ports, vec![53, 54, 55]);
+        assert!(window.record(event(3)).is_err());
+        assert!(window.record(event(4)).unwrap());
+        assert_eq!(window.take().remainingRecords, 0);
     }
     #[test]
     fn invalidInputAndDropOverflowDoNotAdvanceTheStream() {
