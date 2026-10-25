@@ -153,3 +153,18 @@ pub fn createWindowsLocalServer(
 ) -> io::Result<named_pipe::NamedPipeServer> {
     crate::platform::local::createServer(path, principalSid)
 }
+
+/// Retains a query-only token for the Windows pipe client's last message read.
+/// Read one bounded request first, then inspect before any further read, disconnect or
+/// reconnect. The host must prevent concurrent readers and read-ahead across requests.
+/// No payload is read here; this does not authenticate the server or authorize an action.
+/// Rejects preexisting thread impersonation without replacing it. Synchronously restores
+/// the server thread before returning; restoration failure aborts the process because
+/// continuing could execute server work under the wrong identity. Native errors propagate.
+/// Use the owned token for native token-aware policy; do not reopen its client's PID.
+#[cfg(windows)]
+pub fn inspectWindowsLocalClientToken(
+    stream: &named_pipe::NamedPipeServer,
+) -> io::Result<std::os::windows::io::OwnedHandle> {
+    crate::platform::local::inspectClientToken(stream)
+}

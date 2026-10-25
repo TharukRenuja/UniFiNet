@@ -1312,3 +1312,9 @@ The host must authenticate and authorize publication/revocation, serialize acces
 ### Explicit process socket batches
 
 With `processSockets`, `system::sockets::scanProcessSockets` queries 1–256 retained process handles in input order with one cooperative deadline and a total limit of 1–16384 returned rows. Each attempt preserves its identity and result, including native errors. Inspect per-process truncation and unclassified metadata even when the stop reason is `allAttempted`. Duplicates remain separate; cross-process rows are not unique socket identities. No discovery, elevation or global table fallback is performed. Native calls can overrun the deadline; late successes are rejected. Debug summaries omit identities, endpoints and native error messages.
+
+### Windows pipe request-token evidence
+
+With `localIpc`, `inspectWindowsLocalClientToken` returns an owned native `TOKEN_QUERY` handle. It uses the security context of the last message read, not a reopened PID. Read a bounded request first; prevent concurrent readers, disconnect/reconnect and read-ahead across requests before inspection. Host policy must authorize that exact request using trusted rules; token inspection itself grants nothing. Native token information can be queried through the returned handle. Unix credential evidence remains unchanged.
+
+The synchronous helper refuses preexisting thread impersonation and restores the thread before returning either a token or native query error. It aborts the process if restoration fails, because continued work under the client's identity is unsafe. Use a supervised host process and do not infer server authentication, executable identity or per-message attribution beyond the native last-read contract. No asynchronous work or payload reads occur inside inspection.

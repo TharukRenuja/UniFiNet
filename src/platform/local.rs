@@ -258,3 +258,53 @@ mod securityTests {
         assert!(pipeSecurityDescriptor(&format!("S-1-5-{}", "1".repeat(185))).is_err());
     }
 }
+
+#[cfg(windows)]
+pub(crate) fn inspectClientToken(
+    stream: &tokio::net::windows::named_pipe::NamedPipeServer,
+) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::ERROR_NO_TOKEN,
+        Security::{RevertToSelf, TOKEN_QUERY},
+        System::{
+            Pipes::ImpersonateNamedPipeClient,
+            Threading::{GetCurrentThread, OpenThreadToken},
+        },
+    };
+    let mut token = std::ptr::null_mut();
+    if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } != 0 {
+        // Refuse to discard an identity installed by the host.
+        drop(unsafe { OwnedHandle::from_raw_handle(token) });
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Thread already impersonates a principal",
+        ));
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() != Some(ERROR_NO_TOKEN as i32) {
+        return Err(error);
+    }
+    if unsafe { ImpersonateNamedPipeClient(stream.as_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    #[allow(non_camel_case_types)]
+    struct revertGuard;
+    impl Drop for revertGuard {
+        fn drop(&mut self) {
+            // Returning on failure would leave shared runtime work impersonating a client.
+            if unsafe { RevertToSelf() } == 0 {
+                std::process::abort();
+            }
+        }
+    }
+    let guard = revertGuard;
+    let result = if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } == 0
+    {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(unsafe { OwnedHandle::from_raw_handle(token) })
+    };
+    drop(guard);
+    result
+}

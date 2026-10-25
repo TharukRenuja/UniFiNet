@@ -357,6 +357,113 @@ mod windows {
         .into()
     }
     #[test]
+    fn nativePipeTokenRestoresThreadAndRefusesExistingIdentity() {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use unifinet::protocols::local::inspectWindowsLocalClientToken;
+        use windows_sys::Win32::Security::{TOKEN_USER, TokenUser};
+        use windows_sys::Win32::{
+            Foundation::ERROR_NO_TOKEN,
+            Security::{
+                EqualSid, GetTokenInformation, ImpersonateSelf, RevertToSelf,
+                SecurityImpersonation, TOKEN_QUERY, TokenImpersonation, TokenType,
+            },
+            System::Threading::{
+                GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
+            },
+        };
+        runtime().block_on(async {
+            let path = name();
+            let mut server = ServerOptions::new()
+                .first_pipe_instance(true)
+                .reject_remote_clients(true)
+                .create(&path)
+                .unwrap();
+            let mut client = connectLocal(&path, Duration::from_secs(1)).await.unwrap();
+            server.connect().await.unwrap();
+            client.write_all(b"x").await.unwrap();
+            tokio::time::timeout(Duration::from_secs(1), server.read_exact(&mut [0; 1]))
+                .await
+                .unwrap()
+                .unwrap();
+            let token = inspectWindowsLocalClientToken(&server).unwrap();
+            let mut current = std::ptr::null_mut();
+            assert_eq!(
+                unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut current) },
+                0
+            );
+            assert_eq!(
+                io::Error::last_os_error().raw_os_error(),
+                Some(ERROR_NO_TOKEN as i32)
+            );
+            let mut kind = 0i32;
+            let mut size = 0;
+            assert_ne!(
+                unsafe {
+                    GetTokenInformation(
+                        token.as_raw_handle(),
+                        TokenType,
+                        (&mut kind as *mut i32).cast(),
+                        4,
+                        &mut size,
+                    )
+                },
+                0
+            );
+            assert_eq!(kind, TokenImpersonation);
+            assert_eq!(size, 4);
+            let mut processToken = std::ptr::null_mut();
+            assert_ne!(
+                unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut processToken) },
+                0
+            );
+            let processToken = unsafe { OwnedHandle::from_raw_handle(processToken) };
+            // Aligned bounded storage holds TOKEN_USER and its maximum-size native SID.
+            let mut clientUser = [0usize; 128];
+            let mut processUser = [0usize; 128];
+            for (handle, buffer) in [
+                (token.as_raw_handle(), &mut clientUser),
+                (processToken.as_raw_handle(), &mut processUser),
+            ] {
+                assert_ne!(
+                    unsafe {
+                        GetTokenInformation(
+                            handle,
+                            TokenUser,
+                            buffer.as_mut_ptr().cast(),
+                            std::mem::size_of_val(buffer) as u32,
+                            &mut size,
+                        )
+                    },
+                    0
+                );
+            }
+            let clientSid = unsafe { &*clientUser.as_ptr().cast::<TOKEN_USER>() }
+                .User
+                .Sid;
+            let processSid = unsafe { &*processUser.as_ptr().cast::<TOKEN_USER>() }
+                .User
+                .Sid;
+            assert_ne!(unsafe { EqualSid(clientSid, processSid) }, 0);
+
+            assert_ne!(unsafe { ImpersonateSelf(SecurityImpersonation) }, 0);
+            let refused = inspectWindowsLocalClientToken(&server);
+            let stillImpersonating =
+                unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut current) };
+            let retained = if stillImpersonating != 0 {
+                Some(unsafe { OwnedHandle::from_raw_handle(current) })
+            } else {
+                None
+            };
+
+            // Restore before assertions even when the helper unexpectedly succeeded.
+            if unsafe { RevertToSelf() } == 0 {
+                std::process::abort();
+            }
+            assert!(retained.is_some());
+            assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        });
+    }
+    #[test]
     fn nativePipeExchangeAndLocalNamespace() {
         runtime().block_on(async {
             let path = name();
