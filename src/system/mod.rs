@@ -29,7 +29,7 @@ pub(crate) mod timeout;
 
 /// IP family shared by native inspection queries.
 #[allow(non_camel_case_types)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum addressFamily {
     ipv4,
     ipv6,
@@ -45,14 +45,14 @@ pub mod counters;
 
 /// Transport shared by socket inspection and endpoint firewall selectors.
 #[allow(non_camel_case_types)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum socketProtocol {
     tcp,
     udp,
 }
 
 #[allow(non_camel_case_types, non_snake_case)]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct socketEndpoint {
     pub address: std::net::IpAddr,
     pub port: u16,

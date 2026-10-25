@@ -9,3 +9,6 @@ pub mod packet;
 
 #[cfg(feature = "trafficObserve")]
 pub mod traffic;
+
+#[cfg(feature = "trafficObserve")]
+pub mod window;

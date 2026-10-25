@@ -33,7 +33,7 @@ pub struct trafficSnapshot {
     pub truncated: bool,
 }
 /// Provider evidence, not lifetime or exclusive ownership.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum trafficIdentity {
     unknown,
     shared,
