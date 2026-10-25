@@ -15,7 +15,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     use std::{net::UdpSocket, time::Duration};
     use unifinet::{
-        observe::traffic::{openWindowsFlowConsumer, startWindowsTrace, trafficIdentity},
+        observe::traffic::{
+            flowReadout, openWindowsFlowConsumer, providerLosses, startWindowsTrace,
+            trafficIdentity,
+        },
         system::socketProtocol,
     };
     let sender = UdpSocket::bind("127.0.0.1:0")?;
@@ -41,6 +44,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let processing = consumer.process();
     let closed = closer.join().map_err(|_| "Close thread panicked")?;
     let nativeStatus = controller.readStatus();
+    let readout = reader.readFlowData(&mut controller, 16384);
     let stopped = controller.stopWithStatus();
     println!(
         "processing={processing:?} consumerClose={closed:?} nativeStatus={nativeStatus:?} controllerStop={stopped:?}"
@@ -49,7 +53,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     closed?;
     nativeStatus?;
     let finalStatus = stopped?.ok_or("Missing owned stop-time statistics")?;
-    let batch = reader.readFlows(16384)?;
+    let batch = match readout? {
+        flowReadout::eventWindow {
+            window,
+            losses: Some(providerLosses::windowsEtw { .. }),
+        } => window,
+        _ => return Err("Missing shared Windows event-window/loss readout".into()),
+    };
     println!("providerLosses={:?}", completion.lossReport(&finalStatus));
     if completion.decodeFailures != 0 {
         return Err("Consumer reported decoding failures".into());

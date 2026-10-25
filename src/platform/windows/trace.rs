@@ -3,6 +3,7 @@
 use std::{
     io,
     mem::{offset_of, size_of},
+    sync::Arc,
 };
 use windows_sys::{
     Win32::System::Diagnostics::Etw::{
@@ -50,6 +51,7 @@ pub struct windowsTraceStatus {
 /// Do not stop/drop from DllMain. Native calls have no installed hard deadline.
 pub struct windowsTraceController {
     handle: Option<CONTROLTRACE_HANDLE>,
+    pub(super) owner: Arc<()>,
 }
 /// Explicitly starts one named, real-time network system logger. Requires native authorization;
 /// no automatic elevation, ETL file, service installation or orphan-session takeover.
@@ -71,6 +73,7 @@ pub fn startWindowsTrace() -> io::Result<windowsTraceController> {
     }
     Ok(windowsTraceController {
         handle: Some(handle),
+        owner: Arc::new(()),
     })
 }
 impl windowsTraceController {
@@ -167,7 +170,10 @@ mod checks {
     }
     #[test]
     fn stoppedControllerNeedsNoNativeStopAndRejectsQuery() {
-        let mut controller = windowsTraceController { handle: None };
+        let mut controller = windowsTraceController {
+            handle: None,
+            owner: Arc::new(()),
+        };
         assert_eq!(
             controller.readStatus().unwrap_err().kind(),
             io::ErrorKind::BrokenPipe

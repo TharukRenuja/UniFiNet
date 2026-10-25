@@ -16,6 +16,8 @@ struct state {
 /// Hosts must authorize readers before exposing this system-wide traffic evidence.
 pub struct windowsFlowReader {
     inner: Arc<Mutex<state>>,
+    #[cfg(windows)]
+    source: Option<(Arc<()>, super::consumer::windowsTraceCancellation)>,
 }
 impl windowsFlowReader {
     fn new(capacity: usize) -> io::Result<Self> {
@@ -24,6 +26,8 @@ impl windowsFlowReader {
                 window: flowWindow::new(capacity, None)?,
                 failure: None,
             })),
+            #[cfg(windows)]
+            source: None,
         })
     }
     fn receive(&self, event: io::Result<decodedFlowEvent>) -> bool {
@@ -45,6 +49,35 @@ impl windowsFlowReader {
                 false
             }
         }
+    }
+    /// Shared event-window readout with measured losses from this reader's controller.
+    /// Status/count snapshots are not atomic. Errors occur before draining records.
+    #[cfg(windows)]
+    pub fn readFlowData(
+        &mut self,
+        controller: &mut super::trace::windowsTraceController,
+        limit: usize,
+    ) -> io::Result<crate::observe::traffic::flowReadout> {
+        if !(1..=16384).contains(&limit) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid flow read limit",
+            ));
+        }
+        let (owner, token) = self.source.as_ref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Windows flow reader is not attached",
+            )
+        })?;
+        requireOwner(owner, &controller.owner)?;
+        let status = controller.readStatus()?;
+        let losses = token.readDecodeCounts()?.lossReport(&status);
+        let window = self.readFlows(limit)?;
+        Ok(crate::observe::traffic::flowReadout::eventWindow {
+            window,
+            losses: Some(losses),
+        })
     }
     /// Drain at most 1..=16384 keys; capacity drops are reported by the shared batch.
     /// WouldBlock leaves the window unchanged. Decoder/aggregation failure denies reads.
@@ -73,6 +106,15 @@ impl windowsFlowReader {
         inner.window.takeLimited(limit)
     }
 }
+fn requireOwner(expected: &Arc<()>, actual: &Arc<()>) -> io::Result<()> {
+    if !Arc::ptr_eq(expected, actual) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Windows flow controller does not match reader",
+        ));
+    }
+    Ok(())
+}
 /// Open on the authorized caller's chosen thread, then call consumer.process() explicitly.
 /// Capacity is 1..=16384 keys; native and decoder loss counts remain on the consumer token.
 #[cfg(windows)]
@@ -80,12 +122,14 @@ pub fn openWindowsFlowConsumer(
     controller: &mut super::trace::windowsTraceController,
     capacity: usize,
 ) -> io::Result<(super::consumer::windowsTraceConsumer, windowsFlowReader)> {
-    let reader = windowsFlowReader::new(capacity)?;
+    let mut reader = windowsFlowReader::new(capacity)?;
     let writer = windowsFlowReader {
         inner: reader.inner.clone(),
+        source: None,
     };
     let consumer =
         super::consumer::openWindowsTraceConsumer(controller, move |event| writer.receive(event))?;
+    reader.source = Some((controller.owner.clone(), consumer.cancellation()));
     Ok((consumer, reader))
 }
 #[cfg(test)]
@@ -140,6 +184,22 @@ mod checks {
         assert!(!reader.receive(Err(io::Error::from_raw_os_error(50))));
         assert!(!reader.receive(Ok(event(4, 53))));
         assert_eq!(reader.readFlows(1).unwrap_err().raw_os_error(), Some(50));
+    }
+    #[test]
+    fn queryOwnerRejectsForeignControllersWithoutDraining() {
+        let owner = Arc::new(());
+        let retained = owner.clone();
+        let foreign = Arc::new(());
+        let mut reader = windowsFlowReader::new(1).unwrap();
+        assert!(reader.receive(Ok(event(0, 53))));
+        requireOwner(&owner, &retained).unwrap();
+        assert_eq!(
+            requireOwner(&owner, &foreign).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        drop(owner);
+        requireOwner(&retained, &retained.clone()).unwrap();
+        assert_eq!(reader.readFlows(1).unwrap().records.len(), 1);
     }
     #[test]
     fn aggregationFailureAndBusyReadsAreVisible() {
