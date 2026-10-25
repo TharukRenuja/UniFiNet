@@ -16,7 +16,7 @@ pub struct observationLosses {
 #[non_exhaustive]
 pub enum providerLosses {
     linuxCgroup(observationLosses),
-    /// Model for a future ETW provider, not a claim that a Windows collector is available.
+    /// Native session losses plus consumer-run decode counts; system-session integration is pending.
     windowsEtw {
         eventsLost: u64,
         logBuffersLost: u64,

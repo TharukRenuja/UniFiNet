@@ -1,7 +1,10 @@
 //! Caller-driven real-time consumer with independent cancellation ownership.
 #![allow(non_snake_case, non_camel_case_types)]
-use super::{callbacks::context, trace::windowsTraceController};
-use crate::observe::traffic::{decodeWindowsFlowEvent, decodedFlowEvent};
+use super::{
+    callbacks::context,
+    trace::{windowsTraceController, windowsTraceStatus},
+};
+use crate::observe::traffic::{decodeWindowsFlowEvent, decodedFlowEvent, providerLosses};
 use std::{
     cell::UnsafeCell,
     io,
@@ -63,6 +66,20 @@ pub struct windowsTraceCompletion {
     pub decodeFailures: u64,
     pub handlerRequestedStop: bool,
     pub nativeStatus: u32,
+}
+impl windowsTraceCompletion {
+    /// Join this consumer's counts with a status from its own controller session.
+    /// The caller must supply matching status; native counts cover the session,
+    /// while decoding counts cover only this consumer's processing run.
+    pub fn lossReport(&self, status: &windowsTraceStatus) -> providerLosses {
+        providerLosses::windowsEtw {
+            eventsLost: u64::from(status.eventsLost),
+            logBuffersLost: u64::from(status.logBuffersLost),
+            realTimeBuffersLost: u64::from(status.realTimeBuffersLost),
+            unsupportedEvents: self.unsupportedEvents,
+            decodeFailures: self.decodeFailures,
+        }
+    }
 }
 /// Open and process on the caller's chosen thread. No hidden worker/runtime is started.
 /// Keep handlers short; slow/blocked handlers can stall cancellation and increase native loss.
@@ -198,6 +215,34 @@ impl Drop for windowsTraceConsumer {
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn lossReportPreservesDistinctUnitsAndNativeWidth() {
+        let completion = windowsTraceCompletion {
+            eventsDelivered: 19,
+            unsupportedEvents: 7,
+            decodeFailures: 3,
+            handlerRequestedStop: false,
+            nativeStatus: 0,
+        };
+        let status = windowsTraceStatus {
+            eventsLost: u32::MAX,
+            logBuffersLost: 2,
+            realTimeBuffersLost: 5,
+            enabledFlags: 0,
+            bufferSizeKb: 16,
+            numberOfBuffers: 2,
+        };
+        assert_eq!(
+            completion.lossReport(&status),
+            providerLosses::windowsEtw {
+                eventsLost: u64::from(u32::MAX),
+                logBuffersLost: 2,
+                realTimeBuffersLost: 5,
+                unsupportedEvents: 7,
+                decodeFailures: 3,
+            }
+        );
+    }
     #[test]
     fn closedCancellationIsIdempotentWithoutNativeCalls() {
         fn requireSendSync<value: Send + Sync>() {}

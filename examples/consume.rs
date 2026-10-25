@@ -125,6 +125,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(error) = firstError.lock().unwrap().take() {
         return Err(error.into());
     }
+    println!("providerLosses={:?}", completion.lossReport(&finalStatus));
     if completion.decodeFailures != 0 {
         return Err("Consumer reported decoding failures".into());
     }
