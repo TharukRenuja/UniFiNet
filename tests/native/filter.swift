@@ -60,3 +60,15 @@ func activationSelectors(_ identifier: String, _ delegate: activationProbe) {
     OSSystemExtensionManager.shared.submitRequest(activate)
     OSSystemExtensionManager.shared.submitRequest(deactivate)
 }
+
+// Compile the managed policy carrier and KVO key; never invoked by the SDK gate.
+@available(macOS 10.15, *)
+func managedPolicySelectors(_ configuration: NEFilterProviderConfiguration, _ provider: NEFilterProvider, _ observer: NSObject, _ context: UnsafeMutableRawPointer?) {
+    var values = configuration.vendorConfiguration ?? [:]
+    values["org.unifinet.flowPolicy"] = Data()
+    configuration.vendorConfiguration = values
+    let key = #keyPath(NEFilterProvider.filterConfiguration)
+    provider.addObserver(observer, forKeyPath: key, options: .new, context: context)
+    _ = provider.filterConfiguration
+    provider.removeObserver(observer, forKeyPath: key, context: context)
+}

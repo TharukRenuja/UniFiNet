@@ -14,6 +14,10 @@ pub enum macosFilterChange {
         providerBundleIdentifier: String,
         enabled: bool,
     },
+    publishPolicy {
+        providerBundleIdentifier: String,
+        update: super::flows::macosFilterPolicyUpdate,
+    },
     remove {
         providerBundleIdentifier: String,
     },
@@ -30,6 +34,10 @@ impl macosFilterChange {
                 providerBundleIdentifier,
                 ..
             }
+            | Self::publishPolicy {
+                providerBundleIdentifier,
+                ..
+            }
             | Self::remove {
                 providerBundleIdentifier,
             } => providerBundleIdentifier,
@@ -38,6 +46,14 @@ impl macosFilterChange {
     pub(crate) fn validate(&self) -> io::Result<()> {
         let name = self.provider();
         validateBundleIdentifier(name)?;
+        if let Self::publishPolicy { update, .. } = self {
+            if update.revision() == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Policy update revision must be nonzero",
+                ));
+            }
+        }
         if let Self::configure { label, .. } = self {
             if label.len() > 512 || label.trim().is_empty() || label.chars().any(char::is_control) {
                 return Err(io::Error::new(
@@ -136,6 +152,22 @@ mod checks {
             };
             assert!(request.validate().is_err());
         }
+    }
+    #[test]
+    fn policyPublicationNeedsAnExistingOwnerAndNonzeroRevision() {
+        let request = macosFilterChange::publishPolicy {
+            providerBundleIdentifier: "org.example.filter".into(),
+            update: super::super::flows::macosFilterPolicyUpdate::revoke { revision: 1 },
+        };
+        request.validate().unwrap();
+        assert!(!request.admits(None, false, false));
+        assert!(request.admits(Some("org.example.filter"), true, false));
+        assert!(!request.admits(Some("org.example.filter"), true, true));
+        let zero = macosFilterChange::publishPolicy {
+            providerBundleIdentifier: "org.example.filter".into(),
+            update: super::super::flows::macosFilterPolicyUpdate::revoke { revision: 0 },
+        };
+        assert!(zero.validate().is_err());
     }
     #[test]
     fn explicitOwnerAndSocketOnlyScopeAreRequired() {

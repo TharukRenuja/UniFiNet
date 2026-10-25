@@ -52,6 +52,22 @@ fn main() -> std::io::Result<()> {
     publication.publish(flowPolicy::new(2, &[])?)?;
     assert_eq!(publication.revision(), 2);
     println!("Revocation withheld policy; stale regrant rejected; newer publication accepted.");
+    #[cfg(feature = "macosFilter")]
+    {
+        use unifinet::control::flows::{
+            macosFilterAction, macosFilterFallback, macosFilterPolicyUpdate,
+        };
+        let update = macosFilterPolicyUpdate::publish {
+            policy: flowPolicy::new(3, &[])?,
+            fallback: macosFilterFallback {
+                insufficientEvidence: macosFilterAction::drop,
+                outOfScope: macosFilterAction::drop,
+            },
+        };
+        let bytes = update.encode()?;
+        assert_eq!(macosFilterPolicyUpdate::decode(&bytes)?.revision(), 3);
+        println!("Bounded policy record round-trip passed; no native preferences changed.");
+    }
     // The host authenticates updates and owns native verdict delivery.
     Ok(())
 }

@@ -100,3 +100,6 @@ pub(crate) mod preferences;
 
 #[cfg(feature = "macosFilter")]
 pub(crate) mod extensions;
+
+#[cfg(feature = "macosFilter")]
+pub(crate) mod policy;

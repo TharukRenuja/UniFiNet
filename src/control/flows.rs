@@ -177,5 +177,12 @@ pub struct macosFilterFallback {
 }
 #[cfg(all(feature = "macosFilter", target_os = "macos"))]
 pub use crate::platform::macos::provider::{
-    macosFilterController, registerMacosFilterProvider, startMacosFilterExtension,
+    macosFilterController, registerMacosFilterProvider, registerMacosManagedFilterProvider,
+    startMacosFilterExtension,
 };
+
+#[cfg(feature = "macosFilter")]
+#[path = "policy.rs"]
+mod policy;
+#[cfg(feature = "macosFilter")]
+pub use policy::macosFilterPolicyUpdate;

@@ -19,6 +19,7 @@ static busy: AtomicBool = AtomicBool::new(false);
 pub enum macosFilterPreferenceError {
     load { error: Retained<NSError> },
     ownershipMismatch,
+    policyRejected,
     save { error: Retained<NSError> },
     remove { error: Retained<NSError> },
     callbackFailure,
@@ -28,6 +29,7 @@ impl fmt::Debug for macosFilterPreferenceError {
         let stage = match self {
             Self::load { .. } => "load",
             Self::ownershipMismatch => "ownership",
+            Self::policyRejected => "policy",
             Self::save { .. } => "save",
             Self::remove { .. } => "remove",
             Self::callbackFailure => "callback",
@@ -122,6 +124,19 @@ fn loaded(manager: &NEFilterManager, change: &macosFilterChange, state: &Arc<req
                 manager.setProviderConfiguration(Some(&configuration));
                 manager.setLocalizedDescription(Some(&NSString::from_str(label)));
                 manager.setEnabled(*enabled);
+            }
+        }
+        macosFilterChange::publishPolicy { update, .. } => {
+            let Some(configuration) = configuration else {
+                state.finish(Err(macosFilterPreferenceError::ownershipMismatch));
+                return;
+            };
+            if super::policy::write(&configuration, update).is_err() {
+                state.finish(Err(macosFilterPreferenceError::policyRejected));
+                return;
+            }
+            unsafe {
+                manager.setProviderConfiguration(Some(&configuration));
             }
         }
         macosFilterChange::setEnabled { enabled, .. } => unsafe { manager.setEnabled(*enabled) },
