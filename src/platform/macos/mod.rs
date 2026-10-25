@@ -103,3 +103,6 @@ pub(crate) mod extensions;
 
 #[cfg(feature = "macosFilter")]
 pub(crate) mod policy;
+
+#[cfg(feature = "macosFilter")]
+pub(crate) mod reports;

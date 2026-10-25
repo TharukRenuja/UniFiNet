@@ -41,7 +41,7 @@ fn definiteVerdict(decision: flowDecision) -> Option<bool> {
     }
 }
 #[cfg(target_os = "macos")]
-fn boundedString(value: &objc2_foundation::NSString, maxUnits: usize) -> Option<String> {
+pub(crate) fn boundedString(value: &objc2_foundation::NSString, maxUnits: usize) -> Option<String> {
     (value.length() <= maxUnits).then(|| value.to_string())
 }
 #[cfg(target_os = "macos")]
@@ -58,14 +58,23 @@ pub(crate) fn evaluate(
     let nativeProtocol = protocol(unsafe { socket.socketType() }, unsafe {
         socket.socketProtocol()
     });
-    let nativeDestination = endpoint(socket);
+    let nativeDestination = endpoint(socket, false);
     policy.evaluate(nativeDirection, nativeDestination, nativeProtocol)
 }
 #[cfg(target_os = "macos")]
 #[allow(deprecated)] // Public legacy endpoint API; no DNS guessing from remoteHostname.
-fn endpoint(socket: &objc2_network_extension::NEFilterSocketFlow) -> Option<SocketAddr> {
+pub(crate) fn endpoint(
+    socket: &objc2_network_extension::NEFilterSocketFlow,
+    local: bool,
+) -> Option<SocketAddr> {
     use objc2_network_extension::NWHostEndpoint;
-    let endpoint = unsafe { socket.remoteEndpoint() }?;
+    let endpoint = unsafe {
+        if local {
+            socket.localEndpoint()
+        } else {
+            socket.remoteEndpoint()
+        }
+    }?;
     let endpoint = endpoint.downcast_ref::<NWHostEndpoint>()?;
     let host = unsafe { endpoint.hostname() };
     let port = unsafe { endpoint.port() };

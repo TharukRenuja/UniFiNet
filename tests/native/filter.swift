@@ -17,7 +17,18 @@ final class filterProbe: NEFilterDataProvider {
             _ = socket.socketType
             _ = socket.socketProtocol
         }
-        return NEFilterNewFlowVerdict.allow()
+        let verdict = NEFilterNewFlowVerdict.allow()
+        verdict.shouldReport = true
+        return verdict
+    }
+
+    override func handle(_ report: NEFilterReport) {
+        _ = report.event
+        _ = report.action
+        _ = report.bytesInboundCount
+        _ = report.bytesOutboundCount
+        _ = report.flow?.identifier.uuidString
+        _ = report.flow?.sourceAppIdentifier
     }
 
     override func stopFilter(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {

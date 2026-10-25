@@ -12,3 +12,6 @@ pub mod traffic;
 
 #[cfg(feature = "trafficObserve")]
 pub mod window;
+
+#[cfg(feature = "macosFilter")]
+pub mod reports;

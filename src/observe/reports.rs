@@ -1,0 +1,164 @@
+//! Raw macOS filter reports. Counts are neither normalized deltas nor proven cumulative totals.
+#![allow(non_snake_case, non_camel_case_types)]
+use std::{
+    collections::VecDeque,
+    fmt, io,
+    net::SocketAddr,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+/// Native codes and optional evidence; no inferred PID, process lifetime or payload.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct macosFlowReport {
+    pub event: isize,
+    pub action: isize,
+    pub flowId: Option<String>,
+    pub appIdentifier: Option<String>,
+    pub direction: Option<isize>,
+    pub socketFamily: Option<i32>,
+    pub socketType: Option<i32>,
+    pub socketProtocol: Option<i32>,
+    pub localEndpoint: Option<SocketAddr>,
+    pub remoteEndpoint: Option<SocketAddr>,
+    /// Raw NEFilterReport counts, present only for closed/statistics events (3/4).
+    pub nativeByteCounts: Option<(u64, u64)>,
+}
+impl fmt::Debug for macosFlowReport {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output
+            .debug_struct("macosFlowReport")
+            .field("event", &self.event)
+            .field("action", &self.action)
+            .finish_non_exhaustive()
+    }
+}
+/// One process-local subscription. Dropping its last handle detaches future reporting requests.
+/// Existing flows may still emit reports; these are discarded after detachment.
+pub struct macosFilterReports {
+    queue: Mutex<VecDeque<macosFlowReport>>,
+    capacity: usize,
+    dropped: AtomicU64,
+}
+impl macosFilterReports {
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn new(capacity: usize) -> io::Result<Self> {
+        if !(1..=16_384).contains(&capacity) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Report capacity must be 1..16384",
+            ));
+        }
+        Ok(Self {
+            queue: Mutex::new(VecDeque::with_capacity(capacity)),
+            capacity,
+            dropped: AtomicU64::new(0),
+        })
+    }
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn push(&self, report: macosFlowReport) {
+        if let Ok(mut queue) = self.queue.try_lock() {
+            if queue.len() < self.capacity {
+                queue.push_back(report);
+                return;
+            }
+        }
+        self.noteDrop();
+    }
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn noteDrop(&self) {
+        let _ = self
+            .dropped
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                Some(value.saturating_add(1))
+            });
+    }
+    /// Removes at most limit records, preserving FIFO order and remaining records.
+    pub fn drain(&self, limit: usize) -> io::Result<Vec<macosFlowReport>> {
+        if limit == 0 || limit > self.capacity {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid report drain limit",
+            ));
+        }
+        let mut queue = self
+            .queue
+            .lock()
+            .map_err(|_| io::Error::other("Report queue poisoned"))?;
+        let count = limit.min(queue.len());
+        Ok(queue.drain(..count).collect())
+    }
+    /// Saturating local capacity/contention/panic drops only. Native losses/coverage remain unknown.
+    pub fn droppedReports(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn nativeCounts(
+    event: isize,
+    counts: impl FnOnce() -> (u64, u64),
+) -> Option<(u64, u64)> {
+    matches!(event, 3 | 4).then(counts)
+}
+#[cfg(test)]
+mod checks {
+    use super::*;
+    fn record(event: isize) -> macosFlowReport {
+        macosFlowReport {
+            event,
+            action: 1,
+            flowId: Some("private-flow".into()),
+            appIdentifier: Some("private-app".into()),
+            direction: None,
+            socketFamily: None,
+            socketType: None,
+            socketProtocol: None,
+            localEndpoint: None,
+            remoteEndpoint: Some("192.0.2.1:443".parse().unwrap()),
+            nativeByteCounts: None,
+        }
+    }
+    #[test]
+    fn boundedFifoRetainsRemainderAndReportsDrops() {
+        assert!(macosFilterReports::new(0).is_err());
+        assert!(macosFilterReports::new(16_385).is_err());
+        let reports = macosFilterReports::new(2).unwrap();
+        reports.push(record(1));
+        reports.push(record(2));
+        reports.push(record(3));
+        assert_eq!(reports.droppedReports(), 1);
+        assert!(reports.drain(0).is_err());
+        assert!(reports.drain(3).is_err());
+        assert_eq!(reports.drain(1).unwrap()[0].event, 1);
+        assert_eq!(reports.drain(2).unwrap()[0].event, 2);
+        assert!(reports.drain(2).unwrap().is_empty());
+        let held = reports.queue.lock().unwrap();
+        reports.push(record(4));
+        drop(held);
+        assert_eq!(reports.droppedReports(), 2);
+        reports.dropped.store(u64::MAX, Ordering::Relaxed);
+        reports.noteDrop();
+        assert_eq!(reports.droppedReports(), u64::MAX);
+    }
+    #[test]
+    fn countsOnlyBelongToClosedAndStatisticsEvents() {
+        for event in [3, 4] {
+            assert_eq!(nativeCounts(event, || (7, 9)), Some((7, 9)));
+        }
+        for event in [-1, 0, 1, 2, 5, isize::MAX] {
+            assert_eq!(
+                nativeCounts(event, || panic!("unavailable counts read")),
+                None
+            );
+        }
+    }
+    #[test]
+    fn debugDoesNotExposeMetadata() {
+        let output = format!("{:?}", record(3));
+        for private in ["private-flow", "private-app", "192.0.2.1", "443"] {
+            assert!(!output.contains(private));
+        }
+    }
+}

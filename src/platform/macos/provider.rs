@@ -160,11 +160,11 @@ mod native {
         NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSString, ns_string,
     };
     use objc2_network_extension::{
-        NEFilterDataProvider, NEFilterFlow, NEFilterNewFlowVerdict, NEProvider,
+        NEFilterDataProvider, NEFilterFlow, NEFilterNewFlowVerdict, NEFilterReport, NEProvider,
         NEProviderStopReason,
     };
     use std::sync::{
-        Mutex, OnceLock,
+        Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     };
     #[allow(non_upper_case_globals)]
@@ -174,9 +174,34 @@ mod native {
     pub struct macosFilterController {
         state: Mutex<providerState>,
         extensionStarted: AtomicBool,
+        reports: Mutex<Weak<crate::observe::reports::macosFilterReports>>,
         managedProvider: Option<String>,
     }
     impl macosFilterController {
+        /// Opt in to future flow-close reports in this provider process. One live subscription.
+        /// No periodic reports, persistence, app IPC or retrospective coverage are enabled.
+        pub fn openReports(
+            &self,
+            capacity: usize,
+        ) -> io::Result<Arc<crate::observe::reports::macosFilterReports>> {
+            let mut slot = self
+                .reports
+                .lock()
+                .map_err(|_| io::Error::other("Report subscription poisoned"))?;
+            if slot.upgrade().is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Report subscription already open",
+                ));
+            }
+            let reports = Arc::new(crate::observe::reports::macosFilterReports::new(capacity)?);
+            *slot = Arc::downgrade(&reports);
+            Ok(reports)
+        }
+        fn reportSubscription(&self) -> Option<Arc<crate::observe::reports::macosFilterReports>> {
+            self.reports.lock().ok()?.upgrade()
+        }
+
         /// Strict revision ordering is retained across stop/restart within this process only.
         pub fn publish(&self, policy: flowPolicy) -> io::Result<()> {
             self.requireDirectAuthority()?;
@@ -279,10 +304,26 @@ mod native {
                     let Ok(state) = value.state.try_lock() else { return macosFilterAction::drop; };
                     state.decide(&self.ivars().owner, |policy| super::super::filter::evaluate(policy, flow).decision)
                 });
-                match action {
+                let verdict = match action {
                     macosFilterAction::allow => unsafe { NEFilterNewFlowVerdict::allowVerdict() },
                     macosFilterAction::drop => unsafe { NEFilterNewFlowVerdict::dropVerdict() },
-                }
+                };
+                boundary((), || {
+                    if controller.get().and_then(|value| value.reportSubscription()).is_some() {
+                        unsafe { verdict.setShouldReport(true); }
+                    }
+                });
+                verdict
+            }
+            #[unsafe(method(handleReport:))]
+            fn report(&self, report: &NEFilterReport) {
+                boundary((), || {
+                    let Some(value) = controller.get() else { return; };
+                    let Some(reports) = value.reportSubscription() else { return; };
+                    let owned = value.state.try_lock().ok().is_some_and(|state| state.owns(&self.ivars().owner));
+                    if !owned { reports.noteDrop(); return; }
+                    if !boundary(false, || { reports.push(super::super::reports::decode(report)); true }) { reports.noteDrop(); }
+                });
             }
         }
     );
@@ -445,6 +486,7 @@ mod native {
             .set(macosFilterController {
                 state: Mutex::new(state),
                 extensionStarted: AtomicBool::new(false),
+                reports: Mutex::new(Weak::new()),
                 managedProvider,
             })
             .map_err(|_| {
