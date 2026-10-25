@@ -1,7 +1,14 @@
 //! Descriptor scan with explicit unsupported classification and native error propagation.
 #![allow(non_snake_case)]
+#[cfg(target_os = "macos")]
 use crate::system::sockets::{addressFamily, remaining, socketProtocol, socketSnapshot};
-use std::{io, time::Instant};
+use std::io;
+#[cfg(target_os = "macos")]
+use std::time::Instant;
+fn isUnclassified(kind: io::ErrorKind, nativeCode: Option<i32>) -> bool {
+    kind == io::ErrorKind::Unsupported && nativeCode.is_none()
+}
+#[cfg(target_os = "macos")]
 pub(crate) fn listProcessSockets(
     processId: u32,
     family: addressFamily,
@@ -24,7 +31,7 @@ pub(crate) fn listProcessSockets(
                 records.push(detail.record);
             }
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => unclassified += 1,
+            Err(error) if isUnclassified(error.kind(), error.raw_os_error()) => unclassified += 1,
             Err(error) => return Err(error),
         }
     }
@@ -48,4 +55,19 @@ pub(crate) fn listProcessSockets(
         },
         Some(unclassified),
     ))
+}
+
+#[cfg(test)]
+mod checks {
+    use super::*;
+    #[test]
+    fn nativeUnsupportedIsNotAnUnclassifiedDescriptor() {
+        assert!(isUnclassified(io::ErrorKind::Unsupported, None));
+        assert!(!isUnclassified(io::ErrorKind::Unsupported, Some(45)));
+        assert!(!isUnclassified(io::ErrorKind::PermissionDenied, Some(1)));
+        assert!(!isUnclassified(io::ErrorKind::InvalidData, None));
+        let native = io::Error::from_raw_os_error(45);
+        assert!(!isUnclassified(native.kind(), native.raw_os_error()));
+        assert_eq!(native.raw_os_error(), Some(45));
+    }
 }

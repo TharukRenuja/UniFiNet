@@ -219,3 +219,7 @@ mod windowsCallbackChecks;
 #[cfg(all(test, feature = "trafficObserve", not(windows)))]
 #[path = "windows/window.rs"]
 mod windowsWindowChecks;
+
+#[cfg(all(test, feature = "processSockets", not(target_os = "macos")))]
+#[path = "macos/process-sockets.rs"]
+mod macosProcessSocketChecks;
