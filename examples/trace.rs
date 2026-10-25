@@ -26,7 +26,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if collision.kind() != std::io::ErrorKind::AlreadyExists {
         return Err(collision.into());
     }
-    controller.stop()?;
+    let stopped = controller
+        .stopWithStatus()?
+        .ok_or("Missing native stop-time statistics")?;
+    println!("stopStatus={stopped:?}");
+    if controller.stopWithStatus()?.is_some() {
+        return Err("Repeated stop unexpectedly returned fresh statistics".into());
+    }
     controller.stop()?;
     if controller.readStatus().err().map(|error| error.kind())
         != Some(std::io::ErrorKind::BrokenPipe)

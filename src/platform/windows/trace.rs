@@ -98,19 +98,17 @@ impl windowsTraceController {
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
-        Ok(windowsTraceStatus {
-            eventsLost: buffer.native.EventsLost,
-            logBuffersLost: buffer.native.LogBuffersLost,
-            realTimeBuffersLost: buffer.native.RealTimeBuffersLost,
-            enabledFlags: buffer.native.EnableFlags,
-            bufferSizeKb: buffer.native.BufferSize,
-            numberOfBuffers: buffer.native.NumberOfBuffers,
-        })
+        Ok(nativeStatus(&buffer.native))
     }
     /// Idempotent after a successful stop. Failure retains ownership so explicit retry is possible.
     pub fn stop(&mut self) -> io::Result<()> {
+        self.stopWithStatus().map(|_| ())
+    }
+    /// Returns native stop-time statistics when this call stops the session. None means it
+    /// was already stopped, not zero loss. Consumer callback quiescence remains separate.
+    pub fn stopWithStatus(&mut self) -> io::Result<Option<windowsTraceStatus>> {
         let Some(handle) = self.handle else {
-            return Ok(());
+            return Ok(None);
         };
         let mut buffer = properties();
         let status = unsafe {
@@ -125,7 +123,17 @@ impl windowsTraceController {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
         self.handle = None;
-        Ok(())
+        Ok(Some(nativeStatus(&buffer.native)))
+    }
+}
+fn nativeStatus(native: &EVENT_TRACE_PROPERTIES) -> windowsTraceStatus {
+    windowsTraceStatus {
+        eventsLost: native.EventsLost,
+        logBuffersLost: native.LogBuffersLost,
+        realTimeBuffersLost: native.RealTimeBuffersLost,
+        enabledFlags: native.EnableFlags,
+        bufferSizeKb: native.BufferSize,
+        numberOfBuffers: native.NumberOfBuffers,
     }
 }
 impl Drop for windowsTraceController {
@@ -165,6 +173,7 @@ mod checks {
             io::ErrorKind::BrokenPipe
         );
         controller.stop().unwrap();
+        assert!(controller.stopWithStatus().unwrap().is_none());
         controller.stop().unwrap();
     }
 }
