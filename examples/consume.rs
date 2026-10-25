@@ -11,6 +11,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     run()
 }
+#[cfg(any(windows, test))]
+fn isUnsupportedHeader(kind: std::io::ErrorKind, nativeCode: Option<i32>) -> bool {
+    kind == std::io::ErrorKind::Unsupported && nativeCode.is_none()
+}
 #[cfg(windows)]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     use std::{
@@ -86,7 +90,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            Err(error) if error.kind() != std::io::ErrorKind::Unsupported => {
+            Err(error) if !isUnsupportedHeader(error.kind(), error.raw_os_error()) => {
                 let mut first = failure.lock().unwrap();
                 if first.is_none() {
                     *first = Some(error);
@@ -153,4 +157,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "Windows consumer proof requires Windows",
     )
     .into())
+}
+
+#[cfg(test)]
+mod checks {
+    use super::isUnsupportedHeader;
+    use std::io::ErrorKind;
+    #[test]
+    fn nativeUnsupportedFailureIsNotIgnoredAsHeaderMetadata() {
+        assert!(isUnsupportedHeader(ErrorKind::Unsupported, None));
+        assert!(!isUnsupportedHeader(ErrorKind::Unsupported, Some(50)));
+        assert!(!isUnsupportedHeader(ErrorKind::InvalidData, None));
+        assert!(!isUnsupportedHeader(ErrorKind::PermissionDenied, Some(5)));
+    }
 }
