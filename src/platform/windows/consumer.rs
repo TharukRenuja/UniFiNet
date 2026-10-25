@@ -84,8 +84,8 @@ pub struct windowsTraceCompletion {
     pub handlerRequestedStop: bool,
     pub nativeStatus: u32,
 }
-impl windowsTraceCompletion {
-    /// Join this consumer's counts with a status from its own controller session.
+impl windowsDecodeCounts {
+    /// Join a live count snapshot with status from the same owned controller session.
     /// The caller must supply matching status; native counts cover the session,
     /// while decoding counts cover only this consumer's processing run.
     pub fn lossReport(&self, status: &windowsTraceStatus) -> providerLosses {
@@ -96,6 +96,18 @@ impl windowsTraceCompletion {
             unsupportedEvents: self.unsupportedEvents,
             decodeFailures: self.decodeFailures,
         }
+    }
+}
+impl windowsTraceCompletion {
+    /// Join completed counts with status from the same owned controller session.
+    /// Native and decoder counts may cover different intervals; no session match is validated.
+    pub fn lossReport(&self, status: &windowsTraceStatus) -> providerLosses {
+        windowsDecodeCounts {
+            eventsDelivered: self.eventsDelivered,
+            unsupportedEvents: self.unsupportedEvents,
+            decodeFailures: self.decodeFailures,
+        }
+        .lossReport(status)
     }
 }
 /// Open and process on the caller's chosen thread. No hidden worker/runtime is started.
@@ -250,6 +262,12 @@ mod checks {
             bufferSizeKb: 16,
             numberOfBuffers: 2,
         };
+        let live = windowsDecodeCounts {
+            eventsDelivered: completion.eventsDelivered,
+            unsupportedEvents: completion.unsupportedEvents,
+            decodeFailures: completion.decodeFailures,
+        };
+        assert_eq!(live.lossReport(&status), completion.lossReport(&status));
         assert_eq!(
             completion.lossReport(&status),
             providerLosses::windowsEtw {
