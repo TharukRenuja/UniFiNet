@@ -58,11 +58,55 @@ pub enum macosXpcScope {
     user,
     system,
 }
+/// Version1 response status. Errors carry no data; success carries one bounded binary page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum macosReportStatus {
+    success = 0,
+    denied = 1,
+    invalidRequest = 2,
+    unavailable = 3,
+    internalError = 4,
+}
+impl TryFrom<u32> for macosReportStatus {
+    type Error = io::Error;
+    fn try_from(code: u32) -> io::Result<Self> {
+        match code {
+            0 => Ok(Self::success),
+            1 => Ok(Self::denied),
+            2 => Ok(Self::invalidRequest),
+            3 => Ok(Self::unavailable),
+            4 => Ok(Self::internalError),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Unknown report response status",
+            )),
+        }
+    }
+}
 #[cfg(target_os = "macos")]
-pub use crate::platform::macos::xpc::{newMacosXpcConnection, newMacosXpcListener};
+pub use crate::platform::macos::xpc::{
+    macosReportInterfaces, macosReportRequests, macosReportResponses, newMacosReportInterfaces,
+    newMacosXpcConnection, newMacosXpcListener,
+};
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn responseStatusDoesNotCoerceUnknownOrErrorIntoSuccess() {
+        for value in [
+            macosReportStatus::success,
+            macosReportStatus::denied,
+            macosReportStatus::invalidRequest,
+            macosReportStatus::unavailable,
+            macosReportStatus::internalError,
+        ] {
+            assert_eq!(macosReportStatus::try_from(value as u32).unwrap(), value);
+        }
+        for code in [5, 255, u32::MAX] {
+            assert!(macosReportStatus::try_from(code).is_err());
+        }
+    }
     #[test]
     fn signingIdentityRejectsRequirementInjection() {
         for team in [
