@@ -2,7 +2,7 @@
 #![allow(non_camel_case_types, non_snake_case)]
 use super::{
     consumer::{windowsTraceCancellation, windowsTraceConsumer},
-    trace::{startWindowsTrace, windowsTraceController},
+    trace::{startWindowsTrace, windowsTraceController, windowsTraceStatus},
     window::{openWindowsFlowConsumer, windowsFlowReader},
 };
 use crate::observe::traffic::{flowReadout, providerLosses};
@@ -51,15 +51,25 @@ impl session {
         let status = self.query()?.controller.readStatus()?;
         Ok(self.control.readDecodeCounts()?.lossReport(&status))
     }
-    pub(crate) fn close(mut self) -> io::Result<()> {
+    fn cleanup(&mut self) -> io::Result<Option<windowsTraceStatus>> {
         let delivery = self.control.close().map(|_| ());
         // Poison blocks queries, but must not skip cleanup of the owned controller.
         let state = self
             .inner
             .get_mut()
             .unwrap_or_else(|error| error.into_inner());
-        let source = state.controller.stop();
-        delivery.and(source)
+        let source = state.controller.stopWithStatus();
+        delivery?;
+        source
+    }
+    pub(crate) fn close(mut self) -> io::Result<()> {
+        self.cleanup().map(|_| ())
+    }
+    pub(crate) fn closeWithLosses(mut self) -> io::Result<Option<providerLosses>> {
+        let Some(status) = self.cleanup()? else {
+            return Ok(None);
+        };
+        Ok(Some(self.control.readDecodeCounts()?.lossReport(&status)))
     }
     pub(crate) fn stopProcessing(&self) -> io::Result<()> {
         self.control.close().map(|_| ())
@@ -86,6 +96,7 @@ mod checks {
     #[test]
     fn explicitCloseReleasesStoppedAndPoisonedOwnersWithoutNativeCalls() {
         stopped().close().unwrap();
+        assert!(stopped().closeWithLosses().unwrap().is_none());
         let source = stopped();
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut guard = source.inner.lock().unwrap();

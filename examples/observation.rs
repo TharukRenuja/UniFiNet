@@ -96,9 +96,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "Common stream verified controlled UDP send/receive; records={}, no reported loss.",
         window.records.len()
     );
-    Arc::try_unwrap(session)
+    let finalLosses = Arc::try_unwrap(session)
         .map_err(|_| "Query session still shared")?
-        .close()?;
+        .closeWithLosses()?;
+    match finalLosses {
+        Some(providerLosses::windowsEtw {
+            eventsLost: 0,
+            logBuffersLost: 0,
+            realTimeBuffersLost: 0,
+            decodeFailures: 0,
+            ..
+        }) => (),
+        _ => return Err("Missing or nonzero final Windows loss report".into()),
+    }
     println!("Explicit close acknowledged; independently verify native session cleanup.");
     Ok(())
 }

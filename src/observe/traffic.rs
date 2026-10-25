@@ -335,6 +335,20 @@ impl trafficSession {
             Ok(())
         }
     }
+    /// Consume ownership and preserve available native stop-time losses. Windows combines
+    /// source-stop counters with a decoder snapshot; join processing first for final decoding.
+    /// Linux returns None, not a fabricated final counter report. Cleanup errors remain errors.
+    pub fn closeWithLosses(self) -> io::Result<Option<providerLosses>> {
+        #[cfg(windows)]
+        {
+            self.native.closeWithLosses()
+        }
+        #[cfg(not(windows))]
+        {
+            drop(self);
+            Ok(None)
+        }
+    }
     /// Requested destinations only; does not establish success, byte transfer or per-request actor.
     pub fn readRequestedPeers(
         &self,

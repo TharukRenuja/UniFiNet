@@ -382,6 +382,6 @@ fn dedicatedCgroupObservation() {
         && record.remoteEndpoint.address == udpRemote.ip() && record.remoteEndpoint.port == udpRemote.port()
         && record.sentBytes > 0 && record.receivedBytes > 0
         && matches!(record.identity, unifinet::observe::traffic::trafficIdentity::operation {processId, ..} if processId == std::process::id())));
-    session.close().unwrap();
+    assert!(session.closeWithLosses().unwrap().is_none());
     assert_eq!(descriptorCount(), before);
 }
