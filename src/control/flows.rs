@@ -161,3 +161,21 @@ pub fn macosFlowVerdict(
 ) -> Option<objc2::rc::Retained<NEFilterNewFlowVerdict>> {
     crate::platform::macos::filter::verdict(result)
 }
+
+/// Explicit native new-flow fallback; this is a host policy choice, not missing-evidence inference.
+#[cfg(feature = "macosFilter")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum macosFilterAction {
+    allow,
+    drop,
+}
+#[cfg(feature = "macosFilter")]
+#[derive(Clone, Copy, Debug)]
+pub struct macosFilterFallback {
+    pub insufficientEvidence: macosFilterAction,
+    pub outOfScope: macosFilterAction,
+}
+#[cfg(all(feature = "macosFilter", target_os = "macos"))]
+pub use crate::platform::macos::provider::{
+    macosFilterController, registerMacosFilterProvider, startMacosFilterExtension,
+};

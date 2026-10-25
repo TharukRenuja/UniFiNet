@@ -223,3 +223,7 @@ mod windowsWindowChecks;
 #[cfg(all(test, feature = "processSockets", not(target_os = "macos")))]
 #[path = "macos/process-sockets.rs"]
 mod macosProcessSocketChecks;
+
+#[cfg(all(test, feature = "macosFilter", not(target_os = "macos")))]
+#[path = "macos/provider.rs"]
+mod macosProviderChecks;

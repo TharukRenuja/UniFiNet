@@ -367,6 +367,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block2"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cdeb9d870516001442e364c5220d3574d2da8dc765554b4a617230d33fa58ef5"
+dependencies = [
+ "objc2",
+]
+
+[[package]]
 name = "blocking"
 version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2367,6 +2376,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9126ecdaea052ce2a6b7a894303d0806368b92c77165052da1c3eb52d9e5f9b1"
 dependencies = [
+ "block2",
  "objc2",
  "objc2-foundation",
 ]
@@ -4188,6 +4198,7 @@ version = "0.1.0"
 dependencies = [
  "async-imap",
  "async-io",
+ "block2",
  "bytes",
  "etherparse",
  "futures-util",
