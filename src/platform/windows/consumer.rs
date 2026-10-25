@@ -28,8 +28,25 @@ pub enum windowsTraceClose {
 #[derive(Clone)]
 pub struct windowsTraceCancellation {
     handle: Arc<Mutex<Option<PROCESSTRACE_HANDLE>>>,
+    context: Arc<context>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct windowsDecodeCounts {
+    pub eventsDelivered: u64,
+    pub unsupportedEvents: u64,
+    pub decodeFailures: u64,
 }
 impl windowsTraceCancellation {
+    /// Point-in-time counts, not liveness or completion evidence. Never waits for a handler.
+    pub fn readDecodeCounts(&self) -> io::Result<windowsDecodeCounts> {
+        let [eventsDelivered, unsupportedEvents, decodeFailures] = self.context.readCounts()?;
+        Ok(windowsDecodeCounts {
+            eventsDelivered,
+            unsupportedEvents,
+            decodeFailures,
+        })
+    }
+
     pub fn close(&self) -> io::Result<windowsTraceClose> {
         let mut handle = match self.handle.try_lock() {
             Ok(handle) => handle,
@@ -143,9 +160,10 @@ pub fn openWindowsTraceConsumer(
         return Err(io::Error::last_os_error());
     }
     Ok(windowsTraceConsumer {
-        context,
+        context: context.clone(),
         cancellation: windowsTraceCancellation {
             handle: Arc::new(Mutex::new(Some(handle))),
+            context,
         },
         processed: false,
         logfile,
@@ -249,6 +267,7 @@ mod checks {
         requireSendSync::<windowsTraceCancellation>();
         let cancellation = windowsTraceCancellation {
             handle: Arc::new(Mutex::new(None)),
+            context: Arc::new(context::new(|_| true)),
         };
         assert_eq!(
             cancellation.close().unwrap(),

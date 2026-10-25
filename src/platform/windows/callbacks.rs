@@ -89,6 +89,22 @@ impl context {
             }
         }
     }
+    pub(super) fn readCounts(&self) -> io::Result<[u64; 3]> {
+        let inner = self.inner.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Windows trace callback is active",
+            ),
+            std::sync::TryLockError::Poisoned(_) => {
+                io::Error::other("Windows trace callback state is poisoned")
+            }
+        })?;
+        Ok([
+            inner.delivered,
+            inner.unsupportedEvents,
+            inner.decodeFailures,
+        ])
+    }
     /// Call only after native processing returns and callbacks have quiesced.
     pub(super) fn finish(&self) -> io::Result<(u64, bool, u64, u64)> {
         if self.failed.load(Ordering::SeqCst) {
@@ -211,6 +227,21 @@ mod checks {
             (12, 6)
         );
         assert_eq!(batch.records[0].flow.sampleIndex, 3);
+    }
+    #[test]
+    fn countReadDoesNotBlockOrFailDelivery() {
+        let state = context::new(|_| true);
+        assert_eq!(state.readCounts().unwrap(), [0, 0, 0]);
+        let guard = state.inner.lock().unwrap();
+        assert_eq!(
+            state.readCounts().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(guard);
+        assert!(state.canContinue());
+        state.deliver(|_| Err(io::Error::from_raw_os_error(5)));
+        assert_eq!(state.readCounts().unwrap(), [1, 0, 1]);
+        assert!(state.canContinue());
     }
     #[test]
     fn headerSkipsAndNativeFailuresRemainDistinct() {

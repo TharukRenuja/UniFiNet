@@ -400,6 +400,6 @@ pub use crate::platform::windows::trace::{
 
 #[cfg(windows)]
 pub use crate::platform::windows::consumer::{
-    openWindowsTraceConsumer, windowsTraceCancellation, windowsTraceClose, windowsTraceCompletion,
-    windowsTraceConsumer,
+    openWindowsTraceConsumer, windowsDecodeCounts, windowsTraceCancellation, windowsTraceClose,
+    windowsTraceCompletion, windowsTraceConsumer,
 };
