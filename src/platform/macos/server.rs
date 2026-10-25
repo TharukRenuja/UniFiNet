@@ -399,3 +399,7 @@ mod checks {
         state.shutdown();
     }
 }
+
+#[cfg(all(test, feature = "trafficObserve"))]
+#[path = "../../../tests/native/xpc.rs"]
+mod signed;
