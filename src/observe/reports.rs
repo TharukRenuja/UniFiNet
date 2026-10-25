@@ -9,6 +9,23 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+/// Apple's nominal cadence, not a deadline or a count-interval guarantee.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum macosReportFrequency {
+    low,
+    medium,
+    high,
+}
+impl macosReportFrequency {
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn nativeValue(self) -> isize {
+        match self {
+            Self::low => 1,
+            Self::medium => 2,
+            Self::high => 3,
+        }
+    }
+}
 /// Native codes and optional evidence; no inferred PID, process lifetime or payload.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -40,11 +57,15 @@ impl fmt::Debug for macosFlowReport {
 pub struct macosFilterReports {
     queue: Mutex<VecDeque<macosFlowReport>>,
     capacity: usize,
+    frequency: Option<macosReportFrequency>,
     dropped: AtomicU64,
 }
 impl macosFilterReports {
     #[cfg(any(target_os = "macos", test))]
-    pub(crate) fn new(capacity: usize) -> io::Result<Self> {
+    pub(crate) fn new(
+        capacity: usize,
+        frequency: Option<macosReportFrequency>,
+    ) -> io::Result<Self> {
         if !(1..=16_384).contains(&capacity) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -54,6 +75,7 @@ impl macosFilterReports {
         Ok(Self {
             queue: Mutex::new(VecDeque::with_capacity(capacity)),
             capacity,
+            frequency,
             dropped: AtomicU64::new(0),
         })
     }
@@ -74,6 +96,11 @@ impl macosFilterReports {
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 Some(value.saturating_add(1))
             });
+    }
+    /// Requested periodic cadence for future verdicts; None requests close reports only.
+    /// This does not acknowledge native delivery or modify already admitted flows.
+    pub fn frequency(&self) -> Option<macosReportFrequency> {
+        self.frequency
     }
     /// Removes at most limit records, preserving FIFO order and remaining records.
     pub fn drain(&self, limit: usize) -> io::Result<Vec<macosFlowReport>> {
@@ -122,9 +149,9 @@ mod checks {
     }
     #[test]
     fn boundedFifoRetainsRemainderAndReportsDrops() {
-        assert!(macosFilterReports::new(0).is_err());
-        assert!(macosFilterReports::new(16_385).is_err());
-        let reports = macosFilterReports::new(2).unwrap();
+        assert!(macosFilterReports::new(0, None).is_err());
+        assert!(macosFilterReports::new(16_385, None).is_err());
+        let reports = macosFilterReports::new(2, None).unwrap();
         reports.push(record(1));
         reports.push(record(2));
         reports.push(record(3));
@@ -153,6 +180,27 @@ mod checks {
                 None
             );
         }
+    }
+    #[test]
+    fn periodicSelectionIsExplicitAndDoesNotChangeCounts() {
+        assert_eq!(macosFilterReports::new(1, None).unwrap().frequency(), None);
+        for (frequency, native) in [
+            (macosReportFrequency::low, 1),
+            (macosReportFrequency::medium, 2),
+            (macosReportFrequency::high, 3),
+        ] {
+            assert_eq!(frequency.nativeValue(), native);
+            let reports = macosFilterReports::new(1, Some(frequency)).unwrap();
+            assert_eq!(reports.frequency(), Some(frequency));
+            let mut value = record(4);
+            value.nativeByteCounts = Some((71, 97));
+            reports.push(value);
+            assert_eq!(
+                reports.drain(1).unwrap()[0].nativeByteCounts,
+                Some((71, 97))
+            );
+        }
+        assert!(macosFilterReports::new(0, Some(macosReportFrequency::high)).is_err());
     }
     #[test]
     fn debugDoesNotExposeMetadata() {

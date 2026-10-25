@@ -83,3 +83,13 @@ func managedPolicySelectors(_ configuration: NEFilterProviderConfiguration, _ pr
     _ = provider.filterConfiguration
     provider.removeObserver(observer, forKeyPath: key, context: context)
 }
+
+
+// macOS10.15.4 selectors only; this function is not invoked by the source gate.
+@available(macOS 10.15.4, *)
+func periodicReportSelectors(_ verdict: NEFilterNewFlowVerdict) {
+    verdict.statisticsReportFrequency = .low
+    verdict.statisticsReportFrequency = .medium
+    verdict.statisticsReportFrequency = .high
+    _ = verdict.statisticsReportFrequency
+}

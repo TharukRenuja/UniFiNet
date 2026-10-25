@@ -154,14 +154,14 @@ mod native {
     use block2::DynBlock;
     use objc2::rc::{Allocated, Retained};
     use objc2::runtime::AnyObject;
-    use objc2::{ClassType, DefinedClass, MainThreadMarker, define_class, msg_send};
+    use objc2::{ClassType, DefinedClass, MainThreadMarker, define_class, msg_send, sel};
     use objc2_foundation::{
         NSBundle, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions,
         NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSString, ns_string,
     };
     use objc2_network_extension::{
-        NEFilterDataProvider, NEFilterFlow, NEFilterNewFlowVerdict, NEFilterReport, NEProvider,
-        NEProviderStopReason,
+        NEFilterDataProvider, NEFilterFlow, NEFilterNewFlowVerdict, NEFilterReport,
+        NEFilterReportFrequency, NEProvider, NEProviderStopReason,
     };
     use std::sync::{
         Mutex, OnceLock, Weak,
@@ -184,6 +184,29 @@ mod native {
             &self,
             capacity: usize,
         ) -> io::Result<Arc<crate::observe::reports::macosFilterReports>> {
+            self.openReportSubscription(capacity, None)
+        }
+        /// Requests periodic statistics and close reports for future verdicts. Native timing and
+        /// count intervals are not guaranteed; unsupported runtimes fail before subscribing.
+        pub fn openPeriodicReports(
+            &self,
+            capacity: usize,
+            frequency: crate::observe::reports::macosReportFrequency,
+        ) -> io::Result<Arc<crate::observe::reports::macosFilterReports>> {
+            let probe = unsafe { NEFilterNewFlowVerdict::allowVerdict() };
+            if !probe.respondsToSelector(sel!(setStatisticsReportFrequency:)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Periodic filter reports require native statistics-report support",
+                ));
+            }
+            self.openReportSubscription(capacity, Some(frequency))
+        }
+        fn openReportSubscription(
+            &self,
+            capacity: usize,
+            frequency: Option<crate::observe::reports::macosReportFrequency>,
+        ) -> io::Result<Arc<crate::observe::reports::macosFilterReports>> {
             let mut slot = self
                 .reports
                 .lock()
@@ -194,7 +217,9 @@ mod native {
                     "Report subscription already open",
                 ));
             }
-            let reports = Arc::new(crate::observe::reports::macosFilterReports::new(capacity)?);
+            let reports = Arc::new(crate::observe::reports::macosFilterReports::new(
+                capacity, frequency,
+            )?);
             *slot = Arc::downgrade(&reports);
             Ok(reports)
         }
@@ -309,8 +334,13 @@ mod native {
                     macosFilterAction::drop => unsafe { NEFilterNewFlowVerdict::dropVerdict() },
                 };
                 boundary((), || {
-                    if controller.get().and_then(|value| value.reportSubscription()).is_some() {
-                        unsafe { verdict.setShouldReport(true); }
+                    if let Some(reports) = controller.get().and_then(|value| value.reportSubscription()) {
+                        unsafe {
+                            verdict.setShouldReport(true);
+                            if let Some(frequency) = reports.frequency() {
+                                verdict.setStatisticsReportFrequency(NEFilterReportFrequency(frequency.nativeValue()));
+                            }
+                        }
                     }
                 });
                 verdict
@@ -422,6 +452,31 @@ mod native {
             );
         }
         #[test]
+        fn periodicSubscriptionHonorsRuntimeAndSingleOwner() {
+            use crate::observe::reports::macosReportFrequency;
+            let value = macosFilterController {
+                state: Mutex::new(providerState::managed(0)),
+                extensionStarted: AtomicBool::new(false),
+                reports: Mutex::new(Weak::new()),
+                managedProvider: None,
+            };
+            let probe = unsafe { NEFilterNewFlowVerdict::allowVerdict() };
+            let supports = probe.respondsToSelector(sel!(setStatisticsReportFrequency:));
+            let result = value.openPeriodicReports(2, macosReportFrequency::medium);
+            if supports {
+                let reports = result.unwrap();
+                assert_eq!(reports.frequency(), Some(macosReportFrequency::medium));
+                assert!(
+                    matches!(value.openReports(1), Err(error) if error.kind() == io::ErrorKind::AlreadyExists)
+                );
+                drop(reports);
+            } else {
+                assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::Unsupported));
+            }
+            assert!(value.reportSubscription().is_none());
+            assert_eq!(value.openReports(1).unwrap().frequency(), None);
+        }
+        #[test]
         fn callbackPanicBecomesDropDecision() {
             assert_eq!(
                 boundary(macosFilterAction::drop, || panic!(
@@ -501,16 +556,18 @@ mod native {
     #[cfg(feature = "trafficObserve")]
     pub(crate) fn openReports(
         capacity: usize,
+        frequency: Option<crate::observe::reports::macosReportFrequency>,
     ) -> io::Result<Arc<crate::observe::reports::macosFilterReports>> {
-        controller
-            .get()
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotConnected,
-                    "Register this process's filter provider first",
-                )
-            })?
-            .openReports(capacity)
+        let value = controller.get().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotConnected,
+                "Register this process's filter provider first",
+            )
+        })?;
+        match frequency {
+            None => value.openReports(capacity),
+            Some(frequency) => value.openPeriodicReports(capacity, frequency),
+        }
     }
     /// Enter Apple's system-extension mode on the main thread after registration. This does not
     /// activate/install a bundle or grant approval. The signed host must keep its native loop alive.

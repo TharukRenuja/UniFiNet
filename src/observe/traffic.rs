@@ -168,6 +168,12 @@ pub enum observationScope<'scope> {
     /// Close reports inside this process's registered macOS filter provider, not all OS traffic.
     #[cfg(feature = "macosFilter")]
     macosProvider { capacity: usize },
+    /// Explicit native periodic reports plus closes, inside the registered macOS provider only.
+    #[cfg(feature = "macosFilter")]
+    macosPeriodicReports {
+        capacity: usize,
+        frequency: super::reports::macosReportFrequency,
+    },
     /// System-wide observation; Windows requires the explicit stream/processor factory.
     system,
 }
@@ -181,22 +187,12 @@ pub fn openObservation(scope: &File) -> io::Result<trafficSession> {
 pub fn openScopedObservation(scope: observationScope<'_>) -> io::Result<trafficSession> {
     match scope {
         #[cfg(feature = "macosFilter")]
-        observationScope::macosProvider { capacity } => {
-            #[cfg(target_os = "macos")]
-            {
-                Ok(trafficSession {
-                    native: crate::platform::macos::stream::open(capacity)?,
-                })
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let _ = capacity;
-                Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "macOS provider reports are unavailable on this OS",
-                ))
-            }
-        }
+        observationScope::macosProvider { capacity } => openMacosReports(capacity, None),
+        #[cfg(feature = "macosFilter")]
+        observationScope::macosPeriodicReports {
+            capacity,
+            frequency,
+        } => openMacosReports(capacity, Some(frequency)),
         observationScope::linuxCgroup(scope) => {
             #[cfg(target_os = "linux")]
             {
@@ -217,6 +213,26 @@ pub fn openScopedObservation(scope: observationScope<'_>) -> io::Result<trafficS
             io::ErrorKind::Unsupported,
             "System-wide native traffic observation is unavailable",
         )),
+    }
+}
+#[cfg(feature = "macosFilter")]
+fn openMacosReports(
+    capacity: usize,
+    frequency: Option<super::reports::macosReportFrequency>,
+) -> io::Result<trafficSession> {
+    #[cfg(target_os = "macos")]
+    {
+        Ok(trafficSession {
+            native: crate::platform::macos::stream::open(capacity, frequency)?,
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (capacity, frequency);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "macOS provider reports are unavailable on this OS",
+        ))
     }
 }
 /// Explicit processing side of a stream. Create and run it on the host's chosen thread.

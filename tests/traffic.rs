@@ -402,3 +402,12 @@ fn providerScopeRequiresRegistrationInThisProcess() {
     use unifinet::observe::traffic::{observationScope, openObservationStream};
     assert!(matches!(openObservationStream(observationScope::macosProvider {capacity: 32}), Err(error) if error.kind() == std::io::ErrorKind::NotConnected));
 }
+
+#[cfg(all(feature = "macosFilter", not(target_os = "macos")))]
+#[test]
+fn periodicProviderScopeNeverFallsBackToAnotherSource() {
+    use unifinet::observe::{reports::macosReportFrequency, traffic::{observationScope, openObservationStream}};
+    for frequency in [macosReportFrequency::low, macosReportFrequency::medium, macosReportFrequency::high] {
+        assert!(matches!(openObservationStream(observationScope::macosPeriodicReports {capacity: 32, frequency}), Err(error) if error.kind() == std::io::ErrorKind::Unsupported));
+    }
+}

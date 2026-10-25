@@ -9,9 +9,12 @@ pub(crate) struct session {
     reports: Arc<macosFilterReports>,
 }
 #[cfg(target_os = "macos")]
-pub(crate) fn open(capacity: usize) -> io::Result<session> {
+pub(crate) fn open(
+    capacity: usize,
+    frequency: Option<crate::observe::reports::macosReportFrequency>,
+) -> io::Result<session> {
     Ok(session {
-        reports: super::provider::openReports(capacity)?,
+        reports: super::provider::openReports(capacity, frequency)?,
     })
 }
 impl session {
@@ -36,7 +39,7 @@ mod checks {
     use crate::observe::reports::macosFlowReport;
     #[test]
     fn adapterDrainsRawCountsAndKeepsLossUnknown() {
-        let reports = Arc::new(macosFilterReports::new(1).unwrap());
+        let reports = Arc::new(macosFilterReports::new(1, None).unwrap());
         let report = macosFlowReport {
             event: 3,
             action: 1,

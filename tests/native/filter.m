@@ -10,3 +10,6 @@ _Static_assert(NETrafficDirectionAny == 0 && NETrafficDirectionInbound == 1 && N
 #import <SystemExtensions/SystemExtensions.h>
 _Static_assert(OSSystemExtensionRequestCompleted == 0 && OSSystemExtensionRequestWillCompleteAfterReboot == 1, "System extension request result constants changed");
 _Static_assert(OSSystemExtensionReplacementActionCancel == 0 && OSSystemExtensionReplacementActionReplace == 1, "System extension replacement action constants changed");
+
+_Static_assert(NEFilterReportFrequencyNone == 0 && NEFilterReportFrequencyLow == 1 && NEFilterReportFrequencyMedium == 2 && NEFilterReportFrequencyHigh == 3, "Filter report frequency constants changed");
+_Static_assert(NEFilterReportEventFlowClosed == 3 && NEFilterReportEventStatistics == 4, "Filter byte-count report events changed");
