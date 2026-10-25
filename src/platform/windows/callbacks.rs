@@ -139,6 +139,60 @@ mod checks {
         );
     }
     #[test]
+    fn continuingCallbacksFeedWindowWithoutReplayingIndices() {
+        use crate::{
+            observe::{
+                traffic::{flowSample, trafficIdentity},
+                window::flowWindow,
+            },
+            system::{addressFamily, socketEndpoint, socketProtocol},
+        };
+        let window = Arc::new(Mutex::new(flowWindow::new(1, None).unwrap()));
+        let totals = window.clone();
+        let state = context::new(move |event| {
+            totals.lock().unwrap().record(event.unwrap()).unwrap();
+            true
+        });
+        for step in 0..4 {
+            state.deliver(|index| {
+                Ok(decodedFlowEvent {
+                    byteBasis: "fixtureBytes",
+                    flow: flowSample {
+                        sampleIndex: index,
+                        nativeSocketCookie: None,
+                        family: addressFamily::ipv4,
+                        protocol: socketProtocol::udp,
+                        localEndpoint: socketEndpoint {
+                            address: "192.0.2.1".parse().unwrap(),
+                            port: 12345,
+                            scopeId: None,
+                        },
+                        remoteEndpoint: socketEndpoint {
+                            address: "198.51.100.2".parse().unwrap(),
+                            port: if step == 2 { 54 } else { 53 },
+                            scopeId: None,
+                        },
+                        identity: trafficIdentity::processIdOnly { processId: 7 },
+                        sentBytes: 4,
+                        receivedBytes: 2,
+                    },
+                })
+            });
+        }
+        assert_eq!(state.finish().unwrap(), (4, false));
+        let batch = window.lock().unwrap().take();
+        assert_eq!(batch.records.len(), 1);
+        assert_eq!(batch.capacityDroppedEvents, 1);
+        assert_eq!(
+            (
+                batch.records[0].flow.sentBytes,
+                batch.records[0].flow.receivedBytes
+            ),
+            (12, 6)
+        );
+        assert_eq!(batch.records[0].flow.sampleIndex, 3);
+    }
+    #[test]
     fn concurrentOrReentrantDeliveryIsVisibleRatherThanBlocking() {
         let state = context::new(|_| true);
         let guard = state.inner.lock().unwrap();

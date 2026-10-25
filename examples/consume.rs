@@ -22,7 +22,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         time::Duration,
     };
     use unifinet::{
-        observe::traffic::{openWindowsTraceConsumer, startWindowsTrace, trafficIdentity},
+        observe::{
+            traffic::{openWindowsTraceConsumer, startWindowsTrace, trafficIdentity},
+            window::flowWindow,
+        },
         system::socketProtocol,
     };
     let sender = UdpSocket::bind("127.0.0.1:0")?;
@@ -33,6 +36,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let remote = receiver.local_addr()?;
     let observed = Arc::new((AtomicBool::new(false), AtomicBool::new(false)));
     let firstError = Arc::new(Mutex::new(None));
+    let window = Arc::new(Mutex::new(flowWindow::new(2, None)?));
+    let totals = window.clone();
     let flags = observed.clone();
     let failure = firstError.clone();
     let processId = std::process::id();
@@ -43,7 +48,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if event.flow.protocol == socketProtocol::udp
                     && event.flow.identity == (trafficIdentity::processIdOnly { processId }) =>
             {
-                let flow = event.flow;
+                let flow = &event.flow;
+                let mut matched = false;
                 if flow.localEndpoint.address == local.ip()
                     && flow.localEndpoint.port == local.port()
                     && flow.remoteEndpoint.address == remote.ip()
@@ -51,6 +57,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     && flow.sentBytes > 0
                 {
                     flags.0.store(true, Ordering::SeqCst);
+                    matched = true;
                 }
                 if flow.localEndpoint.address == remote.ip()
                     && flow.localEndpoint.port == remote.port()
@@ -59,6 +66,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     && flow.receivedBytes > 0
                 {
                     flags.1.store(true, Ordering::SeqCst);
+                    matched = true;
+                }
+                if matched {
+                    let result = totals.lock().unwrap().record(event);
+                    let error = match result {
+                        Ok(true) => None,
+                        Ok(false) => {
+                            Some(std::io::Error::other("Controlled window exceeded two keys"))
+                        }
+                        Err(error) => Some(error),
+                    };
+                    if let Some(error) = error {
+                        let mut first = failure.lock().unwrap();
+                        if first.is_none() {
+                            *first = Some(error);
+                        }
+                        return false;
+                    }
                 }
             }
             Err(error) if error.kind() != std::io::ErrorKind::Unsupported => {
@@ -99,7 +124,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !observed.0.load(Ordering::SeqCst) || !observed.1.load(Ordering::SeqCst) {
         return Err("Missing owned IPv4 UDP send/receive evidence".into());
     }
-    println!("Owned IPv4 UDP event delivery observed; no full accounting or crash-cleanup claim.");
+    let batch = window.lock().unwrap().take();
+    println!(
+        "windowRecords={} capacityDroppedEvents={}",
+        batch.records.len(),
+        batch.capacityDroppedEvents
+    );
+    if batch.records.len() != 2
+        || batch.capacityDroppedEvents != 0
+        || batch.processTimeBasis.is_some()
+        || !batch.records.iter().any(|event| event.flow.sentBytes > 0)
+        || !batch
+            .records
+            .iter()
+            .any(|event| event.flow.receivedBytes > 0)
+    {
+        return Err("Missing bounded owned flow-window evidence".into());
+    }
+    println!(
+        "Owned IPv4 UDP delivery and bounded window observed; no full accounting or crash-cleanup claim."
+    );
     Ok(())
 }
 #[cfg(not(windows))]
