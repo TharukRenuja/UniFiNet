@@ -403,3 +403,6 @@ pub use crate::platform::windows::consumer::{
     openWindowsTraceConsumer, windowsDecodeCounts, windowsTraceCancellation, windowsTraceClose,
     windowsTraceCompletion, windowsTraceConsumer,
 };
+
+#[cfg(windows)]
+pub use crate::platform::windows::window::{openWindowsFlowConsumer, windowsFlowReader};

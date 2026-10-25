@@ -107,3 +107,6 @@ pub(crate) mod trace;
 mod callbacks;
 #[cfg(feature = "trafficObserve")]
 pub(crate) mod consumer;
+
+#[cfg(feature = "trafficObserve")]
+pub(crate) mod window;

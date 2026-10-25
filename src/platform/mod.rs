@@ -215,3 +215,7 @@ mod windowsObserveChecks;
 #[cfg(all(test, feature = "trafficObserve", not(windows)))]
 #[path = "windows/callbacks.rs"]
 mod windowsCallbackChecks;
+
+#[cfg(all(test, feature = "trafficObserve", not(windows)))]
+#[path = "windows/window.rs"]
+mod windowsWindowChecks;
