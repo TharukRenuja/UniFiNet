@@ -11,6 +11,23 @@ struct grantState {
     readers: Vec<u32>,
     closed: bool,
 }
+impl grantState {
+    fn authorize(&self, userId: u32) -> io::Result<()> {
+        if self.closed {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "Report access closed",
+            ));
+        }
+        if self.readers.binary_search(&userId).is_err() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Report reader denied",
+            ));
+        }
+        Ok(())
+    }
+}
 /// Trusted host-owned access controller. This does not create or authenticate an XPC listener.
 /// All listed users may drain the whole source; this is not per-user traffic filtering/broadcast.
 pub struct macosReportAccess {
@@ -85,6 +102,12 @@ impl macosReportAccess {
     pub fn getPage(&self, limit: usize) -> io::Result<macosReportPage> {
         crate::platform::macos::reports::readPage(self, limit)
     }
+    pub(crate) fn authorizeReader(&self, userId: u32) -> io::Result<()> {
+        self.state
+            .lock()
+            .map_err(|_| io::Error::other("Report grants poisoned"))?
+            .authorize(userId)
+    }
     pub(crate) fn readForUser(&self, userId: u32, limit: usize) -> io::Result<macosReportPage> {
         if !(1..=super::reports::maxMacosReportRecords).contains(&limit) {
             return Err(io::Error::new(
@@ -97,18 +120,7 @@ impl macosReportAccess {
             .state
             .lock()
             .map_err(|_| io::Error::other("Report grants poisoned"))?;
-        if state.closed {
-            return Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "Report access closed",
-            ));
-        }
-        if state.readers.binary_search(&userId).is_err() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Report reader denied",
-            ));
-        }
+        state.authorize(userId)?;
         let reports = self.reports.drain(limit)?;
         Ok(macosReportPage {
             grantRevision: state.revision,
@@ -139,6 +151,20 @@ mod checks {
             nativeByteCounts: Some((19, 31)),
         });
         reports
+    }
+    #[test]
+    fn connectionAdmissionChecksCurrentGrantsWithoutDraining() {
+        let source = source();
+        let access = newMacosReportAccess(source.clone());
+        assert!(access.authorizeReader(0).is_err());
+        access.replaceReaders(1, &[1000]).unwrap();
+        access.authorizeReader(1000).unwrap();
+        assert!(access.authorizeReader(0).is_err());
+        assert_eq!(source.drain(1).unwrap().len(), 1);
+        access.replaceReaders(2, &[]).unwrap();
+        assert!(access.authorizeReader(1000).is_err());
+        access.close().unwrap();
+        assert!(access.authorizeReader(1000).is_err());
     }
     #[test]
     fn denialRevocationAndInvalidPagesDoNotConsumeReports() {

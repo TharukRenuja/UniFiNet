@@ -163,13 +163,22 @@ pub fn decodeMacosReportResponse(
     }
 }
 #[cfg(feature = "macosFilter")]
+#[path = "admission.rs"]
+mod admission;
+#[cfg(feature = "macosFilter")]
 #[path = "exchange.rs"]
 mod exchange;
+#[cfg(all(feature = "macosFilter", target_os = "macos"))]
+pub(crate) use admission::reportRequestGate;
+#[cfg(feature = "macosFilter")]
+pub use admission::{macosReportMinInterval, maxMacosReportConnections};
 #[cfg(all(feature = "macosFilter", any(target_os = "macos", test)))]
 #[path = "inbox.rs"]
 mod inbox;
 #[cfg(all(target_os = "macos", feature = "macosFilter"))]
-pub use crate::platform::macos::xpc::{macosReportClient, newMacosReportClient};
+pub use crate::platform::macos::xpc::{
+    macosReportClient, macosReportServer, newMacosReportClient, newMacosReportServer,
+};
 #[cfg(target_os = "macos")]
 pub use crate::platform::macos::xpc::{
     macosReportInterfaces, macosReportRequests, macosReportResponses, newMacosReportInterfaces,

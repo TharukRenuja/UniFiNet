@@ -161,6 +161,7 @@ pub enum protocolOperation {
     localIpc,
     macosXpcSetup,
     macosReportClient,
+    macosReportServer,
     localUserAdmission,
     windowsLocalServer,
     tls,
@@ -231,7 +232,9 @@ pub fn getCompiledProtocol(operation: protocolOperation) -> capabilityStatus {
         asyncTcpUdp => cfg!(feature = "transportAsync"),
         icmpProbe => cfg!(feature = "icmp"),
         macosXpcSetup => cfg!(feature = "macosXpc"),
-        macosReportClient => cfg!(all(feature = "macosXpc", feature = "macosFilter")),
+        macosReportClient | macosReportServer => {
+            cfg!(all(feature = "macosXpc", feature = "macosFilter"))
+        }
         localIpc | localUserAdmission | windowsLocalServer => cfg!(feature = "localIpc"),
         tls => cfg!(feature = "tls"),
         http => cfg!(feature = "http"),
@@ -257,7 +260,7 @@ pub fn getCompiledProtocol(operation: protocolOperation) -> capabilityStatus {
         target_os = "macos"
     ));
     let implemented = match operation {
-        macosXpcSetup | macosReportClient => cfg!(target_os = "macos"),
+        macosXpcSetup | macosReportClient | macosReportServer => cfg!(target_os = "macos"),
         localUserAdmission => desktop && cfg!(unix),
         windowsLocalServer => cfg!(target_os = "windows"),
         _ => desktop,
@@ -279,6 +282,10 @@ mod discoveryChecks {
         assert_eq!(
             getCompiledProtocol(protocolOperation::macosXpcSetup),
             classify(cfg!(feature = "macosXpc"), cfg!(target_os = "macos"))
+        );
+        assert_eq!(
+            getCompiledProtocol(protocolOperation::macosReportServer),
+            getCompiledProtocol(protocolOperation::macosReportClient)
         );
         assert_eq!(
             getCompiledProtocol(protocolOperation::macosReportClient),

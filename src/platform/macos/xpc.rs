@@ -159,6 +159,11 @@ pub fn newMacosReportInterfaces() -> io::Result<macosReportInterfaces> {
 mod client;
 #[cfg(feature = "macosFilter")]
 pub use client::{macosReportClient, newMacosReportClient};
+#[cfg(feature = "macosFilter")]
+#[path = "server.rs"]
+mod server;
+#[cfg(feature = "macosFilter")]
+pub use server::{macosReportServer, newMacosReportServer};
 #[cfg(test)]
 mod checks {
     use super::*;
