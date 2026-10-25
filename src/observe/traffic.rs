@@ -21,6 +21,15 @@ pub enum providerLosses {
         droppedReports: u64,
         nativeReportsLost: Option<u64>,
     },
+    /// Last received provider counters plus locally unsuccessful submitted requests. Before the
+    /// first page the provider counters/revision are unknown; failedRequests is not lost reports.
+    #[cfg(all(feature = "macosFilter", feature = "macosXpc"))]
+    macosRemoteFilter {
+        droppedReports: Option<u64>,
+        nativeReportsLost: Option<u64>,
+        grantRevision: Option<u64>,
+        failedRequests: u64,
+    },
     /// Native session losses plus consumer-run decode counts; measurement intervals may differ.
     windowsEtw {
         eventsLost: u64,
@@ -79,11 +88,16 @@ pub struct flowSnapshot {
 #[non_exhaustive]
 pub enum flowReadout {
     cumulative(flowSnapshot),
-    /// Raw provider reports, not deltas or proven cumulative totals. In-provider scope only.
+    /// Raw reports acquired in-provider, not deltas or proven cumulative totals.
     #[cfg(feature = "macosFilter")]
     macosReports {
         reports: Vec<super::reports::macosFlowReport>,
         losses: providerLosses,
+    },
+    /// Remote raw page, preserving its grant revision and provider-loss metadata.
+    #[cfg(all(feature = "macosFilter", feature = "macosXpc"))]
+    macosRemoteReports {
+        page: super::reports::macosReportPage,
     },
     eventWindow {
         window: super::window::flowWindowBatch,
@@ -174,6 +188,15 @@ pub enum observationScope<'scope> {
         capacity: usize,
         frequency: super::reports::macosReportFrequency,
     },
+    /// Explicit signed macOS report service. No filter installation/enabling or reader grant.
+    /// Connecting may start an already registered peer through native launchd policy.
+    #[cfg(all(feature = "macosFilter", feature = "macosXpc"))]
+    macosService {
+        service: &'scope str,
+        namespace: crate::protocols::xpc::macosXpcScope,
+        peer: &'scope crate::protocols::xpc::macosXpcIdentity,
+        timeout: std::time::Duration,
+    },
     /// System-wide observation; Windows requires the explicit stream/processor factory.
     system,
 }
@@ -193,6 +216,30 @@ pub fn openScopedObservation(scope: observationScope<'_>) -> io::Result<trafficS
             capacity,
             frequency,
         } => openMacosReports(capacity, Some(frequency)),
+        #[cfg(all(feature = "macosFilter", feature = "macosXpc"))]
+        observationScope::macosService {
+            service,
+            namespace,
+            peer,
+            timeout,
+        } => {
+            #[cfg(target_os = "macos")]
+            {
+                Ok(trafficSession {
+                    native: crate::platform::macos::stream::openService(
+                        service, namespace, peer, timeout,
+                    )?,
+                })
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (service, namespace, peer, timeout);
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "macOS remote reports are unavailable on this OS",
+                ))
+            }
+        }
         observationScope::linuxCgroup(scope) => {
             #[cfg(target_os = "linux")]
             {
@@ -257,10 +304,11 @@ impl trafficProcessor {
     }
 }
 /// Open the exact scope and return its query session plus an optional caller-run processor.
-/// Linux cgroups and in-provider macOS reports need no processor; Windows system observation
-/// requires running Some(processor). The macOS scope does not activate a filter.
+/// Linux cgroups and local/remote macOS reports need no processor; Windows system observation
+/// requires running Some(processor). macOS scopes do not activate a filter. Remote reads are
+/// nonblocking; WouldBlock means awaiting a reply or the safe request interval, not empty data.
 /// To use a worker, create/process there and send the query session to the host. No elevation,
-/// thread creation, automatic reconnect or fallback to a broader scope is performed.
+/// library-created worker, automatic reconnect or fallback to a broader scope is performed.
 pub fn openObservationStream(
     scope: observationScope<'_>,
 ) -> io::Result<(trafficSession, Option<trafficProcessor>)> {
@@ -288,7 +336,7 @@ impl trafficSession {
         }
         #[cfg(all(target_os = "macos", feature = "macosFilter"))]
         {
-            Ok(self.native.losses())
+            self.native.losses()
         }
         #[cfg(not(any(
             target_os = "linux",
@@ -401,7 +449,8 @@ impl trafficSession {
     }
     /// Consume ownership and preserve available native stop-time losses. Windows combines
     /// source-stop counters with a decoder snapshot; join processing first for final decoding.
-    /// macOS returns a local drop snapshot, without proving native quiescence/final delivery.
+    /// macOS returns observed provider counters; remote sessions also count abandoned pending
+    /// reads. No native quiescence/final delivery is proven, and pre-first-page losses stay unknown.
     /// Linux returns None, not a fabricated final counter report. Cleanup errors remain errors.
     pub fn closeWithLosses(self) -> io::Result<Option<providerLosses>> {
         #[cfg(windows)]
@@ -410,9 +459,7 @@ impl trafficSession {
         }
         #[cfg(all(target_os = "macos", feature = "macosFilter"))]
         {
-            let losses = self.native.losses();
-            drop(self);
-            Ok(Some(losses))
+            self.native.closeWithLosses().map(Some)
         }
         #[cfg(not(any(windows, all(target_os = "macos", feature = "macosFilter"))))]
         {

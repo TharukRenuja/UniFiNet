@@ -411,3 +411,17 @@ fn periodicProviderScopeNeverFallsBackToAnotherSource() {
         assert!(matches!(openObservationStream(observationScope::macosPeriodicReports {capacity: 32, frequency}), Err(error) if error.kind() == std::io::ErrorKind::Unsupported));
     }
 }
+
+#[cfg(all(feature = "macosFilter", feature = "macosXpc", not(target_os = "macos")))]
+#[test]
+fn remoteMacosScopeNeverFallsBackToLocalCollection() {
+    use unifinet::{protocols::xpc::{newMacosXpcIdentity, macosXpcScope}, observe::traffic::{observationScope, openObservationStream}};
+    let peer = newMacosXpcIdentity("AB12CD34EF", "org.unifinet.fixture").unwrap();
+    for namespace in [macosXpcScope::user, macosXpcScope::system] {
+        let result = openObservationStream(observationScope::macosService {
+            service: "org.unifinet.fixture", namespace, peer: &peer,
+            timeout: std::time::Duration::from_secs(5),
+        });
+        assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::Unsupported));
+    }
+}

@@ -147,6 +147,7 @@ pub enum inspectionOperation {
     interfaceCounters,
     interfaceKinds,
     trafficObservation,
+    remoteTrafficObservation,
 }
 /// Protocol integrations; availability does not imply equivalent protocol coverage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +214,14 @@ pub fn getCompiledInspection(operation: inspectionOperation) -> capabilityStatus
         queueDisciplines => (cfg!(feature = "queueInfo"), linux),
         interfaceCounters => (cfg!(feature = "counterInfo"), desktop),
         interfaceKinds => (cfg!(feature = "linkInfo"), desktop),
+        remoteTrafficObservation => (
+            cfg!(all(
+                feature = "trafficObserve",
+                feature = "macosFilter",
+                feature = "macosXpc"
+            )),
+            mac,
+        ),
         trafficObservation => (
             cfg!(feature = "trafficObserve"),
             linux || windows || (mac && cfg!(feature = "macosFilter")),
@@ -291,6 +300,20 @@ mod discoveryChecks {
             getCompiledProtocol(protocolOperation::macosReportClient),
             classify(
                 cfg!(all(feature = "macosXpc", feature = "macosFilter")),
+                cfg!(target_os = "macos")
+            )
+        );
+    }
+    #[test]
+    fn remoteTrafficDiscoveryRequiresTheWholeAdapter() {
+        assert_eq!(
+            getCompiledInspection(inspectionOperation::remoteTrafficObservation),
+            classify(
+                cfg!(all(
+                    feature = "trafficObserve",
+                    feature = "macosFilter",
+                    feature = "macosXpc"
+                )),
                 cfg!(target_os = "macos")
             )
         );

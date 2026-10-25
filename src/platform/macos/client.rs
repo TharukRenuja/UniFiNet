@@ -1,5 +1,6 @@
-//! Owned signed-connection client; no native object is moved into Rust shared state.
+//! Owned signed-connection client; callback state contains no native objects.
 #![allow(non_snake_case, non_camel_case_types)]
+use super::ownership::retainedConnection;
 use super::{macosReportResponses, newMacosReportInterfaces, newMacosXpcConnection};
 use crate::protocols::xpc::{
     macosReportResponse, macosXpcError, macosXpcIdentity, macosXpcScope, reportInbox,
@@ -102,9 +103,10 @@ define_class!(
 );
 /// One owned native connection, one pending request and one unread result. No native handles
 /// are exposed, automatic reconnect or background timer is installed, or admin authority granted.
-/// Thread transfer follows Foundation bindings; this handle is not made Send/Sync.
+/// Ownership can transfer under the documented native connection Sendable contract. Mutable
+/// client access must be serialized; no blanket Sync implementation is provided.
 pub struct macosReportClient {
-    connection: Retained<NSXPCConnection>,
+    connection: retainedConnection,
     receiver: Option<Retained<reportReceiver>>,
     state: Arc<clientState>,
 }
@@ -141,7 +143,7 @@ pub fn newMacosReportClient(
     connection.setInterruptionHandler(Some(&disconnected));
     connection.setInvalidationHandler(Some(&disconnected));
     let client = macosReportClient {
-        connection,
+        connection: retainedConnection(connection),
         receiver: Some(receiver),
         state,
     };
@@ -284,5 +286,7 @@ mod checks {
         }
         fn sendSync<T: Send + Sync>() {}
         sendSync::<clientState>();
+        fn send<T: Send>() {}
+        send::<macosReportClient>();
     }
 }

@@ -158,6 +158,9 @@ pub fn newMacosReportInterfaces() -> io::Result<macosReportInterfaces> {
 #[path = "client.rs"]
 mod client;
 #[cfg(feature = "macosFilter")]
+#[path = "ownership.rs"]
+mod ownership;
+#[cfg(feature = "macosFilter")]
 pub use client::{macosReportClient, newMacosReportClient};
 #[cfg(feature = "macosFilter")]
 #[path = "server.rs"]

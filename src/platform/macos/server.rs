@@ -1,5 +1,6 @@
 //! Owned signed listener with bounded admitted connections; no grants or launchd setup.
 #![allow(non_snake_case, non_camel_case_types)]
+use super::ownership::retainedConnection;
 use super::{macosReportRequests, newMacosReportInterfaces, newMacosXpcListener};
 use crate::{
     observe::access::macosReportAccess,
@@ -25,12 +26,6 @@ use std::{
     },
     time::Instant,
 };
-// Apple declares NSXPCConnection Sendable. Only this private retained connection is moved;
-// configuration finishes on admission, pool mutation is locked, and native invalidation is unlocked.
-// https://developer.apple.com/documentation/foundation/nsxpcconnection
-struct retainedConnection(Retained<NSXPCConnection>);
-// SAFETY: Apple's Sendable contract permits ownership transfer; no interface/listener is wrapped.
-unsafe impl Send for retainedConnection {}
 struct peerRecord {
     connection: retainedConnection,
     receiver: Retained<requestReceiver>,

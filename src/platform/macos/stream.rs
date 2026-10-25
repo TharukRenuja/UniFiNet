@@ -1,35 +1,78 @@
-//! In-provider report subscription; no filter activation or cross-process transport.
+//! Explicit provider subscription or signed remote report client; no filter activation.
 #![allow(non_snake_case, non_camel_case_types)]
 use crate::observe::{
     reports::macosFilterReports,
     traffic::{flowReadout, providerLosses},
 };
 use std::{io, sync::Arc};
-pub(crate) struct session {
-    reports: Arc<macosFilterReports>,
+#[cfg(feature = "macosXpc")]
+#[path = "remote.rs"]
+mod remote;
+pub(crate) enum session {
+    provider(Arc<macosFilterReports>),
+    #[cfg(all(target_os = "macos", feature = "macosXpc"))]
+    remote(std::sync::Mutex<remote::session>),
 }
 #[cfg(target_os = "macos")]
 pub(crate) fn open(
     capacity: usize,
     frequency: Option<crate::observe::reports::macosReportFrequency>,
 ) -> io::Result<session> {
-    Ok(session {
-        reports: super::provider::openReports(capacity, frequency)?,
-    })
+    Ok(session::provider(super::provider::openReports(
+        capacity, frequency,
+    )?))
+}
+#[cfg(all(target_os = "macos", feature = "macosXpc"))]
+pub(crate) fn openService(
+    service: &str,
+    namespace: crate::protocols::xpc::macosXpcScope,
+    peer: &crate::protocols::xpc::macosXpcIdentity,
+    timeout: std::time::Duration,
+) -> io::Result<session> {
+    Ok(session::remote(std::sync::Mutex::new(remote::open(
+        service, namespace, peer, timeout,
+    )?)))
 }
 impl session {
-    pub(crate) fn losses(&self) -> providerLosses {
-        providerLosses::macosFilter {
-            droppedReports: self.reports.droppedReports(),
-            nativeReportsLost: None,
+    pub(crate) fn losses(&self) -> io::Result<providerLosses> {
+        match self {
+            Self::provider(reports) => Ok(providerLosses::macosFilter {
+                droppedReports: reports.droppedReports(),
+                nativeReportsLost: None,
+            }),
+            #[cfg(all(target_os = "macos", feature = "macosXpc"))]
+            Self::remote(remote) => Ok(remote
+                .lock()
+                .map_err(|_| io::Error::other("Remote report session poisoned"))?
+                .losses()),
         }
     }
     pub(crate) fn readFlowData(&self, limit: usize) -> io::Result<flowReadout> {
-        let reports = self.reports.drain(limit)?;
-        Ok(flowReadout::macosReports {
-            reports,
-            losses: self.losses(),
-        })
+        match self {
+            Self::provider(source) => Ok(flowReadout::macosReports {
+                reports: source.drain(limit)?,
+                losses: self.losses()?,
+            }),
+            #[cfg(all(target_os = "macos", feature = "macosXpc"))]
+            Self::remote(remote) => remote
+                .lock()
+                .map_err(|_| io::Error::other("Remote report session poisoned"))?
+                .read(limit),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn closeWithLosses(self) -> io::Result<providerLosses> {
+        match self {
+            Self::provider(reports) => Ok(providerLosses::macosFilter {
+                droppedReports: reports.droppedReports(),
+                nativeReportsLost: None,
+            }),
+            #[cfg(feature = "macosXpc")]
+            Self::remote(remote) => Ok(remote
+                .into_inner()
+                .map_err(|_| io::Error::other("Remote report session poisoned"))?
+                .finish()),
+        }
     }
 }
 
@@ -55,9 +98,7 @@ mod checks {
         };
         reports.push(report.clone());
         reports.push(report);
-        let native = session {
-            reports: reports.clone(),
-        };
+        let native = session::provider(reports.clone());
         assert!(native.readFlowData(0).is_err());
         assert!(native.readFlowData(2).is_err());
         let flowReadout::macosReports {
