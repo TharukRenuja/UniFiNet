@@ -116,3 +116,6 @@ pub mod queues;
 
 #[cfg(feature = "firewall")]
 pub mod flows;
+
+#[cfg(feature = "macosFilter")]
+pub mod filter;

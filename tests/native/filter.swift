@@ -24,3 +24,16 @@ final class filterProbe: NEFilterDataProvider {
         completionHandler()
     }
 }
+
+// Selector type-check only; this function is never invoked by the SDK gate.
+@available(macOS 10.15, *)
+func preferenceSelectors(_ manager: NEFilterManager, _ configuration: NEFilterProviderConfiguration) {
+    _ = configuration.filterDataProviderBundleIdentifier
+    _ = configuration.filterPacketProviderBundleIdentifier
+    _ = configuration.filterPackets
+    configuration.filterSockets = true
+    manager.providerConfiguration = configuration
+    manager.loadFromPreferences { _ in }
+    manager.saveToPreferences { _ in }
+    manager.removeFromPreferences { _ in }
+}

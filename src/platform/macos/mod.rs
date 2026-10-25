@@ -94,3 +94,6 @@ pub(crate) mod filter;
 
 #[cfg(feature = "macosFilter")]
 pub(crate) mod provider;
+
+#[cfg(feature = "macosFilter")]
+pub(crate) mod preferences;
