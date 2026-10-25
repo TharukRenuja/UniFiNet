@@ -1,0 +1,74 @@
+# Native validation handoff
+
+Run from the standalone unifinet checkout. Python 3.9+, the Rust toolchain required by Cargo.toml/dependencies, Git and the platform linker are needed. Dependencies can download during the first build; use `--offline` once cached. Keep the lockfile unchanged. These are development checks, not an installer or a claim of complete platform support.
+
+One entry point works on Windows, macOS and Linux:
+
+```sh
+python3 -I tests/native/verify.py --group system
+python3 -I tests/native/verify.py --group system --build --offline
+python3 -I tests/native/verify.py --group system --run --offline
+```
+
+On Windows use `py -3 -I` instead of `python3 -I` if needed. The first command only prints a plan. `--build` compiles/links without executing tests and ends with `state: built`. `--run` executes the selected group and ends with `state: passed` only if every child command exits successfully. A failure stops that group and returns nonzero. This does not assert that every crate feature ran, or that every test ran on an OS where it is conditionally absent. Read Cargo's passed/ignored counts. Plans, builds and source checks are separate from native execution evidence.
+
+Use a non-elevated development account. The runner refuses root/elevated execution, installs no services, never adds `--ignored` to ordinary Cargo groups, and accepts no arbitrary forwarded command arguments. `windowsIpc` deliberately delegates to the existing ordinary-user admission script, which selects its one explicitly ignored SID fixture. No group requests a scan, interface change, privileged tracing, capture, firewall installation or tunnel creation. Protocol fixtures bind ephemeral loopback ports; system fixtures query local metadata and may create owned child processes/local sockets. OS TLS verification can follow native trust/revocation network policy.
+
+| Group | Platforms | Checks and effects |
+| --- | --- | --- |
+| `core` | All three | Default-feature library/accounting tests; no native collection. |
+| `system` | All three | Routes, neighbors, interface counters, process lifetime/inventory, descriptor/socket details, bounded process socket batches and TCP info. Reads host metadata; uses controlled local sockets/processes. Unsupported native operations remain explicit. |
+| `protocols` | All three | TCP/UDP, asynchronous transports, TLS, SMTP, IMAP, MQTT, framing, local IPC, pinned-key SSH/SFTP, explicit/implicit FTPS, WebSocket, QUIC and HTTP/3 local fixtures. No real accounts/mail/remote transfers. This selects named fixtures, not all protocol capabilities. |
+| `policy` | All three | Library and shared flow-policy tests, no native rules installed. |
+| `macosSdk` | macOS only | Existing filter/XPC SDK and library gates. Runs setup/parser fixtures; `--build` is unavailable for this group. No signed service/extension activation. |
+| `windowsIpc` | Windows only | Build-only local-server target, or native current-SID single-instance pipe/token/restoration fixture. No elevation. Its existing PowerShell script does not accept `--offline`; pre-cache first. |
+
+## Windows order
+
+1. Use a disposable Windows development VM or your development laptop for ordinary-user checks. Install Rust with the intended native target/linker; MSVC builds need Visual Studio Build Tools and the Windows SDK. Developer PowerShell is needed for C ABI scripts using `cl.exe`. Keep Rust, SDK, architecture and target recorded; GNU cross-link success elsewhere is not MSVC/native runtime evidence.
+2. Run `core`, `system`, `protocols`, `policy` with `--build` first, then `--run`. Resolve unavailable IPv6/native APIs or fixture failures rather than treating zero tests or Unsupported as coverage. System socket-batch tests cover current/controlled-child processes; they do not prove exclusive application ownership.
+3. Run `windowsIpc --build`, then `windowsIpc --run` without `--offline`. Windows PowerShell must be on PATH and allow the reviewed local script under your policy; the runner never bypasses execution policy. This exercises token evidence/restoration after a read, current impersonation refusal and exclusive pipe lifetime. Revert-failure abort injection and all token races remain separate qualifications.
+4. For native TCP_INFO layout use `tests/native/tcp-info.ps1` in SDK Developer PowerShell. Inspect the selected OS/SDK support and native errors.
+5. Only after these checks, choose explicit privileged/mutating proofs from the inventory below in a disposable environment with a dedicated adapter. Build/review as an ordinary user; stage protected binaries before privileged execution. Legacy proof scripts that invoke Cargo are reference orchestration, not a production elevated launcher: do not elevate a writable checkout or its build scripts.
+
+## macOS order
+
+1. Use macOS13+ for signed XPC APIs, native Rust and Xcode command-line tools. Record `sw_vers`, `uname -m`, `rustc --version --verbose`, `xcrun --show-sdk-version` and commit/dirty state. Test each intended architecture; x86_64 source checks do not qualify Apple silicon.
+2. Build/run `core`, `system`, `protocols` and `policy` as an ordinary GUI user. Native TLS dependencies require the Apple C toolchain. Run `macosSdk --run` after installing/selecting the SDK. This runs real SDK checks, including Security requirement parsing and Foundation interfaces, but no provider service or NetworkExtension.
+3. Optional signed cross-process proof: `python3 -I tests/native/signed.py --team YOURTEAM10 --identity "Your Apple-issued signing identity"`. Read the signed-runner section in [verification](verification.md). It needs an existing trusted signing identity/private key in your keychain and can request native keychain approval. It signs copies, creates unique temporary GUI-user Mach jobs and transfers synthetic reports only. It does not install/activate a filter. Inspect `reports/xpc/<run>/summary.json`; unresolved cleanup retains exact job labels/assets. Never treat a timed-out/unavailable service as authentication success.
+4. A real NetworkExtension host is a separate native integration: signed app/system-extension bundle, correct bundle identifiers/provisioning and filter entitlements, user/admin approval, configured policy, real start/stop/report callbacks and deactivation/uninstall. Do not disable SIP or weaken system security to pass a fixture. The synthetic XPC runner does not qualify these behaviors or real byte-count semantics.
+5. Wi-Fi privacy/entitlements, managed VPN coverage, utun and shaping have separate conditions below. No passing SDK fixture establishes operational support.
+
+## Existing script inventory
+
+Paths below are under `tests/native/`. `.sh` scripts use `sh`; `.ps1` scripts use Windows PowerShell. Run from repository root unless the script explicitly relocates there. Review arguments and the corresponding source before a manual proof. The shared runner intentionally does not execute the mutating or privileged rows.
+
+| Scripts | Scope, prerequisites and cleanup |
+| --- | --- |
+| `verify.py` | Plan/build/named ordinary-user groups above; no persistent evidence saved. |
+| `protocols.sh`, `protocols.ps1`, `framing.sh`, `framing.ps1`, `smtp.sh`, `smtp.ps1`, `imap.sh`, `imap.ps1`, `ssh.sh`, `ssh.ps1`, `sftp.sh`, `sftp.ps1`, `ftps.sh`, `ftps.ps1` | Ordinary-account in-memory/loopback fixtures, disposable credentials; owned local sockets/tasks should exit. Not real external-service tests. |
+| `flows.sh`, `flows.ps1` | Pure policy tests/example; no enforcement. |
+| `admission.sh`, `admission.ps1` | Ordinary-user private Unix socket/native UID or Windows local pipe/native SID checks; temporary endpoint lifetime only. The token fixture is separately selected by the shared `windowsIpc` group and by the local IPC protocol tests. |
+| `process-list.sh`, `process-list.ps1`, `process-tcp.sh`, `tcp-connections.sh` | Read-only inventory and own process/child/loopback measurement. Last two require Linux. Process-list includes bounded socket batches. No elevation or process termination outside owned fixtures. |
+| `tcp-info.sh`, `tcp-info.ps1` | Native C layout syntax checks plus loopback queries. Apple SDK/POSIX C compiler or Windows SDK Developer PowerShell. |
+| `dns.sh`, `dns.ps1`, `address.ps1` | Native dictionary/field construction only; no DNS/address setter. |
+| `filter.sh`, `xpc.sh` | macOS SDK/build/setup fixtures. No extension/service activation. `filter.m`, `filter.swift`, `xpc.m`, `xpc.swift` are helper sources, not installers. |
+| `signed.py`, `xpc.rs` | macOS explicit signed synthetic Mach-service proof and its ignored test roles; keychain approval possible. Exact job/process/Rust-state cleanup checked; private retained assets on unresolved cleanup. |
+| `kinds.sh`, `kinds.ps1`, `vpn.sh`, `ras.ps1` | Native read-only type or configured-service inventory. Mac scripts require SDK where specified. No VPN dial/hangup or link change. Results can expose local configuration; keep logs local. |
+| `wifi.sh`, `connection.sh`, `connection.ps1` | Mac exact cached-selection fixture, Mac already-built/signed read-only observer for an explicit interface, Windows explicit-interface callback/observation. No active scan/connect/disconnect. `wifi.entitlements` is signing input, not permission approval. |
+| `shaping.sh` | macOS tool/SDK declaration preflight only. Does not read rules, configure pipes or prove shaping. |
+| `icmp.sh`, `icmp.ps1` | Explicit loopback ICMP request. Requires proof environment/switch and OS permission; never elevates or changes ping permissions. No wider scan. |
+| `mtu.sh`, `mtu.ps1`, `link.sh`, `link.ps1` | Explicit `--allow-change`/`-AllowChange` and dedicated disposable adapter. Changes MTU/admin state; can disrupt routes/addresses. Record originals and independently verify restoration even on failure. Native authorization required. |
+| `address-change.sh`, `address-change.ps1`, `routing.sh`, `routing.ps1` | Explicit dedicated interface/LUID and unused address/route with allow-change switch. Native configuration changes; verify removal and original state independently. Never use default/production routes. |
+| `application.ps1` | `-AllowLocalFilter`; temporary WFP application-scoped loopback-port filter. Native authorization and disposable VM; verify dynamic session/filter removal independently. |
+| `qos.ps1` | `-AllowLocalFlow`; temporary qWAVE policy on controlled local sockets. Native qWAVE availability/authorization; no service installation/start fallback. Verify owned-flow cleanup. |
+| `trace.ps1`, `trace.c` | Windows SDK compile by default; `-run` requests real ETW session/controlled UDP workload. Native authorization, independent external deadline and exact-session absence check required. No crash cleanup guarantee. Other Rust tracing examples have their own explicit `--run` gates. |
+| `tunnels.sh` | Linux explicit already-built binary in fresh user/network namespace, `/dev/net/tun` required. Temporary isolated TUN/TAP; verify process/FD/namespace cleanup. |
+| `utun.sh` | Mac explicit unused utun name and `--allow-create`, privileged device creation. Inspect dedicated test and stage protected artifacts; verify device disappearance after owned descriptor closure. |
+| `wintun.ps1` | Explicit trusted local DLL/name and `-AllowDriverChanges`. DLL executes native code; no automatic download. Driver/device creation changes, native authorization and disposable Windows environment; verify adapter/session/driver cleanup. |
+
+## Results and limits
+
+Return the commit, tracked/untracked changes affecting the build, exact command, OS/SDK/toolchain/architecture, passed/ignored counts, native errors and independently checked cleanup for the selected scope. Keep logs local and access-controlled: failed assertions can include addresses, PIDs or configuration. The shared runner prints commands/results to the terminal and does not create a protected evidence store. The signed runner has its own private evidence handling. Do not share credentials, private keys or network history.
+
+The shared runner fails on a child exit error or interruption. It is not a watchdog, process-tree supervisor, crash-recovery manager or independent native resource-absence verifier. After interruption inspect owned child processes/endpoints; do not terminate unrelated processes or remove unrelated configuration. A passing ordinary group does not qualify the manual rows, ignored privileged tests, production installation or complete OS parity. Native failures require fixes; capture the failure instead of changing test expectations to pass.

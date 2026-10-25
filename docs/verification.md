@@ -1,3 +1,5 @@
+For the consolidated Windows/macOS entry point, prerequisites and full script effect inventory, start with [native validation handoff](native.md).
+
 # Local protocol verification
 
 Run these from a checkout with Rust and its platform linker installed, under an ordinary account:
