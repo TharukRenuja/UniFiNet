@@ -43,3 +43,6 @@ pub mod sftp;
 
 #[cfg(feature = "ftps")]
 pub mod ftp;
+
+#[cfg(feature = "macosXpc")]
+pub mod xpc;

@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+macosXpc = ["dep:objc2", "dep:objc2-foundation", "objc2-foundation/NSXPCConnection"]
 macosFilter = ["firewall", "dep:objc2-system-extensions", "dep:dispatch2", "dep:block2", "objc2-network-extension?/block2", "dep:objc2-network-extension", "dep:objc2", "dep:objc2-foundation"]
 ftps = ["dep:suppaftp", "tls"]
 sftp = ["ssh", "dep:russh-sftp"]

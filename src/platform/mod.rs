@@ -27,6 +27,7 @@ pub(crate) mod linux;
 #[cfg(all(
     any(
         feature = "macosFilter",
+        feature = "macosXpc",
         feature = "tcpInfo",
         feature = "tunnel",
         feature = "interfaceControl",

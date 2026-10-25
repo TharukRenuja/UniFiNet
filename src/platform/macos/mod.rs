@@ -109,3 +109,6 @@ pub(crate) mod reports;
 
 #[cfg(all(feature = "macosFilter", feature = "trafficObserve"))]
 pub(crate) mod stream;
+
+#[cfg(feature = "macosXpc")]
+pub(crate) mod xpc;
