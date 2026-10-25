@@ -84,6 +84,59 @@ impl TryFrom<u32> for macosReportStatus {
         }
     }
 }
+/// Validated response body; a rejection contains no report data.
+#[cfg(feature = "macosFilter")]
+pub enum macosReportResponse {
+    page(crate::observe::reports::macosReportPage),
+    rejected(macosReportStatus),
+}
+/// Validates a response against one host-owned pending request before decoding its page.
+/// The host must separately track deadlines, consume the pending request exactly once, and
+/// bind this response to its authenticated connection. This function retains no request state.
+#[cfg(feature = "macosFilter")]
+pub fn decodeMacosReportResponse(
+    expectedRequestId: u64,
+    requestedLimit: usize,
+    requestId: u64,
+    status: u32,
+    data: Option<&[u8]>,
+) -> io::Result<macosReportResponse> {
+    use crate::observe::reports::{macosReportPage, maxMacosReportRecords};
+    if expectedRequestId == 0 || !(1..=maxMacosReportRecords).contains(&requestedLimit) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid pending report request",
+        ));
+    }
+    if requestId != expectedRequestId {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Report response request mismatch",
+        ));
+    }
+    let status = macosReportStatus::try_from(status)?;
+    match (status, data) {
+        (macosReportStatus::success, Some(bytes)) => {
+            let page = macosReportPage::decode(bytes)?;
+            if page.reports.len() > requestedLimit {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Report response exceeds requested limit",
+                ));
+            }
+            Ok(macosReportResponse::page(page))
+        }
+        (macosReportStatus::success, None) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Successful response has no page",
+        )),
+        (_, Some(_)) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Rejected response contains data",
+        )),
+        (_, None) => Ok(macosReportResponse::rejected(status)),
+    }
+}
 #[cfg(target_os = "macos")]
 pub use crate::platform::macos::xpc::{
     macosReportInterfaces, macosReportRequests, macosReportResponses, newMacosReportInterfaces,
@@ -92,6 +145,63 @@ pub use crate::platform::macos::xpc::{
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[cfg(feature = "macosFilter")]
+    #[test]
+    fn responseEnvelopeRequiresMatchingRequestAndConsistentBody() {
+        use crate::observe::reports::macosReportPage;
+        let page = macosReportPage {
+            grantRevision: 1,
+            reports: vec![],
+            droppedReports: 0,
+            nativeReportsLost: None,
+        };
+        let bytes = page.encode().unwrap();
+        assert!(matches!(
+            decodeMacosReportResponse(9, 1, 9, 0, Some(&bytes)).unwrap(),
+            macosReportResponse::page(_)
+        ));
+        let record = crate::observe::reports::macosFlowReport {
+            event: 3,
+            action: 1,
+            flowId: None,
+            appIdentifier: None,
+            direction: None,
+            socketFamily: None,
+            socketType: None,
+            socketProtocol: None,
+            localEndpoint: None,
+            remoteEndpoint: None,
+            nativeByteCounts: None,
+        };
+        let larger = macosReportPage {
+            reports: vec![record.clone(), record],
+            ..page
+        }
+        .encode()
+        .unwrap();
+        assert!(decodeMacosReportResponse(9, 1, 9, 0, Some(&larger)).is_err());
+        assert!(
+            matches!(decodeMacosReportResponse(9, 2, 9, 0, Some(&larger)).unwrap(), macosReportResponse::page(value) if value.reports.len() == 2)
+        );
+        for status in 1..=4 {
+            assert!(
+                matches!(decodeMacosReportResponse(9, 1, 9, status, None).unwrap(), macosReportResponse::rejected(value) if value as u32 == status)
+            );
+            assert!(decodeMacosReportResponse(9, 1, 9, status, Some(&bytes)).is_err());
+        }
+        for (expected, limit, received, status, data) in [
+            (0, 1, 0, 0, Some(bytes.as_slice())),
+            (9, 0, 9, 0, Some(bytes.as_slice())),
+            (9, 257, 9, 0, Some(bytes.as_slice())),
+            (9, 1, 0, 0, Some(bytes.as_slice())),
+            (9, 1, 10, 0, Some(bytes.as_slice())),
+            (9, 1, 9, 5, None),
+            (9, 1, 9, 0, None),
+            (9, 1, 9, 0, Some(&[])),
+        ] {
+            assert!(decodeMacosReportResponse(expected, limit, received, status, data).is_err());
+        }
+    }
     #[test]
     fn responseStatusDoesNotCoerceUnknownOrErrorIntoSuccess() {
         for value in [
