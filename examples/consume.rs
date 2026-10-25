@@ -114,16 +114,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let processing = consumer.process();
     let closed = closer.join().map_err(|_| "Close thread panicked")?;
     let nativeStatus = controller.readStatus();
-    let stopped = controller.stop();
+    let stopped = controller.stopWithStatus();
     println!(
         "processing={processing:?} consumerClose={closed:?} nativeStatus={nativeStatus:?} controllerStop={stopped:?}"
     );
-    processing?;
+    let completion = processing?;
     closed?;
     nativeStatus?;
-    stopped?;
+    let finalStatus = stopped?.ok_or("Missing owned stop-time statistics")?;
     if let Some(error) = firstError.lock().unwrap().take() {
         return Err(error.into());
+    }
+    if completion.decodeFailures != 0 {
+        return Err("Consumer reported decoding failures".into());
+    }
+    if finalStatus.eventsLost != 0
+        || finalStatus.logBuffersLost != 0
+        || finalStatus.realTimeBuffersLost != 0
+    {
+        return Err("Native trace loss prevents a clean delivery proof".into());
     }
     if !observed.0.load(Ordering::SeqCst) || !observed.1.load(Ordering::SeqCst) {
         return Err("Missing owned IPv4 UDP send/receive evidence".into());
