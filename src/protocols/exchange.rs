@@ -68,6 +68,10 @@ impl macosReportExchange {
         });
         Ok(requestId)
     }
+    /// The only outstanding request, if any; correlation is local to this connection.
+    pub fn pendingRequestId(&self) -> Option<u64> {
+        self.pending.as_ref().map(|request| request.requestId)
+    }
     /// Schedule a host timer from this deadline; no timer thread is created by the library.
     pub fn pendingDeadline(&self) -> Option<Instant> {
         self.pending.as_ref().map(|request| request.deadline)

@@ -84,6 +84,31 @@ impl TryFrom<u32> for macosReportStatus {
         }
     }
 }
+/// Bounded native XPC failure classification. Display/Debug omit the native domain and userInfo.
+/// Inspect the optional domain explicitly; None means omitted because its native length exceeded
+/// the256-byte bound. The native numeric code is retained without assuming its meaning.
+#[cfg(feature = "macosFilter")]
+pub struct macosXpcError {
+    pub domain: Option<String>,
+    pub code: isize,
+}
+#[cfg(feature = "macosFilter")]
+impl fmt::Debug for macosXpcError {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output
+            .debug_struct("macosXpcError")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
+}
+#[cfg(feature = "macosFilter")]
+impl fmt::Display for macosXpcError {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output.write_str("Native XPC request failed")
+    }
+}
+#[cfg(feature = "macosFilter")]
+impl std::error::Error for macosXpcError {}
 /// Validated response body; a rejection contains no report data.
 #[cfg(feature = "macosFilter")]
 pub enum macosReportResponse {
@@ -140,6 +165,11 @@ pub fn decodeMacosReportResponse(
 #[cfg(feature = "macosFilter")]
 #[path = "exchange.rs"]
 mod exchange;
+#[cfg(all(feature = "macosFilter", any(target_os = "macos", test)))]
+#[path = "inbox.rs"]
+mod inbox;
+#[cfg(all(target_os = "macos", feature = "macosFilter"))]
+pub use crate::platform::macos::xpc::{macosReportClient, newMacosReportClient};
 #[cfg(target_os = "macos")]
 pub use crate::platform::macos::xpc::{
     macosReportInterfaces, macosReportRequests, macosReportResponses, newMacosReportInterfaces,
@@ -147,6 +177,8 @@ pub use crate::platform::macos::xpc::{
 };
 #[cfg(feature = "macosFilter")]
 pub use exchange::{macosReportExchange, newMacosReportExchange};
+#[cfg(all(feature = "macosFilter", target_os = "macos"))]
+pub(crate) use inbox::reportInbox;
 #[cfg(test)]
 mod checks {
     use super::*;

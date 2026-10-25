@@ -6,7 +6,7 @@ publish = false
 
 [features]
 macosXpc = ["dep:objc2", "dep:objc2-foundation", "objc2-foundation/NSXPCConnection", "objc2-foundation/NSSet", "objc2-foundation/libc"]
-macosFilter = ["firewall", "dep:objc2-system-extensions", "dep:dispatch2", "dep:block2", "objc2-network-extension?/block2", "dep:objc2-network-extension", "dep:objc2", "dep:objc2-foundation"]
+macosFilter = ["firewall", "dep:objc2-system-extensions", "dep:dispatch2", "dep:block2", "objc2-network-extension?/block2", "objc2-foundation?/block2", "objc2-foundation?/NSError", "dep:objc2-network-extension", "dep:objc2", "dep:objc2-foundation"]
 ftps = ["dep:suppaftp", "tls"]
 sftp = ["ssh", "dep:russh-sftp"]
 ssh = ["dep:russh", "dep:tokio", "tokio/io-util"]
