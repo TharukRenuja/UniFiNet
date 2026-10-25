@@ -16,6 +16,11 @@ pub struct observationLosses {
 #[non_exhaustive]
 pub enum providerLosses {
     linuxCgroup(observationLosses),
+    /// Local queue drops; None means native report losses are unknown, never zero.
+    macosFilter {
+        droppedReports: u64,
+        nativeReportsLost: Option<u64>,
+    },
     /// Native session losses plus consumer-run decode counts; measurement intervals may differ.
     windowsEtw {
         eventsLost: u64,
@@ -74,6 +79,12 @@ pub struct flowSnapshot {
 #[non_exhaustive]
 pub enum flowReadout {
     cumulative(flowSnapshot),
+    /// Raw provider reports, not deltas or proven cumulative totals. In-provider scope only.
+    #[cfg(feature = "macosFilter")]
+    macosReports {
+        reports: Vec<super::reports::macosFlowReport>,
+        losses: providerLosses,
+    },
     eventWindow {
         window: super::window::flowWindowBatch,
         /// None means no joined provider-loss report is available, never zero loss.
@@ -142,6 +153,8 @@ impl fmt::Debug for requestedPeerSample {
 }
 
 pub struct trafficSession {
+    #[cfg(all(target_os = "macos", feature = "macosFilter"))]
+    native: crate::platform::macos::stream::session,
     #[cfg(target_os = "linux")]
     native: crate::platform::linux::observe::session,
     #[cfg(windows)]
@@ -152,6 +165,9 @@ pub struct trafficSession {
 pub enum observationScope<'scope> {
     /// A caller-opened cgroup v2 directory, supported only by the Linux adapter.
     linuxCgroup(&'scope File),
+    /// Close reports inside this process's registered macOS filter provider, not all OS traffic.
+    #[cfg(feature = "macosFilter")]
+    macosProvider { capacity: usize },
     /// System-wide observation; Windows requires the explicit stream/processor factory.
     system,
 }
@@ -164,6 +180,23 @@ pub fn openObservation(scope: &File) -> io::Result<trafficSession> {
 /// Linux cgroup collection loads the embedded asset and attaches eight hooks.
 pub fn openScopedObservation(scope: observationScope<'_>) -> io::Result<trafficSession> {
     match scope {
+        #[cfg(feature = "macosFilter")]
+        observationScope::macosProvider { capacity } => {
+            #[cfg(target_os = "macos")]
+            {
+                Ok(trafficSession {
+                    native: crate::platform::macos::stream::open(capacity)?,
+                })
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = capacity;
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "macOS provider reports are unavailable on this OS",
+                ))
+            }
+        }
         observationScope::linuxCgroup(scope) => {
             #[cfg(target_os = "linux")]
             {
@@ -208,7 +241,8 @@ impl trafficProcessor {
     }
 }
 /// Open the exact scope and return its query session plus an optional caller-run processor.
-/// Linux cgroups need no processor; Windows system observation requires running Some(processor).
+/// Linux cgroups and in-provider macOS reports need no processor; Windows system observation
+/// requires running Some(processor). The macOS scope does not activate a filter.
 /// To use a worker, create/process there and send the query session to the host. No elevation,
 /// thread creation, automatic reconnect or fallback to a broader scope is performed.
 pub fn openObservationStream(
@@ -236,7 +270,15 @@ impl trafficSession {
         {
             self.native.losses()
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(all(target_os = "macos", feature = "macosFilter"))]
+        {
+            Ok(self.native.losses())
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            windows,
+            all(target_os = "macos", feature = "macosFilter")
+        )))]
         {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -286,8 +328,9 @@ impl trafficSession {
             ))
         }
     }
-    /// Linux returns cumulative samples; Windows streams drain event deltas and retain native
-    /// event indices (sampleIndex is unused there). Neither mode implies complete coverage.
+    /// Linux returns cumulative samples; Windows drains event deltas; macOS drains raw provider
+    /// reports with unqualified count semantics. sampleIndex is unused for report/event streams.
+    /// None of these modes implies complete coverage; pages and loss reads are non-atomic.
     pub fn readFlowData(&self, sampleIndex: u64, limit: usize) -> io::Result<flowReadout> {
         if !(1..=16384).contains(&limit) {
             return Err(io::Error::new(
@@ -300,7 +343,12 @@ impl trafficSession {
             let _ = sampleIndex;
             self.native.readFlowData(limit)
         }
-        #[cfg(not(windows))]
+        #[cfg(all(target_os = "macos", feature = "macosFilter"))]
+        {
+            let _ = sampleIndex;
+            self.native.readFlowData(limit)
+        }
+        #[cfg(not(any(windows, all(target_os = "macos", feature = "macosFilter"))))]
         {
             self.readFlows(sampleIndex, limit)
                 .map(flowReadout::cumulative)
@@ -337,13 +385,20 @@ impl trafficSession {
     }
     /// Consume ownership and preserve available native stop-time losses. Windows combines
     /// source-stop counters with a decoder snapshot; join processing first for final decoding.
+    /// macOS returns a local drop snapshot, without proving native quiescence/final delivery.
     /// Linux returns None, not a fabricated final counter report. Cleanup errors remain errors.
     pub fn closeWithLosses(self) -> io::Result<Option<providerLosses>> {
         #[cfg(windows)]
         {
             self.native.closeWithLosses()
         }
-        #[cfg(not(windows))]
+        #[cfg(all(target_os = "macos", feature = "macosFilter"))]
+        {
+            let losses = self.native.losses();
+            drop(self);
+            Ok(Some(losses))
+        }
+        #[cfg(not(any(windows, all(target_os = "macos", feature = "macosFilter"))))]
         {
             drop(self);
             Ok(None)

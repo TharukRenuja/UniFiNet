@@ -385,3 +385,20 @@ fn dedicatedCgroupObservation() {
     assert!(session.closeWithLosses().unwrap().is_none());
     assert_eq!(descriptorCount(), before);
 }
+
+#[cfg(all(feature = "macosFilter", not(target_os = "macos")))]
+#[test]
+fn providerScopeNeverOpensAnotherNativeSource() {
+    use unifinet::observe::traffic::{observationScope, openScopedObservation, openObservationStream};
+    for capacity in [0, 1, 16_384, 16_385] {
+        assert!(matches!(openScopedObservation(observationScope::macosProvider {capacity}), Err(error) if error.kind() == std::io::ErrorKind::Unsupported));
+        assert!(matches!(openObservationStream(observationScope::macosProvider {capacity}), Err(error) if error.kind() == std::io::ErrorKind::Unsupported));
+    }
+}
+
+#[cfg(all(feature = "macosFilter", target_os = "macos"))]
+#[test]
+fn providerScopeRequiresRegistrationInThisProcess() {
+    use unifinet::observe::traffic::{observationScope, openObservationStream};
+    assert!(matches!(openObservationStream(observationScope::macosProvider {capacity: 32}), Err(error) if error.kind() == std::io::ErrorKind::NotConnected));
+}

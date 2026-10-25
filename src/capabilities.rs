@@ -210,7 +210,10 @@ pub fn getCompiledInspection(operation: inspectionOperation) -> capabilityStatus
         queueDisciplines => (cfg!(feature = "queueInfo"), linux),
         interfaceCounters => (cfg!(feature = "counterInfo"), desktop),
         interfaceKinds => (cfg!(feature = "linkInfo"), desktop),
-        trafficObservation => (cfg!(feature = "trafficObserve"), linux || windows),
+        trafficObservation => (
+            cfg!(feature = "trafficObserve"),
+            linux || windows || (mac && cfg!(feature = "macosFilter")),
+        ),
     };
     classify(enabled, implemented)
 }
@@ -270,7 +273,11 @@ mod discoveryChecks {
     fn trafficDiscoveryDoesNotClaimUnimplementedProviders() {
         let expected = if !cfg!(feature = "trafficObserve") {
             capabilityStatus::featureDisabled
-        } else if cfg!(any(target_os = "linux", windows)) {
+        } else if cfg!(any(
+            target_os = "linux",
+            windows,
+            all(target_os = "macos", feature = "macosFilter")
+        )) {
             capabilityStatus::compiled
         } else {
             capabilityStatus::notImplemented

@@ -498,6 +498,20 @@ mod native {
         let _ = socketFilterProvider::class();
         Ok(controller.get().expect("registered provider"))
     }
+    #[cfg(feature = "trafficObserve")]
+    pub(crate) fn openReports(
+        capacity: usize,
+    ) -> io::Result<Arc<crate::observe::reports::macosFilterReports>> {
+        controller
+            .get()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "Register this process's filter provider first",
+                )
+            })?
+            .openReports(capacity)
+    }
     /// Enter Apple's system-extension mode on the main thread after registration. This does not
     /// activate/install a bundle or grant approval. The signed host must keep its native loop alive.
     /// Call exactly once during provider process startup; no automatic cleanup/install is performed.
@@ -531,6 +545,8 @@ mod native {
         Ok(())
     }
 }
+#[cfg(all(target_os = "macos", feature = "trafficObserve"))]
+pub(crate) use native::openReports;
 #[cfg(target_os = "macos")]
 pub use native::{
     macosFilterController, registerMacosFilterProvider, registerMacosManagedFilterProvider,

@@ -231,3 +231,7 @@ mod macosProviderChecks;
 #[cfg(all(test, feature = "macosFilter", not(target_os = "macos")))]
 #[path = "macos/extensions.rs"]
 mod macosExtensionChecks;
+
+#[cfg(all(test, feature = "trafficObserve", feature = "macosFilter", not(target_os = "macos")))]
+#[path = "macos/stream.rs"]
+mod macosStreamChecks;
