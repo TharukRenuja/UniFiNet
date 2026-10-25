@@ -307,7 +307,7 @@ impl trafficSession {
         }
     }
     /// Request the caller-run processor to stop; acknowledgement is not quiescence or source
-    /// cleanup. Join/supervise processing, read final data, then drop the query session.
+    /// cleanup. Join/supervise processing, read final data, then close or drop the query session.
     pub fn stopProcessing(&self) -> io::Result<()> {
         #[cfg(windows)]
         {
@@ -319,6 +319,20 @@ impl trafficSession {
                 io::ErrorKind::Unsupported,
                 "This provider has no caller-run processor; drop the session to detach",
             ))
+        }
+    }
+    /// Consume query ownership. Windows attempts delivery close and native controller stop,
+    /// returning the first error; Linux releases its owned handles through RAII.
+    /// This does not join a processor or prove native callback/crash cleanup quiescence.
+    pub fn close(self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.native.close()
+        }
+        #[cfg(not(windows))]
+        {
+            drop(self);
+            Ok(())
         }
     }
     /// Requested destinations only; does not establish success, byte transfer or per-request actor.

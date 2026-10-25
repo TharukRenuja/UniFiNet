@@ -96,8 +96,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "Common stream verified controlled UDP send/receive; records={}, no reported loss.",
         window.records.len()
     );
-    drop(session);
-    println!("Query session dropped; independently verify native session cleanup.");
+    Arc::try_unwrap(session)
+        .map_err(|_| "Query session still shared")?
+        .close()?;
+    println!("Explicit close acknowledged; independently verify native session cleanup.");
     Ok(())
 }
 #[cfg(not(windows))]

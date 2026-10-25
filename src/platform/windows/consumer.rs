@@ -256,6 +256,13 @@ impl Drop for windowsTraceConsumer {
     }
 }
 #[cfg(test)]
+pub(super) fn closed() -> windowsTraceCancellation {
+    windowsTraceCancellation {
+        handle: Arc::new(Mutex::new(None)),
+        context: Arc::new(context::new(|_| true)),
+    }
+}
+#[cfg(test)]
 mod checks {
     use super::*;
     #[test]
@@ -296,10 +303,7 @@ mod checks {
     fn closedCancellationIsIdempotentWithoutNativeCalls() {
         fn requireSendSync<value: Send + Sync>() {}
         requireSendSync::<windowsTraceCancellation>();
-        let cancellation = windowsTraceCancellation {
-            handle: Arc::new(Mutex::new(None)),
-            context: Arc::new(context::new(|_| true)),
-        };
+        let cancellation = closed();
         assert_eq!(
             cancellation.close().unwrap(),
             windowsTraceClose::alreadyClosed

@@ -51,6 +51,16 @@ impl session {
         let status = self.query()?.controller.readStatus()?;
         Ok(self.control.readDecodeCounts()?.lossReport(&status))
     }
+    pub(crate) fn close(mut self) -> io::Result<()> {
+        let delivery = self.control.close().map(|_| ());
+        // Poison blocks queries, but must not skip cleanup of the owned controller.
+        let state = self
+            .inner
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner());
+        let source = state.controller.stop();
+        delivery.and(source)
+    }
     pub(crate) fn stopProcessing(&self) -> io::Result<()> {
         self.control.close().map(|_| ())
     }
@@ -63,6 +73,29 @@ impl Drop for session {
 }
 #[cfg(test)]
 mod checks {
+    use super::*;
+    fn stopped() -> session {
+        session {
+            inner: Mutex::new(readState {
+                controller: super::super::trace::stopped(),
+                reader: windowsFlowReader::new(1).unwrap(),
+            }),
+            control: super::super::consumer::closed(),
+        }
+    }
+    #[test]
+    fn explicitCloseReleasesStoppedAndPoisonedOwnersWithoutNativeCalls() {
+        stopped().close().unwrap();
+        let source = stopped();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut guard = source.inner.lock().unwrap();
+            assert!(guard.controller.readStatus().is_err());
+            panic!("query poison fixture");
+        }));
+        assert!(source.query().is_err());
+        source.close().unwrap();
+    }
+
     #[test]
     fn querySessionCanMoveToHostWithoutMovingNativeProcessor() {
         fn requireSend<value: Send>() {}

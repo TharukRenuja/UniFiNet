@@ -145,6 +145,13 @@ impl Drop for windowsTraceController {
     }
 }
 #[cfg(test)]
+pub(super) fn stopped() -> windowsTraceController {
+    windowsTraceController {
+        handle: None,
+        owner: Arc::new(()),
+    }
+}
+#[cfg(test)]
 mod checks {
     use super::*;
     #[test]
@@ -170,10 +177,7 @@ mod checks {
     }
     #[test]
     fn stoppedControllerNeedsNoNativeStopAndRejectsQuery() {
-        let mut controller = windowsTraceController {
-            handle: None,
-            owner: Arc::new(()),
-        };
+        let mut controller = stopped();
         assert_eq!(
             controller.readStatus().unwrap_err().kind(),
             io::ErrorKind::BrokenPipe

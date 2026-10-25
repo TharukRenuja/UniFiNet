@@ -20,7 +20,7 @@ pub struct windowsFlowReader {
     source: Option<(Arc<()>, super::consumer::windowsTraceCancellation)>,
 }
 impl windowsFlowReader {
-    fn new(capacity: usize) -> io::Result<Self> {
+    pub(super) fn new(capacity: usize) -> io::Result<Self> {
         Ok(Self {
             inner: Arc::new(Mutex::new(state {
                 window: flowWindow::new(capacity, None)?,
