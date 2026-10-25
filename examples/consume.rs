@@ -17,7 +17,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     use unifinet::{
         observe::traffic::{
             flowReadout, openWindowsFlowConsumer, providerLosses, startWindowsTrace,
-            trafficIdentity,
+            trafficIdentity, windowsTracePhase,
         },
         system::socketProtocol,
     };
@@ -30,7 +30,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let processId = std::process::id();
     let mut controller = startWindowsTrace()?;
     let (mut consumer, mut reader) = openWindowsFlowConsumer(&mut controller, 16384)?;
-    let cancellation = consumer.cancellation();
+    let control = consumer.cancellation();
+    if control.readPhase() != windowsTracePhase::notStarted {
+        return Err("Unexpected initial consumer phase".into());
+    }
+    let cancellation = control.clone();
     let closer = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(2));
         cancellation.close()
@@ -50,6 +54,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "processing={processing:?} consumerClose={closed:?} nativeStatus={nativeStatus:?} controllerStop={stopped:?}"
     );
     let completion = processing?;
+    if control.readPhase() != windowsTracePhase::finished {
+        return Err("Consumer did not publish completed processing".into());
+    }
     closed?;
     nativeStatus?;
     let finalStatus = stopped?.ok_or("Missing owned stop-time statistics")?;

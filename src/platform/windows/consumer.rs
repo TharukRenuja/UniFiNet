@@ -1,5 +1,6 @@
 //! Caller-driven real-time consumer with independent cancellation ownership.
 #![allow(non_snake_case, non_camel_case_types)]
+pub use super::callbacks::windowsTracePhase;
 use super::{
     callbacks::context,
     trace::{windowsTraceController, windowsTraceStatus},
@@ -37,6 +38,12 @@ pub struct windowsDecodeCounts {
     pub decodeFailures: u64,
 }
 impl windowsTraceCancellation {
+    /// Processing phase only; finished is not a coverage or flow-buffer health guarantee.
+    /// notStarted also includes a consumer closed before processing was entered.
+    pub fn readPhase(&self) -> windowsTracePhase {
+        self.context.readPhase()
+    }
+
     /// Point-in-time counts, not liveness or completion evidence. Never waits for a handler.
     pub fn readDecodeCounts(&self) -> io::Result<windowsDecodeCounts> {
         let [eventsDelivered, unsupportedEvents, decodeFailures] = self.context.readCounts()?;
@@ -214,25 +221,31 @@ impl windowsTraceConsumer {
             }
         };
         self.processed = true;
-        let status = unsafe { ProcessTrace(&handle, 1, std::ptr::null(), std::ptr::null()) };
-        let (eventsDelivered, handlerRequestedStop, unsupportedEvents, decodeFailures) =
-            self.context.finish().map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!("{error}; ProcessTrace status={status}"),
-                )
-            })?;
-        if status != 0 && !(status == ERROR_CANCELLED && handlerRequestedStop) {
-            return Err(io::Error::from_raw_os_error(status as i32));
-        }
-        Ok(windowsTraceCompletion {
-            eventsDelivered,
-            unsupportedEvents,
-            decodeFailures,
-            handlerRequestedStop,
-            nativeStatus: status,
-        })
+        self.context.beginProcessing();
+        let result = (|| {
+            let status = unsafe { ProcessTrace(&handle, 1, std::ptr::null(), std::ptr::null()) };
+            let (eventsDelivered, handlerRequestedStop, unsupportedEvents, decodeFailures) =
+                self.context.finish().map_err(|error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!("{error}; ProcessTrace status={status}"),
+                    )
+                })?;
+            if status != 0 && !(status == ERROR_CANCELLED && handlerRequestedStop) {
+                return Err(io::Error::from_raw_os_error(status as i32));
+            }
+            Ok(windowsTraceCompletion {
+                eventsDelivered,
+                unsupportedEvents,
+                decodeFailures,
+                handlerRequestedStop,
+                nativeStatus: status,
+            })
+        })();
+        self.context.endProcessing(result.is_ok());
+        result
     }
+
     pub fn close(&self) -> io::Result<windowsTraceClose> {
         self.cancellation.close()
     }

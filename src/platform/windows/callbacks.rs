@@ -6,9 +6,17 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
 };
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum windowsTracePhase {
+    notStarted,
+    processing,
+    finished,
+    failed,
+}
 struct state {
     handler: Box<dyn FnMut(io::Result<decodedFlowEvent>) -> bool + Send>,
     delivered: u64,
@@ -21,6 +29,7 @@ struct state {
 pub(super) struct context {
     inner: Mutex<state>,
     failed: AtomicBool,
+    phase: AtomicU8,
 }
 impl context {
     pub(super) fn new(
@@ -37,7 +46,23 @@ impl context {
                 exhausted: false,
             }),
             failed: AtomicBool::new(false),
+            phase: AtomicU8::new(0),
         }
+    }
+    pub(super) fn readPhase(&self) -> windowsTracePhase {
+        match self.phase.load(Ordering::Acquire) {
+            0 => windowsTracePhase::notStarted,
+            1 => windowsTracePhase::processing,
+            2 => windowsTracePhase::finished,
+            _ => windowsTracePhase::failed,
+        }
+    }
+    pub(super) fn beginProcessing(&self) {
+        self.phase.store(1, Ordering::Release);
+    }
+    pub(super) fn endProcessing(&self, succeeded: bool) {
+        self.phase
+            .store(if succeeded { 2 } else { 3 }, Ordering::Release);
     }
     pub(super) fn deliver(&self, decode: impl FnOnce(u64) -> io::Result<decodedFlowEvent>) {
         let Ok(mut inner) = self.inner.try_lock() else {
@@ -227,6 +252,27 @@ mod checks {
             (12, 6)
         );
         assert_eq!(batch.records[0].flow.sampleIndex, 3);
+    }
+    #[test]
+    fn processingPhaseRemainsReadableDuringCallbacks() {
+        let state = Arc::new(context::new(|_| true));
+        assert_eq!(state.readPhase(), windowsTracePhase::notStarted);
+        state.beginProcessing();
+        let guard = state.inner.lock().unwrap();
+        let reader = state.clone();
+        assert_eq!(
+            std::thread::spawn(move || reader.readPhase())
+                .join()
+                .unwrap(),
+            windowsTracePhase::processing
+        );
+        drop(guard);
+        state.endProcessing(true);
+        assert_eq!(state.readPhase(), windowsTracePhase::finished);
+        let failed = context::new(|_| true);
+        failed.beginProcessing();
+        failed.endProcessing(false);
+        assert_eq!(failed.readPhase(), windowsTracePhase::failed);
     }
     #[test]
     fn countReadDoesNotBlockOrFailDelivery() {
