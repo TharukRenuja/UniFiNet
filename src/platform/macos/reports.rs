@@ -36,3 +36,31 @@ pub(crate) fn decode(report: &NEFilterReport) -> macosFlowReport {
         }),
     }
 }
+
+#[cfg(feature = "macosXpc")]
+pub(crate) fn readPage(
+    access: &crate::observe::access::macosReportAccess,
+    limit: usize,
+) -> std::io::Result<crate::observe::access::macosReportPage> {
+    let connection = objc2_foundation::NSXPCConnection::currentConnection().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "No native XPC caller context",
+        )
+    })?;
+    access.readForUser(connection.effectiveUserIdentifier(), limit)
+}
+#[cfg(all(test, feature = "macosXpc"))]
+mod checks {
+    use super::*;
+    #[test]
+    fn noCallerContextCannotReadEvenExplicitRootGrant() {
+        use crate::observe::{access::newMacosReportAccess, reports::macosFilterReports};
+        let source = std::sync::Arc::new(macosFilterReports::new(1, None).unwrap());
+        let access = newMacosReportAccess(source);
+        access.replaceReaders(1, &[0]).unwrap();
+        assert!(
+            matches!(readPage(&access, 1), Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+        );
+    }
+}

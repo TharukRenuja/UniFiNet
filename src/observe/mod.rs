@@ -15,3 +15,6 @@ pub mod window;
 
 #[cfg(feature = "macosFilter")]
 pub mod reports;
+
+#[cfg(all(feature = "macosXpc", feature = "macosFilter", any(target_os = "macos", test)))]
+pub mod access;

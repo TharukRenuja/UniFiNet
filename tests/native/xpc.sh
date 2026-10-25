@@ -10,4 +10,4 @@ if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; th
     git describe --always --dirty
 fi
 xcrun --sdk macosx swift tests/native/xpc.swift
-cargo test --locked --features macosXpc --lib "$@"
+cargo test --locked --features macosXpc,macosFilter --lib "$@"

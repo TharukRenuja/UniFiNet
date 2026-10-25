@@ -12,3 +12,8 @@ func signingSelectors(_ connection: NSXPCConnection, _ listener: NSXPCListener) 
     listener.setConnectionCodeSigningRequirement(requirement)
 }
 print("Canonical requirement parsed; selector fixture is never invoked.")
+
+// Native caller attributes only; never read a user ID from an RPC argument.
+func callerSelectors() {
+    _ = NSXPCConnection.current()?.effectiveUserIdentifier
+}
