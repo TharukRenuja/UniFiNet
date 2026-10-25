@@ -137,11 +137,16 @@ pub fn decodeMacosReportResponse(
         (_, None) => Ok(macosReportResponse::rejected(status)),
     }
 }
+#[cfg(feature = "macosFilter")]
+#[path = "exchange.rs"]
+mod exchange;
 #[cfg(target_os = "macos")]
 pub use crate::platform::macos::xpc::{
     macosReportInterfaces, macosReportRequests, macosReportResponses, newMacosReportInterfaces,
     newMacosXpcConnection, newMacosXpcListener,
 };
+#[cfg(feature = "macosFilter")]
+pub use exchange::{macosReportExchange, newMacosReportExchange};
 #[cfg(test)]
 mod checks {
     use super::*;
