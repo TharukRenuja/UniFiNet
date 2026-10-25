@@ -69,6 +69,18 @@ pub struct flowSnapshot {
     pub truncated: bool,
 }
 
+/// Preserve source measurement semantics rather than interpreting cumulative counts as deltas.
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum flowReadout {
+    cumulative(flowSnapshot),
+    eventWindow {
+        window: super::window::flowWindowBatch,
+        /// None means no joined provider-loss report is available, never zero loss.
+        losses: Option<providerLosses>,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum peerOperation {
     connectAttempt,
@@ -229,6 +241,13 @@ impl trafficSession {
                 "Native flow sampling is unavailable",
             ))
         }
+    }
+    /// Reads typed flow data. Current Linux sessions return cumulative snapshots;
+    /// other session providers remain Unsupported until their integration is implemented.
+    /// Existing bounds/native errors and per-record sample-index behavior are preserved.
+    pub fn readFlowData(&self, sampleIndex: u64, limit: usize) -> io::Result<flowReadout> {
+        self.readFlows(sampleIndex, limit)
+            .map(flowReadout::cumulative)
     }
     /// Requested destinations only; does not establish success, byte transfer or per-request actor.
     pub fn readRequestedPeers(

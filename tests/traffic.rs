@@ -331,9 +331,13 @@ fn dedicatedCgroupObservation() {
     );
     assert_eq!(snapshot.losses.missedCounterUpdates, 0);
     assert_eq!(snapshot.losses.missedOwners, 0);
-    let flows = session.readFlows(1, 16384).unwrap();
+    let flows = match session.readFlowData(1, 16384).unwrap() {
+        unifinet::observe::traffic::flowReadout::cumulative(snapshot) => snapshot,
+        _ => panic!("Expected cumulative Linux flow measurements"),
+    };
     assert!(!flows.truncated);
     assert!(session.readFlows(1, 0).is_err());
+    assert!(session.readFlowData(1, 0).is_err());
     let requests = session.readRequestedPeers(1, 16384).unwrap();
     assert!(!requests.truncated);
     assert!(session.readRequestedPeers(1, 0).is_err());
