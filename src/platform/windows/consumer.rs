@@ -57,6 +57,10 @@ impl windowsTraceCancellation {
 pub struct windowsTraceCompletion {
     /// Number delivered to the handler, including Unsupported/decode error outcomes.
     pub eventsDelivered: u64,
+    /// Unsupported headers without a native error code.
+    pub unsupportedEvents: u64,
+    /// Decoder errors, including native errors mapped to Unsupported.
+    pub decodeFailures: u64,
     pub handlerRequestedStop: bool,
     pub nativeStatus: u32,
 }
@@ -164,17 +168,20 @@ impl windowsTraceConsumer {
         };
         self.processed = true;
         let status = unsafe { ProcessTrace(&handle, 1, std::ptr::null(), std::ptr::null()) };
-        let (eventsDelivered, handlerRequestedStop) = self.context.finish().map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("{error}; ProcessTrace status={status}"),
-            )
-        })?;
+        let (eventsDelivered, handlerRequestedStop, unsupportedEvents, decodeFailures) =
+            self.context.finish().map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("{error}; ProcessTrace status={status}"),
+                )
+            })?;
         if status != 0 && !(status == ERROR_CANCELLED && handlerRequestedStop) {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
         Ok(windowsTraceCompletion {
             eventsDelivered,
+            unsupportedEvents,
+            decodeFailures,
             handlerRequestedStop,
             nativeStatus: status,
         })

@@ -12,6 +12,8 @@ use std::{
 struct state {
     handler: Box<dyn FnMut(io::Result<decodedFlowEvent>) -> bool + Send>,
     delivered: u64,
+    unsupportedEvents: u64,
+    decodeFailures: u64,
     stopped: bool,
     panicked: bool,
     exhausted: bool,
@@ -28,6 +30,8 @@ impl context {
             inner: Mutex::new(state {
                 handler: Box::new(handler),
                 delivered: 0,
+                unsupportedEvents: 0,
+                decodeFailures: 0,
                 stopped: false,
                 panicked: false,
                 exhausted: false,
@@ -50,7 +54,18 @@ impl context {
             return;
         };
         inner.delivered = next;
-        let outcome = catch_unwind(AssertUnwindSafe(|| (inner.handler)(decode(index))));
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let event = decode(index);
+            if let Err(error) = &event {
+                // Each outcome increments once, bounded by the checked delivered count.
+                if error.kind() == io::ErrorKind::Unsupported && error.raw_os_error().is_none() {
+                    inner.unsupportedEvents += 1;
+                } else {
+                    inner.decodeFailures += 1;
+                }
+            }
+            (inner.handler)(event)
+        }));
         match outcome {
             Ok(true) => (),
             Ok(false) => inner.stopped = true,
@@ -75,7 +90,7 @@ impl context {
         }
     }
     /// Call only after native processing returns and callbacks have quiesced.
-    pub(super) fn finish(&self) -> io::Result<(u64, bool)> {
+    pub(super) fn finish(&self) -> io::Result<(u64, bool, u64, u64)> {
         if self.failed.load(Ordering::SeqCst) {
             return Err(io::Error::other(
                 "Windows trace callback synchronization failed",
@@ -94,7 +109,12 @@ impl context {
                 "Windows trace sequence exhausted",
             ));
         }
-        Ok((inner.delivered, inner.stopped))
+        Ok((
+            inner.delivered,
+            inner.stopped,
+            inner.unsupportedEvents,
+            inner.decodeFailures,
+        ))
     }
 }
 #[cfg(test)]
@@ -116,7 +136,7 @@ mod checks {
         });
         state.deliver(|_| panic!("delivery after stop"));
         assert!(!state.canContinue());
-        assert_eq!(state.finish().unwrap(), (1, true));
+        assert_eq!(state.finish().unwrap(), (1, true, 0, 1));
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
     #[test]
@@ -179,7 +199,7 @@ mod checks {
                 })
             });
         }
-        assert_eq!(state.finish().unwrap(), (4, false));
+        assert_eq!(state.finish().unwrap(), (4, false, 0, 0));
         let batch = window.lock().unwrap().take();
         assert_eq!(batch.records.len(), 1);
         assert_eq!(batch.capacityDroppedEvents, 1);
@@ -191,6 +211,14 @@ mod checks {
             (12, 6)
         );
         assert_eq!(batch.records[0].flow.sampleIndex, 3);
+    }
+    #[test]
+    fn headerSkipsAndNativeFailuresRemainDistinct() {
+        let state = context::new(|_| true);
+        state.deliver(|_| Err(io::Error::new(io::ErrorKind::Unsupported, "header")));
+        state.deliver(|_| Err(io::Error::from_raw_os_error(50)));
+        state.deliver(|_| Err(io::Error::new(io::ErrorKind::InvalidData, "schema")));
+        assert_eq!(state.finish().unwrap(), (3, false, 1, 2));
     }
     #[test]
     fn concurrentOrReentrantDeliveryIsVisibleRatherThanBlocking() {
