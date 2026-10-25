@@ -37,3 +37,26 @@ func preferenceSelectors(_ manager: NEFilterManager, _ configuration: NEFilterPr
     manager.saveToPreferences { _ in }
     manager.removeFromPreferences { _ in }
 }
+
+import SystemExtensions
+
+// Compile native activation callbacks without submitting or approving any request.
+@available(macOS 10.15, *)
+final class activationProbe: NSObject, OSSystemExtensionRequestDelegate {
+    func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {}
+    func request(_ request: OSSystemExtensionRequest, didFinishWithResult result: OSSystemExtensionRequest.Result) {}
+    func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) {}
+    func request(_ request: OSSystemExtensionRequest, actionForReplacingExtension existing: OSSystemExtensionProperties, withExtension replacement: OSSystemExtensionProperties) -> OSSystemExtensionRequest.ReplacementAction {
+        return .cancel
+    }
+}
+
+@available(macOS 10.15, *)
+func activationSelectors(_ identifier: String, _ delegate: activationProbe) {
+    let activate = OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: identifier, queue: .main)
+    let deactivate = OSSystemExtensionRequest.deactivationRequest(forExtensionWithIdentifier: identifier, queue: .main)
+    activate.delegate = delegate
+    deactivate.delegate = delegate
+    OSSystemExtensionManager.shared.submitRequest(activate)
+    OSSystemExtensionManager.shared.submitRequest(deactivate)
+}

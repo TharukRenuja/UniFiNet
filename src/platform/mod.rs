@@ -227,3 +227,7 @@ mod macosProcessSocketChecks;
 #[cfg(all(test, feature = "macosFilter", not(target_os = "macos")))]
 #[path = "macos/provider.rs"]
 mod macosProviderChecks;
+
+#[cfg(all(test, feature = "macosFilter", not(target_os = "macos")))]
+#[path = "macos/extensions.rs"]
+mod macosExtensionChecks;

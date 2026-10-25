@@ -97,3 +97,6 @@ pub(crate) mod provider;
 
 #[cfg(feature = "macosFilter")]
 pub(crate) mod preferences;
+
+#[cfg(feature = "macosFilter")]
+pub(crate) mod extensions;

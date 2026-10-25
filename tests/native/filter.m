@@ -6,3 +6,7 @@ _Static_assert(AF_INET == 2 && AF_INET6 == 30, "Darwin endpoint family constants
 _Static_assert(SOCK_STREAM == 1 && SOCK_DGRAM == 2, "Darwin socket type constants changed");
 _Static_assert(IPPROTO_TCP == 6 && IPPROTO_UDP == 17, "Darwin transport constants changed");
 _Static_assert(NETrafficDirectionAny == 0 && NETrafficDirectionInbound == 1 && NETrafficDirectionOutbound == 2, "NetworkExtension direction constants changed");
+
+#import <SystemExtensions/SystemExtensions.h>
+_Static_assert(OSSystemExtensionRequestCompleted == 0 && OSSystemExtensionRequestWillCompleteAfterReboot == 1, "System extension request result constants changed");
+_Static_assert(OSSystemExtensionReplacementActionCancel == 0 && OSSystemExtensionReplacementActionReplace == 1, "System extension replacement action constants changed");

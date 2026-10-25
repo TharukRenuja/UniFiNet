@@ -37,18 +37,7 @@ impl macosFilterChange {
     }
     pub(crate) fn validate(&self) -> io::Result<()> {
         let name = self.provider();
-        if name.is_empty()
-            || name.len() > 255
-            || name.split('.').any(str::is_empty)
-            || !name
-                .bytes()
-                .all(|value| value.is_ascii_alphanumeric() || value == b'.' || value == b'-')
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Expected a bounded explicit provider bundle identifier",
-            ));
-        }
+        validateBundleIdentifier(name)?;
         if let Self::configure { label, .. } = self {
             if label.len() > 512 || label.trim().is_empty() || label.chars().any(char::is_control) {
                 return Err(io::Error::new(
@@ -75,6 +64,39 @@ impl macosFilterChange {
         }
     }
 }
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn validateBundleIdentifier(name: &str) -> io::Result<()> {
+    if name.is_empty()
+        || name.len() > 255
+        || name.split('.').any(str::is_empty)
+        || !name
+            .bytes()
+            .all(|value| value.is_ascii_alphanumeric() || value == b'.' || value == b'-')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a bounded explicit provider bundle identifier",
+        ));
+    }
+    Ok(())
+}
+/// System-extension bundle lifecycle, separate from filter preference enablement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum macosExtensionOperation {
+    activate,
+    deactivate,
+}
+/// Explicit host decision for an offered same-team/bundle version conflict.
+/// Allow can replace with an older version; this does not enforce a version ordering policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum macosExtensionReplacement {
+    deny,
+    allow,
+}
+#[cfg(target_os = "macos")]
+pub use crate::platform::macos::extensions::{
+    macosExtensionRequest, macosExtensionStatus, requestMacosExtension,
+};
 #[cfg(target_os = "macos")]
 pub use crate::platform::macos::preferences::{
     macosFilterPreferenceError, requestMacosFilterChange,
