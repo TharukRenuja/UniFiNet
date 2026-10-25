@@ -71,6 +71,7 @@ impl windowsFlowReader {
             )
         })?;
         requireOwner(owner, &controller.owner)?;
+        token.readPhase().requireReadable()?;
         let status = controller.readStatus()?;
         let losses = token.readDecodeCounts()?.lossReport(&status);
         let window = self.readFlows(limit)?;
@@ -88,6 +89,10 @@ impl windowsFlowReader {
                 io::ErrorKind::InvalidInput,
                 "Invalid flow read limit",
             ));
+        }
+        #[cfg(windows)]
+        if let Some((_, token)) = &self.source {
+            token.readPhase().requireReadable()?;
         }
         let mut inner = self.inner.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => {

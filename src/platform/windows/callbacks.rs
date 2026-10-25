@@ -17,6 +17,17 @@ pub enum windowsTracePhase {
     finished,
     failed,
 }
+impl windowsTracePhase {
+    pub(super) fn requireReadable(self) -> io::Result<()> {
+        if self == Self::failed {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Windows trace processing failed; inspect the process result",
+            ));
+        }
+        Ok(())
+    }
+}
 struct state {
     handler: Box<dyn FnMut(io::Result<decodedFlowEvent>) -> bool + Send>,
     delivered: u64,
@@ -252,6 +263,23 @@ mod checks {
             (12, 6)
         );
         assert_eq!(batch.records[0].flow.sampleIndex, 3);
+    }
+    #[test]
+    fn failedProcessingDeniesReadsWhileSuccessfulFinishAllowsDrain() {
+        let state = context::new(|_| true);
+        state.readPhase().requireReadable().unwrap();
+        state.beginProcessing();
+        state.readPhase().requireReadable().unwrap();
+        state.endProcessing(true);
+        state.readPhase().requireReadable().unwrap();
+        let failed = context::new(|_| true);
+        failed.beginProcessing();
+        failed.endProcessing(false);
+        assert_eq!(
+            failed.readPhase().requireReadable().unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(failed.readCounts().unwrap(), [0, 0, 0]);
     }
     #[test]
     fn processingPhaseRemainsReadableDuringCallbacks() {
