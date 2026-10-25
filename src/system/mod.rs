@@ -83,3 +83,6 @@ pub mod queues;
 
 #[cfg(feature = "tcpInfo")]
 pub mod tcp;
+
+#[cfg(feature = "processSockets")]
+mod scan;

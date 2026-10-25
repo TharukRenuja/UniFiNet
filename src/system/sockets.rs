@@ -296,3 +296,8 @@ pub fn listProcessSockets(
         unclassifiedDescriptors,
     })
 }
+
+#[cfg(feature = "processSockets")]
+pub use super::scan::{
+    processScanStop, processSocketAttempt, processSocketScan, scanProcessSockets,
+};
