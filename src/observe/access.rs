@@ -1,19 +1,11 @@
 //! Read grants for a macOS report source; native transport binding remains host-owned.
 #![allow(non_snake_case, non_camel_case_types)]
-use super::reports::{macosFilterReports, macosFlowReport};
+use super::reports::macosFilterReports;
+pub use super::reports::macosReportPage;
 use std::{
     io,
     sync::{Arc, Mutex},
 };
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub struct macosReportPage {
-    pub grantRevision: u64,
-    pub reports: Vec<macosFlowReport>,
-    pub droppedReports: u64,
-    /// None is unknown native loss, not zero.
-    pub nativeReportsLost: Option<u64>,
-}
 struct grantState {
     revision: u64,
     readers: Vec<u32>,
@@ -94,7 +86,7 @@ impl macosReportAccess {
         crate::platform::macos::reports::readPage(self, limit)
     }
     pub(crate) fn readForUser(&self, userId: u32, limit: usize) -> io::Result<macosReportPage> {
-        if !(1..=256).contains(&limit) {
+        if !(1..=super::reports::maxMacosReportRecords).contains(&limit) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Report page must contain 1..256 records",

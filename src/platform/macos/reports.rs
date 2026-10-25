@@ -64,3 +64,57 @@ mod checks {
         );
     }
 }
+
+impl crate::observe::reports::macosReportPage {
+    /// Copies bounded wire data to an owned native reply object; this does not send a reply.
+    /// Encoding failure leaves this owned page available to the caller.
+    pub fn toNativeData(&self) -> std::io::Result<objc2::rc::Retained<objc2_foundation::NSData>> {
+        Ok(objc2_foundation::NSData::with_bytes(&self.encode()?))
+    }
+    /// Reads a bounded immutable NSData reply; no authentication or class/interface policy.
+    /// The host must prevent concurrent mutation and authenticate/admit the transport separately.
+    pub fn fromNativeData(data: &objc2_foundation::NSData) -> std::io::Result<Self> {
+        let length = data.length();
+        if !(32..=crate::observe::reports::maxMacosReportBytes).contains(&length) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Invalid native report size",
+            ));
+        }
+        let mut bytes = vec![0u8; length];
+        let pointer = std::ptr::NonNull::new(bytes.as_mut_ptr().cast())
+            .ok_or_else(|| std::io::Error::other("Missing report buffer"))?;
+        unsafe {
+            data.getBytes_length(pointer, length);
+        }
+        Self::decode(&bytes)
+    }
+}
+#[cfg(test)]
+mod wireChecks {
+    #[test]
+    fn nativeReplyIsBoundedAndRetainsPageOnEncodingFailure() {
+        use crate::observe::reports::{macosReportPage, maxMacosReportBytes};
+        use objc2_foundation::NSData;
+        let mut page = macosReportPage {
+            grantRevision: 1,
+            droppedReports: 0,
+            nativeReportsLost: None,
+            reports: Vec::new(),
+        };
+        let data = page.toNativeData().unwrap();
+        assert_eq!(data.length(), 32);
+        assert_eq!(
+            macosReportPage::fromNativeData(&data)
+                .unwrap()
+                .encode()
+                .unwrap(),
+            page.encode().unwrap()
+        );
+        let oversized = NSData::with_bytes(&vec![0; maxMacosReportBytes + 1]);
+        assert!(macosReportPage::fromNativeData(&oversized).is_err());
+        page.grantRevision = 0;
+        assert!(page.toNativeData().is_err());
+        assert_eq!(page.grantRevision, 0);
+    }
+}

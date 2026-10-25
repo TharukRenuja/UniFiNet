@@ -52,6 +52,23 @@ impl fmt::Debug for macosFlowReport {
             .finish_non_exhaustive()
     }
 }
+/// Version1 wire bounds; encoding is neither encryption nor peer authentication.
+#[allow(non_upper_case_globals)]
+pub const maxMacosReportBytes: usize = 824096;
+/// Maximum records in one version1 report page.
+#[allow(non_upper_case_globals)]
+pub const maxMacosReportRecords: usize = 256;
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct macosReportPage {
+    pub grantRevision: u64,
+    pub reports: Vec<macosFlowReport>,
+    pub droppedReports: u64,
+    /// None is unknown native loss, not zero.
+    pub nativeReportsLost: Option<u64>,
+}
+#[path = "codec.rs"]
+mod codec;
 /// One process-local subscription. Dropping its last handle detaches future reporting requests.
 /// Existing flows may still emit reports; these are discarded after detachment.
 pub struct macosFilterReports {
