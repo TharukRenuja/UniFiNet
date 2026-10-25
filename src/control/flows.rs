@@ -81,6 +81,51 @@ impl flowPolicy {
         }
     }
 }
+/// In-memory publication state for an authorized host; no authentication, persistence,
+/// synchronization or native enforcement. A new instance resets its revision watermark.
+/// Hold host synchronization through evaluation and coordinate native verdict delivery.
+#[derive(Default)]
+pub struct flowPolicyState {
+    revision: u64,
+    policy: Option<flowPolicy>,
+}
+impl flowPolicyState {
+    /// Latest publication/revocation watermark, including when no policy is available.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    /// Borrow the current policy; absence requires an explicit host decision, never allow.
+    pub fn snapshot(&self) -> Option<&flowPolicy> {
+        self.policy.as_ref()
+    }
+    /// Only a strictly newer validated snapshot can replace publication state.
+    /// Rejection leaves the current policy and watermark unchanged.
+    pub fn publish(&mut self, policy: flowPolicy) -> io::Result<()> {
+        if policy.revision <= self.revision {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Flow policy revision is not newer",
+            ));
+        }
+        self.revision = policy.revision;
+        self.policy = Some(policy);
+        Ok(())
+    }
+    /// Revoke at the current or a newer nonzero revision. Equal revision is idempotent and
+    /// prevents delayed same-revision publication, even after reaching u64::MAX.
+    /// A later regrant requires a strictly newer revision; existing native flows are unaffected.
+    pub fn revoke(&mut self, revision: u64) -> io::Result<()> {
+        if revision == 0 || revision < self.revision {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Flow policy revocation revision is stale or zero",
+            ));
+        }
+        self.revision = revision;
+        self.policy = None;
+        Ok(())
+    }
+}
 fn contains(rule: &subnetBlock, address: IpAddr) -> bool {
     match (rule.network, address) {
         (IpAddr::V4(network), IpAddr::V4(address)) => {

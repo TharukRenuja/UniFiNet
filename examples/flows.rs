@@ -3,7 +3,7 @@
 use unifinet::{
     control::{
         firewall::subnetBlock,
-        flows::{flowDecision, flowDirection, flowPolicy},
+        flows::{flowDecision, flowDirection, flowPolicy, flowPolicyState},
     },
     system::socketProtocol,
 };
@@ -17,6 +17,11 @@ fn main() -> std::io::Result<()> {
             protocol: socketProtocol::tcp,
         }],
     )?;
+    let mut publication = flowPolicyState::default();
+    publication.publish(policy)?;
+    let policy = publication
+        .snapshot()
+        .ok_or_else(|| std::io::Error::other("Policy unavailable"))?;
     for (destination, expected) in [
         (
             Some("192.0.2.1:443".parse().unwrap()),
@@ -41,6 +46,12 @@ fn main() -> std::io::Result<()> {
         };
         println!("revision={} {action}", result.revision);
     }
-    // The host owns authenticated policy updates, revocation and native verdict delivery.
+    publication.revoke(1)?;
+    assert!(publication.snapshot().is_none());
+    assert!(publication.publish(flowPolicy::new(1, &[])?).is_err());
+    publication.publish(flowPolicy::new(2, &[])?)?;
+    assert_eq!(publication.revision(), 2);
+    println!("Revocation withheld policy; stale regrant rejected; newer publication accepted.");
+    // The host authenticates updates and owns native verdict delivery.
     Ok(())
 }

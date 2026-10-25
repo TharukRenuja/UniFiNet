@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use unifinet::{
     control::{
         firewall::subnetBlock,
-        flows::{flowDecision, flowDirection, flowPolicy},
+        flows::{flowDecision, flowDirection, flowPolicy, flowPolicyState},
     },
     system::socketProtocol,
 };
@@ -163,4 +163,61 @@ fn partialIpv6PrefixDoesNotWidenToWholeSegment() {
         decision(&policy, "[2001:db8:8000::]:443"),
         flowDecision::allow
     );
+}
+
+#[test]
+fn publicationAndRevocationRejectStaleUpdatesWithoutImplicitAllow() {
+    let mut state = flowPolicyState::default();
+    assert_eq!(state.revision(), 0);
+    assert!(state.snapshot().is_none());
+    assert!(state.revoke(0).is_err());
+    state
+        .publish(flowPolicy::new(7, &[rule("192.0.2.0", 24)]).unwrap())
+        .unwrap();
+    assert_eq!(
+        decision(state.snapshot().unwrap(), "192.0.2.1:443"),
+        flowDecision::block { ruleIndex: 0 }
+    );
+    assert!(state.publish(flowPolicy::new(7, &[]).unwrap()).is_err());
+    assert!(state.revoke(6).is_err());
+    assert_eq!(state.revision(), 7);
+    assert_eq!(
+        decision(state.snapshot().unwrap(), "192.0.2.1:443"),
+        flowDecision::block { ruleIndex: 0 }
+    );
+    state.revoke(7).unwrap();
+    state.revoke(7).unwrap();
+    assert_eq!(state.revision(), 7);
+    assert!(state.snapshot().is_none());
+    assert!(state.publish(flowPolicy::new(7, &[]).unwrap()).is_err());
+    state.publish(flowPolicy::new(8, &[]).unwrap()).unwrap();
+    let result = state.snapshot().unwrap().evaluate(
+        Some(flowDirection::outbound),
+        Some("192.0.2.1:443".parse().unwrap()),
+        Some(socketProtocol::tcp),
+    );
+    assert_eq!(result.revision, 8);
+    assert_eq!(result.decision, flowDecision::allow);
+    assert!(state.revoke(7).is_err());
+    assert!(state.snapshot().is_some());
+}
+#[test]
+fn revocationWatermarkBlocksDelayedPublicationAndSurvivesRevisionExhaustion() {
+    let mut state = flowPolicyState::default();
+    let delayed = flowPolicy::new(10, &[]).unwrap();
+    state.revoke(10).unwrap();
+    assert!(state.publish(delayed).is_err());
+    assert!(state.snapshot().is_none());
+    state
+        .publish(flowPolicy::new(u64::MAX, &[]).unwrap())
+        .unwrap();
+    state.revoke(u64::MAX).unwrap();
+    assert_eq!(state.revision(), u64::MAX);
+    assert!(state.snapshot().is_none());
+    assert!(
+        state
+            .publish(flowPolicy::new(u64::MAX, &[]).unwrap())
+            .is_err()
+    );
+    state.revoke(u64::MAX).unwrap();
 }
