@@ -117,3 +117,6 @@ pub(crate) mod stream;
 #[cfg(feature = "policyStore")]
 #[path = "policy-file.rs"]
 pub(crate) mod policyFile;
+
+#[cfg(feature = "topology")]
+pub(crate) mod topology;

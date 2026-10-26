@@ -46,7 +46,8 @@ pub(crate) mod linux;
         feature = "routeInfo",
         feature = "proxyInfo",
         feature = "wifiInfo",
-        feature = "vpnInfo"
+        feature = "vpnInfo",
+        feature = "topology"
     ),
     target_os = "macos"
 ))]
@@ -56,6 +57,7 @@ pub(crate) mod macos;
 mod macosDnsModel;
 #[cfg(all(
     any(
+        feature = "topology",
         feature = "tcpInfo",
         feature = "tunnel",
         feature = "interfaceControl",
@@ -117,6 +119,7 @@ mod macosNeighborModel;
         feature = "counterInfo",
         feature = "neighborInfo",
         feature = "routeInfo",
+        feature = "topology",
         all(target_os="macos",feature="linkInfo")
     )
 ))]
@@ -137,6 +140,10 @@ mod macosScope;
 #[cfg(all(test, feature = "routeInfo", not(target_os = "macos")))]
 #[path = "macos/routes.rs"]
 mod macosRouteModel;
+
+#[cfg(all(test, feature = "topology", not(target_os = "macos")))]
+#[path = "macos/topology.rs"]
+mod macosTopologyModel;
 
 #[cfg(all(
     feature = "capture",
@@ -251,3 +258,7 @@ pub(crate) mod policyKey;
 #[cfg(all(test, feature = "queueControl", not(target_os = "macos"), unix))]
 #[path = "macos/shaping.rs"]
 mod macosShapingModel;
+
+#[cfg(all(test, feature = "topology", not(windows)))]
+#[path = "windows/topology.rs"]
+mod windowsTopologyModel;

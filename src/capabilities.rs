@@ -155,6 +155,7 @@ pub enum inspectionOperation {
     interfaceKinds,
     trafficObservation,
     remoteTrafficObservation,
+    topologyNotifications,
 }
 /// Protocol integrations; availability does not imply equivalent protocol coverage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +218,7 @@ pub fn getCompiledInspection(operation: inspectionOperation) -> capabilityStatus
         socketTables => (cfg!(feature = "socketInfo"), linux || windows),
         socketDescriptors | processSocketDetails => (cfg!(feature = "socketInfo"), linux || mac),
         routeLookup => (cfg!(feature = "routeInfo"), desktop),
+        topologyNotifications => (cfg!(feature = "topology"), linux || mac),
         policyRules | nextHopObjects => (cfg!(feature = "routeInfo"), linux),
         queueDisciplines => (cfg!(feature = "queueInfo"), linux),
         interfaceCounters => (cfg!(feature = "counterInfo"), desktop),

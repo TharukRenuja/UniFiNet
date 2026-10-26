@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
-topology = ["dep:libc"]
+topology = ["dep:libc", "dep:windows-sys"]
 policyKeychain = ["policySeal", "dep:security-framework-sys", "dep:core-foundation"]
 policySecret = ["policySeal", "dep:zbus", "dep:async-io", "dep:futures-util"]
 policyStore = ["policySeal", "windows-sys?/Win32_Storage_FileSystem", "windows-sys?/Win32_Security_Authorization", "windows-sys?/Win32_System_SystemServices", "windows-sys?/Wdk_Foundation", "windows-sys?/Wdk_Storage_FileSystem", "windows-sys?/Wdk_System_SystemServices", "windows-sys?/Win32_System_IO"]

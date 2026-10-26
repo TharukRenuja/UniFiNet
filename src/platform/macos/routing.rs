@@ -14,7 +14,15 @@ pub(crate) fn messageHeader(bytes: &[u8]) -> io::Result<(usize, u8)> {
     }
     Ok((length, bytes[3]))
 }
-#[cfg(target_os = "macos")]
+#[cfg(all(
+    target_os = "macos",
+    any(
+        feature = "counterInfo",
+        feature = "neighborInfo",
+        feature = "routeInfo",
+        feature = "linkInfo"
+    )
+))]
 pub(crate) fn readRouting(mut mib: [i32; 6], deadline: std::time::Instant) -> io::Result<Vec<u8>> {
     use crate::system::timeout::remaining;
     for _ in 0..3 {

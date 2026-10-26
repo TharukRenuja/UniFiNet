@@ -32,11 +32,22 @@ pub struct topologyBatch {
 /// External receive/setsockopt calls can change queue behavior; the host owns that discipline.
 #[non_exhaustive]
 pub struct topologyWatcher {
-    #[cfg(target_os = "linux")]
-    native: crate::platform::linux::topology::nativeWatcher,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    native: nativeBackend,
 }
+#[cfg(target_os = "linux")]
+use crate::platform::linux::topology::nativeWatcher as nativeBackend;
+#[cfg(target_os = "macos")]
+use crate::platform::macos::topology::nativeWatcher as nativeBackend;
+#[cfg(windows)]
+use crate::platform::windows::topology::nativeWatcher as nativeBackend;
+#[cfg(windows)]
+pub use crate::platform::windows::topology::windowsTopologyError;
 /// Subscribe before collecting initial snapshots. The first batch requests resynchronization.
-/// Linux subscribes to link and IPv4/IPv6 address/route changes. Other OSes are Unsupported.
+/// Linux subscribes to link and IPv4/IPv6 address/route changes. macOS subscribes to routing-socket
+/// link/address/route invalidations and, because BSD routing sockets can drop queued broadcasts
+/// silently, every batch may require snapshots regardless of delivery. Windows uses bounded
+/// IP Helper callback invalidations on OS threads; it creates no library worker thread.
 /// Notifications are invalidations: repeated updates may be coalesced by the OS and silence
 /// does not prove unchanged topology. Subscribe/snapshot/drain is not an atomic snapshot.
 pub fn openTopologyWatcher() -> io::Result<topologyWatcher> {
@@ -46,7 +57,19 @@ pub fn openTopologyWatcher() -> io::Result<topologyWatcher> {
             native: crate::platform::linux::topology::nativeWatcher::open()?,
         })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(topologyWatcher {
+            native: crate::platform::macos::topology::nativeWatcher::open()?,
+        })
+    }
+    #[cfg(windows)]
+    {
+        Ok(topologyWatcher {
+            native: nativeBackend::open()?,
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -55,6 +78,20 @@ pub fn openTopologyWatcher() -> io::Result<topologyWatcher> {
     }
 }
 impl topologyWatcher {
+    /// Explicit teardown. Windows cancellation can block for in-flight native callbacks.
+    /// Failure is conservative: Drop retries cancellation and retains live callback memory
+    /// if native cleanup cannot be acknowledged. No cancellation deadline is promised.
+    pub fn close(mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.native.close()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = &mut self;
+            Ok(())
+        }
+    }
     /// Nonblocking read, at most 32 datagrams of 64 KiB and 1..=256 output records.
     /// Loss, malformed records and discarded events require fresh snapshots. Native errors
     /// are retained; following an error callers must also discard cached state.
@@ -65,11 +102,11 @@ impl topologyWatcher {
                 "Topology limit must be 1..=256",
             ));
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             self.native.read(maxEvents)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,

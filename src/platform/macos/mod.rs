@@ -118,3 +118,6 @@ pub(crate) mod shaping;
 
 #[cfg(feature = "policyKeychain")]
 pub(crate) mod keychain;
+
+#[cfg(feature = "topology")]
+pub(crate) mod topology;

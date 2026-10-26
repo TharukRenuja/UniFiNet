@@ -19,10 +19,23 @@ fn ordinaryReadIsBoundedAndInitialStateNeedsSnapshots() {
     let next = watcher.readChanges(256).unwrap();
     assert!(next.changes.len() <= 256);
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn unsupportedNativeAdapterIsExplicit() {
     assert!(
         matches!(openTopologyWatcher(), Err(error) if error.kind() == std::io::ErrorKind::Unsupported)
+    );
+}
+
+#[test]
+fn compiledDiscoveryDoesNotOpenNativeWatcher() {
+    use unifinet::capabilities::{capabilityStatus, getCompiledInspection, inspectionOperation};
+    assert_eq!(
+        getCompiledInspection(inspectionOperation::topologyNotifications),
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            capabilityStatus::compiled
+        } else {
+            capabilityStatus::notImplemented
+        }
     );
 }
