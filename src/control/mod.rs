@@ -124,8 +124,15 @@ pub mod quotaRecord;
 #[cfg(feature = "macosFilter")]
 pub mod filter;
 
+#[cfg(feature = "policySeal")]
+mod envelope;
+
 #[cfg(feature = "policyStore")]
 pub mod storage;
+
+#[cfg(feature = "policyStore")]
+#[path = "quota-storage.rs"]
+pub mod quotaStorage;
 
 #[cfg(feature = "policyStore")]
 pub mod recovery;

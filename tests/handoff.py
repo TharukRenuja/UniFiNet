@@ -41,6 +41,8 @@ class handoffChecks(unittest.TestCase):
         self.assertIn("storage", policy)
         self.assertIn("recovery", policy)
         self.assertIn("quota-record", policy)
+        self.assertIn("quota-sealed", policy)
+        self.assertIn("quota-storage", policy)
         self.assertIn("approval", policy)
         self.assertIn("discovery", runner.plan("protocols", "Linux")[0])
         self.assertIn("sealed", policy)

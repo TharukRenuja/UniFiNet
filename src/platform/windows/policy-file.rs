@@ -56,6 +56,8 @@ use windows_sys::{
 };
 
 pub(crate) struct nativePolicyFile {
+    minimumBytes: usize,
+    maximumBytes: usize,
     directory: File,
     lock: File,
     principal: Vec<u32>,
@@ -365,6 +367,12 @@ fn openRelative(
 }
 impl nativePolicyFile {
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        Self::openBounded(path, 49, 5681)
+    }
+    pub(crate) fn openQuota(path: &Path) -> io::Result<Self> {
+        Self::openBounded(path, 53, 9269)
+    }
+    fn openBounded(path: &Path, minimumBytes: usize, maximumBytes: usize) -> io::Result<Self> {
         let units: Vec<_> = path.as_os_str().encode_wide().take(32761).collect();
         let components = pathComponents(&units)?;
         let root = [units[0], 58, 92, 0];
@@ -464,6 +472,8 @@ impl nativePolicyFile {
             return Err(denied());
         }
         Ok(Self {
+            minimumBytes,
+            maximumBytes,
             directory,
             lock,
             principal,
@@ -503,12 +513,14 @@ impl nativePolicyFile {
             }
         })?;
         let file = self.openPolicy()?;
-        if !(49..=5681).contains(&file.metadata()?.len()) {
+        if !(self.minimumBytes as u64..=self.maximumBytes as u64).contains(&file.metadata()?.len())
+        {
             return Err(invalid());
         }
         let mut bytes = Vec::new();
-        file.take(5682).read_to_end(&mut bytes)?;
-        if !(49..=5681).contains(&bytes.len()) {
+        file.take((self.maximumBytes + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        if !(self.minimumBytes..=self.maximumBytes).contains(&bytes.len()) {
             return Err(invalid());
         }
         Ok(bytes)
@@ -519,7 +531,7 @@ impl nativePolicyFile {
         let mut renamed = false;
         let result = (|| {
             self.check()?;
-            if !(49..=5681).contains(&bytes.len()) {
+            if !(self.minimumBytes..=self.maximumBytes).contains(&bytes.len()) {
                 return Err(invalid());
             }
             match self.openPolicy() {

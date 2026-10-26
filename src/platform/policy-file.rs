@@ -12,6 +12,8 @@ use std::{
 };
 
 pub(crate) struct nativePolicyFile {
+    minimumBytes: usize,
+    maximumBytes: usize,
     directory: File,
     lock: File,
     owner: libc::uid_t,
@@ -54,6 +56,12 @@ fn openAt(directory: &File, name: &CStr, flags: i32) -> io::Result<File> {
 }
 impl nativePolicyFile {
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        Self::openBounded(path, 49, 5681)
+    }
+    pub(crate) fn openQuota(path: &Path) -> io::Result<Self> {
+        Self::openBounded(path, 53, 9269)
+    }
+    fn openBounded(path: &Path, minimumBytes: usize, maximumBytes: usize) -> io::Result<Self> {
         if !path.is_absolute()
             || path.as_os_str().as_bytes().len() > 4096
             || path.as_os_str().as_bytes().ends_with(b"/")
@@ -86,6 +94,8 @@ impl nativePolicyFile {
             return Err(io::Error::last_os_error());
         }
         let result = Self {
+            minimumBytes,
+            maximumBytes,
             directory,
             lock,
             owner,
@@ -120,15 +130,17 @@ impl nativePolicyFile {
         })?;
         let file = openAt(&self.directory, c"policy", libc::O_RDONLY)?;
         validate(&file, self.owner, false)?;
-        if !(49..=5681).contains(&file.metadata()?.len()) {
+        if !(self.minimumBytes as u64..=self.maximumBytes as u64).contains(&file.metadata()?.len())
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Invalid checkpoint size",
             ));
         }
         let mut bytes = Vec::new();
-        file.take(5682).read_to_end(&mut bytes)?;
-        if !(49..=5681).contains(&bytes.len()) {
+        file.take((self.maximumBytes + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        if !(self.minimumBytes..=self.maximumBytes).contains(&bytes.len()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Invalid checkpoint size",
@@ -149,7 +161,7 @@ impl nativePolicyFile {
         let mut visible = false;
         let result = (|| {
             self.check()?;
-            if !(49..=5681).contains(&bytes.len()) {
+            if !(self.minimumBytes..=self.maximumBytes).contains(&bytes.len()) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "Invalid checkpoint size",
@@ -209,6 +221,51 @@ impl nativePolicyFile {
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn fixedProfilesPreserveIndependentBounds() {
+        use std::os::unix::fs::DirBuilderExt;
+        let path = std::env::temp_dir().join(format!(
+            "unifinetStoreBounds{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        for quota in [false, true] {
+            let mut store = if quota {
+                nativePolicyFile::openQuota(&path)
+            } else {
+                nativePolicyFile::open(&path)
+            }
+            .unwrap();
+            let (minimum, maximum) = if quota { (53, 9269) } else { (49, 5681) };
+            for length in [minimum, maximum] {
+                store.replace(&vec![7; length]).unwrap();
+                assert_eq!(store.read().unwrap().len(), length);
+                for invalid in [minimum - 1, maximum + 1] {
+                    let error = store.replace(&vec![8; invalid]).unwrap_err();
+                    let detail = error
+                        .get_ref()
+                        .unwrap()
+                        .downcast_ref::<policyWriteError>()
+                        .unwrap();
+                    assert!(!detail.replacementMayBeVisible);
+                    assert!(!detail.temporaryMayRemain);
+                    assert_eq!(store.read().unwrap().len(), length);
+                }
+            }
+            for invalid in [minimum - 1, maximum + 1] {
+                std::fs::write(path.join("policy"), vec![7; invalid]).unwrap();
+                assert_eq!(store.read().unwrap_err().kind(), io::ErrorKind::InvalidData);
+            }
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
     #[test]
     fn syncFailureDoesNotRollBackVisibleReplacement() {
         use std::os::unix::fs::DirBuilderExt;

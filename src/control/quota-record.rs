@@ -173,3 +173,7 @@ impl quotaCheckpoint {
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid bounded quota record")
 }
+
+#[cfg(feature = "policySeal")]
+#[path = "quota-sealed.rs"]
+mod sealed;
