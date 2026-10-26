@@ -6,7 +6,7 @@ set -eu
 [ "$#" -eq 1 ] || { echo 'Usage: recovery.sh /absolute/path/to/firewall-test-executable' >&2; exit 2; }
 case "$1" in /*) ;; *) echo 'An absolute test executable path is required' >&2; exit 2;; esac
 [ -x "$1" ] || { echo 'Test executable is not executable' >&2; exit 2; }
-listing=$("$1" --list --exact native::isolatedPolicyRecovery)
+listing=$("$1" --list --ignored --exact native::isolatedPolicyRecovery)
 printf '%s\n' "$listing" | grep -Fxq 'native::isolatedPolicyRecovery: test' || {
     echo 'Recovery fixture missing; build firewall tests with policyStore' >&2
     exit 2

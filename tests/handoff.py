@@ -79,11 +79,12 @@ class handoffChecks(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "empty-tests"
-            binary.write_text("#!/bin/sh\nprintf '0 tests, 0 benchmarks\\n'\n")
+            binary.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" > \"" + str(Path(directory) / "arguments") + "\"\nprintf '0 tests, 0 benchmarks\\n'\n")
             binary.chmod(0o700)
             result = subprocess.run(["sh", str(root / "tests/native/recovery.sh"), str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn("Recovery fixture missing", result.stderr)
+            self.assertIn("--list --ignored --exact native::isolatedPolicyRecovery", (Path(directory) / "arguments").read_text())
 
     def testElevatedUnixExecutionIsRefused(self):
         with patch.object(runner.os, "geteuid", return_value=0, create=True):

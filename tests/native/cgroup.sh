@@ -6,6 +6,11 @@ set -eu
 [ "$#" -eq 1 ] || { echo 'Usage: cgroup.sh /absolute/path/to/firewall-test-executable' >&2; exit 2; }
 case "$1" in /*) ;; *) echo 'An explicit absolute test executable path is required' >&2; exit 2;; esac
 [ -x "$1" ] || { echo 'Test executable is not executable' >&2; exit 2; }
+listing=$("$1" --list --ignored --exact native::isolatedSocketCgroupPolicy)
+printf '%s\n' "$listing" | grep -Fxq 'native::isolatedSocketCgroupPolicy: test' || {
+    echo 'Required ignored fixture missing: native::isolatedSocketCgroupPolicy' >&2
+    exit 2
+}
 exec unshare --user --map-root-user --net python3 -I - "$1" <<'PY'
 import fcntl
 import os
