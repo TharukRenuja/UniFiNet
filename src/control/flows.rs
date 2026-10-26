@@ -186,3 +186,6 @@ pub use crate::platform::macos::provider::{
 mod policy;
 #[cfg(feature = "macosFilter")]
 pub use policy::macosFilterPolicyUpdate;
+
+#[path = "record.rs"]
+mod record;

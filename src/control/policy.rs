@@ -1,11 +1,9 @@
 //! Versioned bounded records for Apple's managed filter configuration, not authentication.
 #![allow(non_snake_case, non_camel_case_types)]
 use super::{flowPolicy, macosFilterAction, macosFilterFallback};
+#[cfg(test)]
 use crate::{control::firewall::subnetBlock, system::socketProtocol};
-use std::{
-    io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
-};
+use std::io;
 /// A complete immutable publication or explicit revocation. Encoding is not encryption/signing.
 pub enum macosFilterPolicyUpdate {
     publish {
@@ -28,7 +26,7 @@ impl macosFilterPolicyUpdate {
         if self.revision() == 0 {
             return Err(invalid());
         }
-        let (kind, flags, rules): (u8, u8, &[subnetBlock]) = match self {
+        let (kind, flags, rules): (u8, u8, &[crate::control::firewall::subnetBlock]) = match self {
             Self::publish { policy, fallback } => (
                 1,
                 u8::from(fallback.insufficientEvidence == macosFilterAction::allow)
@@ -42,25 +40,7 @@ impl macosFilterPolicyUpdate {
         bytes.extend_from_slice(&[1, kind, flags, 0]);
         bytes.extend_from_slice(&self.revision().to_be_bytes());
         bytes.extend_from_slice(&(rules.len() as u16).to_be_bytes());
-        for rule in rules {
-            bytes.extend_from_slice(&[
-                if rule.network.is_ipv4() { 4 } else { 6 },
-                rule.prefixLength,
-                match rule.protocol {
-                    socketProtocol::tcp => 6,
-                    socketProtocol::udp => 17,
-                },
-                0,
-            ]);
-            bytes.extend_from_slice(&rule.port.to_be_bytes());
-            match rule.network {
-                IpAddr::V4(address) => {
-                    bytes.extend_from_slice(&address.octets());
-                    bytes.extend_from_slice(&[0; 12]);
-                }
-                IpAddr::V6(address) => bytes.extend_from_slice(&address.octets()),
-            }
-        }
+        super::record::encodeRules(&mut bytes, rules);
         Ok(bytes)
     }
     /// Strict schema/length/count validation before bounded allocation; unknown versions fail.
@@ -92,30 +72,7 @@ impl macosFilterPolicyUpdate {
         if bytes[5] != 1 {
             return Err(invalid());
         }
-        let mut rules = Vec::with_capacity(count);
-        for row in bytes[18..].chunks_exact(22) {
-            if row[3] != 0 {
-                return Err(invalid());
-            }
-            let network = match row[0] {
-                4 if row[10..].iter().all(|value| *value == 0) => {
-                    IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&row[6..10]).unwrap()))
-                }
-                6 => IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&row[6..22]).unwrap())),
-                _ => return Err(invalid()),
-            };
-            let protocol = match row[2] {
-                6 => socketProtocol::tcp,
-                17 => socketProtocol::udp,
-                _ => return Err(invalid()),
-            };
-            rules.push(subnetBlock {
-                network,
-                prefixLength: row[1],
-                port: u16::from_be_bytes(row[4..6].try_into().unwrap()),
-                protocol,
-            });
-        }
+        let rules = super::record::decodeRules(&bytes[18..])?;
         let policy = flowPolicy::new(revision, &rules).map_err(|_| invalid())?;
         Ok(Self::publish {
             policy,
@@ -171,6 +128,14 @@ mod checks {
     #[test]
     fn completeRoundTripAndRevocationAreExact() {
         let bytes = update().encode().unwrap();
+        let mut expected = vec![b'U', b'N', b'F', b'P', 1, 1, 2, 0];
+        expected.extend_from_slice(&7u64.to_be_bytes());
+        expected.extend_from_slice(&2u16.to_be_bytes());
+        expected.extend_from_slice(&[4, 24, 6, 0, 1, 187, 192, 0, 2, 0]);
+        expected.extend_from_slice(&[0; 12]);
+        expected.extend_from_slice(&[6, 32, 17, 0, 0, 53, 32, 1, 13, 184]);
+        expected.extend_from_slice(&[0; 12]);
+        assert_eq!(bytes, expected);
         let parsed = macosFilterPolicyUpdate::decode(&bytes).unwrap();
         assert_eq!(parsed.encode().unwrap(), bytes);
         assert_eq!(parsed.revision(), 7);
@@ -202,11 +167,9 @@ mod checks {
                 matches!(macosFilterPolicyUpdate::decode(&bytes).unwrap(), macosFilterPolicyUpdate::revoke { revision: actual } if actual == revision)
             );
         }
-        assert!(
-            macosFilterPolicyUpdate::revoke { revision: 0 }
-                .encode()
-                .is_err()
-        );
+        assert!(macosFilterPolicyUpdate::revoke { revision: 0 }
+            .encode()
+            .is_err());
     }
     #[test]
     fn malformedOrPartialRecordsNeverBecomePolicy() {

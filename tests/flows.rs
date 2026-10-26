@@ -240,3 +240,52 @@ fn restartRestoresTrustedWatermarkWithoutRestoringPolicy() {
     assert_eq!(recovered.revision(), 42);
     assert!(recovered.snapshot().is_some());
 }
+
+#[test]
+fn portablePolicyRecordsRoundTripAndRejectMalformedInput() {
+    let policy = flowPolicy::new(7, &[rule("192.0.2.0", 24), rule("2001:db8::", 32)]).unwrap();
+    let bytes = policy.encode();
+    assert_eq!(bytes.len(), 60);
+    assert_eq!(flowPolicy::decode(&bytes).unwrap().encode(), bytes);
+    assert_eq!(
+        decision(&flowPolicy::decode(&bytes).unwrap(), "192.0.2.1:443"),
+        flowDecision::block { ruleIndex: 0 }
+    );
+    for end in 0..bytes.len() {
+        assert!(flowPolicy::decode(&bytes[..end]).is_err());
+    }
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert!(flowPolicy::decode(&trailing).is_err());
+    for (offset, value) in [
+        (0, 0),
+        (4, 2),
+        (5, 1),
+        (6, 255),
+        (16, 5),
+        (17, 33),
+        (18, 0),
+        (19, 1),
+        (25, 1),
+        (26, 1),
+    ] {
+        let mut malformed = bytes.clone();
+        malformed[offset] = value;
+        assert!(flowPolicy::decode(&malformed).is_err(), "offset {offset}");
+    }
+    let mut zeroPort = bytes.clone();
+    zeroPort[20..22].fill(0);
+    assert!(flowPolicy::decode(&zeroPort).is_err());
+    let mut zero = bytes;
+    zero[8..16].fill(0);
+    assert!(flowPolicy::decode(&zero).is_err());
+    for revision in [1, u64::MAX] {
+        for count in [0, 256] {
+            let policy = flowPolicy::new(revision, &vec![rule("::", 0); count]).unwrap();
+            let bytes = policy.encode();
+            assert_eq!(bytes.len(), 16 + count * 22);
+            assert_eq!(flowPolicy::decode(&bytes).unwrap().encode(), bytes);
+        }
+    }
+    assert!(flowPolicy::decode(&vec![0; 5649]).is_err());
+}
