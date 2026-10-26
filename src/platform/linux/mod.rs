@@ -145,3 +145,6 @@ pub(crate) use processSockets::listProcessTcpConnections;
 
 #[cfg(feature = "policySecret")]
 pub(crate) mod secret;
+
+#[cfg(feature = "topology")]
+pub(crate) mod topology;

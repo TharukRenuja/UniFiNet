@@ -28,13 +28,13 @@ def plan(group, host, build=False, offline=False):
     if group == "core":
         commands = [cargoChecks("", [], True)]
     elif group == "system":
-        commands = [cargoChecks("routeInfo,neighborInfo,counterInfo,processSockets,tcpInfo", [
-            "routes", "neighbors", "counters", "processes", "process-sockets", "descriptors", "socket", "tcp-info"])]
+        commands = [cargoChecks("routeInfo,neighborInfo,counterInfo,processSockets,tcpInfo,topology", [
+            "routes", "neighbors", "topology", "counters", "processes", "process-sockets", "descriptors", "socket", "tcp-info"])]
     elif group == "protocols":
         commands = [cargoChecks("imap,smtp,mqttTls,framingDuplex,localIpc,transportAsync,diagnosticsAsync,ftps,sftp,websocketAsync,http3", [
             "protocols", "diagnostics", "discovery", "resolve", "asynchronous", "tls", "smtp", "imap", "mqtt", "framing", "framing-duplex", "local", "ssh", "sftp", "ftps", "quic", "http3", "websocket", "wss"])]
     elif group == "policy":
-        commands = [cargoChecks("policyStore,policyKeys,policySecret", ["flows", "sealed", "storage", "approval", "keys", "secret"], True)]
+        commands = [cargoChecks("policyStore,policyKeys,policySecret,policyKeychain", ["flows", "sealed", "storage", "approval", "keys", "secret", "keychain"], True)]
     elif group == "macosSdk" and host == "Darwin":
         if build:
             raise ValueError("macosSdk executes SDK/setup fixtures; choose --run explicitly")

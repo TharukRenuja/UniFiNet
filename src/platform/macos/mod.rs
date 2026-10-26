@@ -115,3 +115,6 @@ pub(crate) mod xpc;
 
 #[cfg(feature = "queueControl")]
 pub(crate) mod shaping;
+
+#[cfg(feature = "policyKeychain")]
+pub(crate) mod keychain;

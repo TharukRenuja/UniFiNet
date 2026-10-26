@@ -128,3 +128,6 @@ pub mod keys;
 
 #[cfg(feature = "policySecret")]
 pub mod secret;
+
+#[cfg(feature = "policyKeychain")]
+pub mod keychain;

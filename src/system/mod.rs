@@ -87,3 +87,6 @@ pub mod tcp;
 
 #[cfg(feature = "processSockets")]
 mod scan;
+
+#[cfg(feature = "topology")]
+pub mod topology;

@@ -1,6 +1,7 @@
 //! Private native backends; public operations live in responsibility-based modules.
 #[cfg(all(
     any(
+        feature = "topology",
         feature = "tcpInfo",
         feature = "tunnel",
         feature = "interfaceControl",
@@ -26,6 +27,7 @@
 pub(crate) mod linux;
 #[cfg(all(
     any(
+        feature = "policyKeychain",
         feature = "macosFilter",
         feature = "queueControl",
         feature = "macosXpc",
