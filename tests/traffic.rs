@@ -401,7 +401,10 @@ fn dedicatedCgroupObservation() {
         && record.sentBytes > 0 && record.receivedBytes > 0
         && matches!(record.identity, unifinet::observe::traffic::trafficIdentity::operation {processId, ..} if processId == std::process::id())));
     assert!(session.closeWithLosses().unwrap().is_none());
-    assert!(proofBpfIds().unwrap() == beforeIds, "Owned BPF descriptors remain after close");
+    assert!(
+        proofBpfIds().unwrap() == beforeIds,
+        "Owned BPF descriptors remain after close"
+    );
     assert_eq!(descriptorCount(), before);
 }
 
@@ -517,4 +520,122 @@ fn proofBpfIdentityParsingDoesNotConfuseLinkAndProgram() {
     }
     // This reads only the test process's descriptors; it never loads or enumerates host BPF objects.
     proofBpfIds().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn proofCleanupIds(text: &str) -> std::io::Result<[Vec<u32>; 3]> {
+    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidData);
+    if text.len() > 65536 {
+        return Err(invalid());
+    }
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| invalid())?;
+    let object = value.as_object().ok_or_else(invalid)?;
+    if object.len() != 4 || value["phase"] != "collectorObjects" {
+        return Err(invalid());
+    }
+    let mut result: [Vec<u32>; 3] = std::array::from_fn(|_| Vec::new());
+    for (kind, (key, minimum)) in [("programIds", 8), ("mapIds", 7), ("linkIds", 8)]
+        .into_iter()
+        .enumerate()
+    {
+        let values = value[key].as_array().ok_or_else(invalid)?;
+        if !(minimum..=64).contains(&values.len()) {
+            return Err(invalid());
+        }
+        for value in values {
+            let id = u32::try_from(value.as_u64().ok_or_else(invalid)?).map_err(|_| invalid())?;
+            if id == 0 || result[kind].contains(&id) {
+                return Err(invalid());
+            }
+            result[kind].push(id);
+        }
+    }
+    Ok(result)
+}
+#[cfg(target_os = "linux")]
+fn proofBpfAbsentResult(result: i32) -> std::io::Result<bool> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    if result >= 0 {
+        drop(unsafe { OwnedFd::from_raw_fd(result) });
+        Ok(false)
+    } else if result == -libc::ENOENT {
+        Ok(true)
+    } else {
+        Err(std::io::Error::from_raw_os_error(result.saturating_neg()))
+    }
+}
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "Protected native runner only: independently checks previously captured BPF IDs"]
+fn collectorObjectsAbsent() {
+    assert_eq!(unsafe { libc::geteuid() }, 0);
+    assert_eq!(
+        std::env::var("unifinetTrafficProof").as_deref(),
+        Ok("cleanupObjects")
+    );
+    let ids = proofCleanupIds(
+        &std::env::var("unifinetTrafficObjects")
+            .expect("Provide the captured collectorObjects record"),
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let mut absent = true;
+        for (kind, values) in ids.iter().enumerate() {
+            for id in values {
+                let result = unsafe {
+                    match kind {
+                        0 => libbpf_rs::libbpf_sys::bpf_prog_get_fd_by_id(*id),
+                        1 => libbpf_rs::libbpf_sys::bpf_map_get_fd_by_id(*id),
+                        _ => libbpf_rs::libbpf_sys::bpf_link_get_fd_by_id(*id),
+                    }
+                };
+                absent &= proofBpfAbsentResult(result)
+                    .expect("Kernel object absence could not be verified");
+            }
+        }
+        if absent {
+            println!("{{\"phase\":\"collectorCleanup\",\"state\":\"absent\"}}");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Captured kernel object IDs remain present"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn cleanupEvidenceRejectsEmptyOrInvalidIdsAndNativeErrors() {
+    let record = serde_json::json!({"phase":"collectorObjects", "programIds":(1..=8).collect::<Vec<_>>(), "mapIds":(1..=7).collect::<Vec<_>>(), "linkIds":(1..=8).collect::<Vec<_>>()});
+    assert_eq!(proofCleanupIds(&record.to_string()).unwrap()[1].len(), 7);
+    for key in ["programIds", "mapIds", "linkIds"] {
+        for invalid in [
+            serde_json::json!([]),
+            serde_json::json!(vec![0; 8]),
+            serde_json::json!(vec![1; 8]),
+        ] {
+            let mut changed = record.clone();
+            changed[key] = invalid;
+            assert!(proofCleanupIds(&changed.to_string()).is_err());
+        }
+    }
+    assert!(proofCleanupIds(&" ".repeat(65537)).is_err());
+    assert!(proofCleanupIds("{}").is_err());
+    assert!(proofBpfAbsentResult(-libc::ENOENT).unwrap());
+    for code in [libc::EPERM, libc::EACCES, libc::EINVAL, libc::ENOSYS] {
+        assert_eq!(
+            proofBpfAbsentResult(-code).unwrap_err().raw_os_error(),
+            Some(code)
+        );
+    }
+    use std::os::fd::IntoRawFd;
+    let descriptor = std::fs::File::open("/dev/null").unwrap().into_raw_fd();
+    assert!(!proofBpfAbsentResult(descriptor).unwrap());
+    assert_eq!(unsafe { libc::fcntl(descriptor, libc::F_GETFD) }, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::EBADF)
+    );
 }
