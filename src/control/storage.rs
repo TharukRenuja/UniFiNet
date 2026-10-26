@@ -136,7 +136,11 @@ pub fn recoverPolicyState(
     committedBinding: &[u8],
     stagedBinding: &[u8],
 ) -> io::Result<flowPolicyState> {
-    if trustedRevision == 0 || committedBinding == stagedBinding {
+    if trustedRevision == 0
+        || committedBinding == stagedBinding
+        || !(1..=4096).contains(&committedBinding.len())
+        || !(1..=4096).contains(&stagedBinding.len())
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Recovery needs a nonzero trusted revision and distinct checkpoint bindings",

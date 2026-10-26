@@ -123,6 +123,9 @@ pub mod filter;
 #[cfg(feature = "policyStore")]
 pub mod storage;
 
+#[cfg(feature = "policyStore")]
+pub mod recovery;
+
 #[cfg(feature = "policyKeys")]
 pub mod keys;
 

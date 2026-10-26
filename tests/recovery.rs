@@ -1,0 +1,433 @@
+#![cfg(all(feature = "policyStore", any(target_os = "linux", target_os = "macos")))]
+#![allow(non_snake_case, non_camel_case_types)]
+use std::{cell::Cell, fs, io, os::unix::fs::DirBuilderExt, path::PathBuf};
+use unifinet::control::{
+    flows::flowPolicyUpdate,
+    recovery::{commitPolicy, policyRecoveryPhase, restorePolicy},
+    storage::{openPolicyFile, policyFile, recoverPolicyState},
+};
+struct fixture {
+    path: PathBuf,
+    committed: policyFile,
+    staged: policyFile,
+}
+impl fixture {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "unifinetRecovery{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        for name in ["committed", "staged"] {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(path.join(name))
+                .unwrap();
+        }
+        Self {
+            committed: openPolicyFile(&path.join("committed")).unwrap(),
+            staged: openPolicyFile(&path.join("staged")).unwrap(),
+            path,
+        }
+    }
+    fn seed(&mut self, revision: u64) {
+        self.committed
+            .replace(
+                &flowPolicyUpdate::revoke { revision },
+                &[42; 32],
+                b"committed",
+            )
+            .unwrap();
+    }
+}
+impl Drop for fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+fn failure() -> io::Error {
+    io::Error::other("injected interruption")
+}
+#[test]
+fn bootstrapOrdersEffectsAndNeverRetriesAnUncertainAnchor() {
+    for advanceBeforeFailure in [false, true] {
+        let mut files = fixture::new();
+        let anchor = Cell::new(0);
+        let installed = Cell::new(false);
+        let error = commitPolicy(
+            &mut files.committed,
+            &mut files.staged,
+            flowPolicyUpdate::revoke { revision: 1 },
+            0,
+            &[42; 32],
+            b"committed",
+            b"staged",
+            |old, new| {
+                assert_eq!((old, new), (0, 1));
+                if advanceBeforeFailure {
+                    anchor.set(new);
+                }
+                Err(failure())
+            },
+            |_| {
+                installed.set(true);
+                Ok(())
+            },
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.phase, policyRecoveryPhase::anchor);
+        assert!(!installed.get());
+        assert_eq!(
+            files.staged.read(&[42; 32], b"staged").unwrap().revision(),
+            1
+        );
+        assert!(!files.path.join("committed/policy").exists());
+        if advanceBeforeFailure {
+            let state = restorePolicy(
+                &mut files.committed,
+                &mut files.staged,
+                anchor.get(),
+                &[42; 32],
+                b"committed",
+                b"staged",
+                |update| {
+                    installed.set(true);
+                    assert_eq!(update.revision(), 1);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(state.revision(), 1);
+            assert!(installed.get());
+        }
+    }
+}
+#[test]
+fn stagedAnchorMustBeRestoredBeforeAnotherPublication() {
+    let mut files = fixture::new();
+    files.seed(1);
+    files
+        .staged
+        .replace(
+            &flowPolicyUpdate::revoke { revision: 2 },
+            &[42; 32],
+            b"staged",
+        )
+        .unwrap();
+    let error = commitPolicy(
+        &mut files.committed,
+        &mut files.staged,
+        flowPolicyUpdate::revoke { revision: 3 },
+        2,
+        &[42; 32],
+        b"committed",
+        b"staged",
+        |_, _| panic!("anchor called"),
+        |_| panic!("install called"),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.phase, policyRecoveryPhase::validation);
+    assert_eq!(
+        recoverPolicyState(
+            &files.committed,
+            &files.staged,
+            2,
+            &[42; 32],
+            b"committed",
+            b"staged"
+        )
+        .unwrap()
+        .revision(),
+        2
+    );
+    restorePolicy(
+        &mut files.committed,
+        &mut files.staged,
+        2,
+        &[42; 32],
+        b"committed",
+        b"staged",
+        |_| Ok(()),
+    )
+    .unwrap();
+    let error = commitPolicy(
+        &mut files.committed,
+        &mut files.staged,
+        flowPolicyUpdate::revoke { revision: 3 },
+        2,
+        &[42; 32],
+        b"committed",
+        b"staged",
+        |_, _| Err(failure()),
+        |_| panic!("install called"),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.phase, policyRecoveryPhase::anchor);
+    assert_eq!(
+        recoverPolicyState(
+            &files.committed,
+            &files.staged,
+            2,
+            &[42; 32],
+            b"committed",
+            b"staged"
+        )
+        .unwrap()
+        .revision(),
+        2
+    );
+}
+#[test]
+fn installationAndPromotionFailuresPreserveRecoveryEvidence() {
+    for promotionFailure in [false, true] {
+        let mut files = fixture::new();
+        files.seed(1);
+        let anchor = Cell::new(1);
+        let native = Cell::new(1);
+        let pending = files.path.join("committed/pending");
+        let error = commitPolicy(
+            &mut files.committed,
+            &mut files.staged,
+            flowPolicyUpdate::revoke { revision: 2 },
+            1,
+            &[42; 32],
+            b"committed",
+            b"staged",
+            |old, new| {
+                assert_eq!(anchor.get(), old);
+                anchor.set(new);
+                Ok(())
+            },
+            |update| {
+                assert_eq!(anchor.get(), 2);
+                native.set(update.revision());
+                if promotionFailure {
+                    fs::write(&pending, b"preserve").unwrap();
+                    Ok(())
+                } else {
+                    Err(failure())
+                }
+            },
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            error.phase,
+            if promotionFailure {
+                policyRecoveryPhase::promotion
+            } else {
+                policyRecoveryPhase::installation
+            }
+        );
+        assert_eq!(native.get(), 2);
+        assert_eq!(
+            recoverPolicyState(
+                &files.committed,
+                &files.staged,
+                anchor.get(),
+                &[42; 32],
+                b"committed",
+                b"staged"
+            )
+            .unwrap()
+            .revision(),
+            2
+        );
+        if promotionFailure {
+            assert_eq!(fs::read(&pending).unwrap(), b"preserve");
+            fs::remove_file(&pending).unwrap();
+        }
+        restorePolicy(
+            &mut files.committed,
+            &mut files.staged,
+            anchor.get(),
+            &[42; 32],
+            b"committed",
+            b"staged",
+            |update| {
+                native.set(update.revision());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            files
+                .committed
+                .read(&[42; 32], b"committed")
+                .unwrap()
+                .revision(),
+            2
+        );
+    }
+}
+#[test]
+fn validationAndStagingFailureCannotReachAnchorOrNative() {
+    let mut files = fixture::new();
+    files.seed(1);
+    for revision in [0, 1] {
+        let error = commitPolicy(
+            &mut files.committed,
+            &mut files.staged,
+            flowPolicyUpdate::revoke { revision },
+            1,
+            &[42; 32],
+            b"committed",
+            b"staged",
+            |_, _| panic!("anchor called"),
+            |_| panic!("install called"),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.phase, policyRecoveryPhase::validation);
+    }
+    fs::write(files.path.join("staged/pending"), b"preserve").unwrap();
+    let error = commitPolicy(
+        &mut files.committed,
+        &mut files.staged,
+        flowPolicyUpdate::revoke { revision: 2 },
+        1,
+        &[42; 32],
+        b"committed",
+        b"staged",
+        |_, _| panic!("anchor called"),
+        |_| panic!("install called"),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.phase, policyRecoveryPhase::staging);
+    assert_eq!(
+        files
+            .committed
+            .read(&[42; 32], b"committed")
+            .unwrap()
+            .revision(),
+        1
+    );
+}
+
+#[test]
+fn successfulPublicationAndInvalidInputsStayBounded() {
+    use unifinet::control::flows::flowPolicy;
+    let mut files = fixture::new();
+    for binding in [Vec::new(), vec![1; 4097]] {
+        let error = commitPolicy(
+            &mut files.committed,
+            &mut files.staged,
+            flowPolicyUpdate::revoke { revision: 1 },
+            0,
+            &[42; 32],
+            &binding,
+            b"staged",
+            |_, _| panic!("anchor called"),
+            |_| panic!("install called"),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.phase, policyRecoveryPhase::validation);
+        assert!(!files.path.join("staged/policy").exists());
+    }
+    let anchor = Cell::new(0);
+    let state = commitPolicy(
+        &mut files.committed,
+        &mut files.staged,
+        flowPolicyUpdate::publish {
+            policy: flowPolicy::new(1, &[]).unwrap(),
+        },
+        0,
+        &[42; 32],
+        b"committed",
+        b"staged",
+        |old, new| {
+            assert_eq!(anchor.get(), old);
+            anchor.set(new);
+            Ok(())
+        },
+        |update| {
+            assert!(matches!(update, flowPolicyUpdate::publish { .. }));
+            assert_eq!(anchor.get(), 1);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(state.snapshot().is_some());
+    assert_eq!(
+        files
+            .committed
+            .read(&[42; 32], b"committed")
+            .unwrap()
+            .revision(),
+        1
+    );
+    files.seed(u64::MAX);
+    files
+        .staged
+        .replace(
+            &flowPolicyUpdate::revoke { revision: u64::MAX },
+            &[42; 32],
+            b"staged",
+        )
+        .unwrap();
+    assert!(
+        commitPolicy(
+            &mut files.committed,
+            &mut files.staged,
+            flowPolicyUpdate::revoke { revision: u64::MAX },
+            u64::MAX,
+            &[42; 32],
+            b"committed",
+            b"staged",
+            |_, _| panic!("anchor called"),
+            |_| panic!("install called")
+        )
+        .is_err()
+    );
+}
+#[test]
+fn unanchoredBootstrapProposalNeedsExplicitHostReconciliation() {
+    let mut files = fixture::new();
+    files
+        .staged
+        .replace(
+            &flowPolicyUpdate::revoke { revision: 1 },
+            &[42; 32],
+            b"staged",
+        )
+        .unwrap();
+    assert!(
+        commitPolicy(
+            &mut files.committed,
+            &mut files.staged,
+            flowPolicyUpdate::revoke { revision: 2 },
+            0,
+            &[42; 32],
+            b"committed",
+            b"staged",
+            |_, _| panic!("anchor called"),
+            |_| panic!("install called")
+        )
+        .is_err()
+    );
+    assert!(
+        restorePolicy(
+            &mut files.committed,
+            &mut files.staged,
+            0,
+            &[42; 32],
+            b"committed",
+            b"staged",
+            |_| panic!("install called")
+        )
+        .is_err()
+    );
+    assert_eq!(
+        files.staged.read(&[42; 32], b"staged").unwrap().revision(),
+        1
+    );
+}
