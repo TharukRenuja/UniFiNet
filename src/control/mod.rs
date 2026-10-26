@@ -125,3 +125,6 @@ pub mod storage;
 
 #[cfg(feature = "policyKeys")]
 pub mod keys;
+
+#[cfg(feature = "policySecret")]
+pub mod secret;

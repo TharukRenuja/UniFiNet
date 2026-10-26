@@ -1,6 +1,6 @@
 //! Bounded encrypted checkpoints. The host owns key custody, revision trust and authorization.
 #![allow(non_snake_case, non_camel_case_types)]
-use super::flows::flowPolicyUpdate;
+use super::flows::{flowPolicyState, flowPolicyUpdate};
 use std::{io, path::Path};
 
 #[derive(Debug)]
@@ -54,6 +54,35 @@ pub fn openPolicyFile(directory: &Path) -> io::Result<policyFile> {
     }
 }
 impl policyFile {
+    /// Apply an update only against the host's independently trusted current revision.
+    /// Revision0 permits bootstrap only when the policy file is absent. A retained writer
+    /// lock serializes cooperating writers; it does not protect a compromised principal.
+    /// Returns state only after replacement succeeds. Host still coordinates its independent
+    /// anchor and native enforcement; ambiguous write errors require explicit reconciliation.
+    pub fn apply(
+        &mut self,
+        update: flowPolicyUpdate,
+        trustedRevision: u64,
+        key: &[u8; 32],
+        binding: &[u8],
+    ) -> io::Result<flowPolicyState> {
+        let mut state = match self.read(key, binding) {
+            Ok(checkpoint) => flowPolicyState::recover(checkpoint, trustedRevision)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && trustedRevision == 0 => {
+                flowPolicyState::default()
+            }
+            Err(error) => return Err(error),
+        };
+        state.apply(update)?;
+        let checkpoint = state.checkpoint().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Policy update produced no checkpoint",
+            )
+        })?;
+        self.replace(&checkpoint, key, binding)?;
+        Ok(state)
+    }
     pub fn read(&self, key: &[u8; 32], binding: &[u8]) -> io::Result<flowPolicyUpdate> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {

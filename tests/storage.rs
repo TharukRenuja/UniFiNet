@@ -196,3 +196,51 @@ fn publishedRulesAndRevocationSurviveReopenWithIndependentAnchor() {
     assert!(restored.snapshot().is_none());
     assert_eq!(restored.revision(), 8);
 }
+
+#[test]
+fn guardedApplyRejectsMissingMismatchedAndReplayedRevisions() {
+    let directory = fixture::new();
+    let mut file = openPolicyFile(&directory.0).unwrap();
+    assert!(
+        file.apply(flowPolicyUpdate::revoke { revision: 2 }, 1, &key, b"scope")
+            .is_err()
+    );
+    assert!(!directory.0.join("policy").exists());
+    let state = file
+        .apply(flowPolicyUpdate::revoke { revision: 1 }, 0, &key, b"scope")
+        .unwrap();
+    assert_eq!(state.revision(), 1);
+    let original = fs::read(directory.0.join("policy")).unwrap();
+    for trusted in [0, 2] {
+        assert!(
+            file.apply(
+                flowPolicyUpdate::revoke { revision: 2 },
+                trusted,
+                &key,
+                b"scope"
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(directory.0.join("policy")).unwrap(), original);
+    }
+    assert!(
+        file.apply(
+            flowPolicyUpdate::revoke { revision: 2 },
+            1,
+            &[0; 32],
+            b"scope"
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(directory.0.join("policy")).unwrap(), original);
+    let state = file
+        .apply(flowPolicyUpdate::revoke { revision: 2 }, 1, &key, b"scope")
+        .unwrap();
+    assert_eq!(state.revision(), 2);
+    let finalBytes = fs::read(directory.0.join("policy")).unwrap();
+    assert!(
+        file.apply(flowPolicyUpdate::revoke { revision: 1 }, 2, &key, b"scope")
+            .is_err()
+    );
+    assert_eq!(fs::read(directory.0.join("policy")).unwrap(), finalBytes);
+}

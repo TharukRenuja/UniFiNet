@@ -142,3 +142,6 @@ pub(crate) use sockets::listTcpConnections;
 
 #[cfg(feature = "processTcpInfo")]
 pub(crate) use processSockets::listProcessTcpConnections;
+
+#[cfg(feature = "policySecret")]
+pub(crate) mod secret;

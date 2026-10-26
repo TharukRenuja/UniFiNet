@@ -10,6 +10,7 @@ pub mod processes;
 pub mod sockets;
 
 #[cfg(any(
+    all(feature = "policySecret", target_os = "linux"),
     feature = "tcpInfo",
     feature = "processInfo",
     feature = "interfaceControl",
