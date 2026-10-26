@@ -117,6 +117,10 @@ pub mod queues;
 #[cfg(feature = "firewall")]
 pub mod flows;
 
+#[cfg(feature = "firewall")]
+#[path = "quota-record.rs"]
+pub mod quotaRecord;
+
 #[cfg(feature = "macosFilter")]
 pub mod filter;
 

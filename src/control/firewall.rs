@@ -277,6 +277,8 @@ mod quotaChecks {
 /// The snapshot is bounded and not atomic across simultaneous packets; this is native
 /// quota-counter state at read time, not billing-grade accounting or persistence.
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// Linux native consumption saturates at the budget when exhausted; it does not count
+/// subsequent matched/dropped bytes or quantify overshoot beyond that budget.
 pub struct quotaUsage {
     pub endpoint: endpointBlock,
     pub budgetBytes: u64,
@@ -296,6 +298,8 @@ impl endpointBlocker {
     /// detailed native diagnostics are retained without printing the whole table.
     /// libnftables builds its full native output in library memory before the bounded
     /// 1MiB readback copy. The snapshot is not atomic and usage resets on replacement.
+    /// A nonempty non-quota policy returns InvalidInput. Native usage saturates at its budget;
+    /// it is not a total attempted/blocked-traffic counter.
     pub fn listQuotas(&mut self) -> io::Result<Vec<quotaUsage>> {
         #[cfg(target_os = "linux")]
         {

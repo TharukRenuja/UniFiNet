@@ -62,10 +62,16 @@ impl nativeContext {
         drop(guard);
         Ok(Self(pointer))
     }
+    fn run(&mut self, command: String) -> io::Result<()> {
+        self.execute(command, false).map(|_| ())
+    }
     /// Runs one bounded native command and returns a bounded copy of its output buffer.
     /// libnftables builds its entire native output in library-allocated memory before this
     /// bound applies; only the 1MiB readback copy happens after the native allocation.
-    fn run(&mut self, command: String) -> io::Result<String> {
+    fn read(&mut self, command: String) -> io::Result<String> {
+        self.execute(command, true)
+    }
+    fn execute(&mut self, command: String, copyOutput: bool) -> io::Result<String> {
         let bytes = command.into_bytes();
         if bytes.len() > 256 * 1024 {
             return Err(io::Error::new(
@@ -95,6 +101,9 @@ impl nativeContext {
                 }
             };
             return Err(io::Error::other(message));
+        }
+        if !copyOutput {
+            return Ok(String::new());
         }
         let output = unsafe { nft_ctx_get_output_buffer(self.0.as_ptr()) };
         if output.is_null() {
@@ -443,6 +452,7 @@ pub(crate) struct nativeBlocker {
     /// Retained from the last successful quota replacement; any successful non-quota
     /// replacement clears it. Readback rejects native rules that no longer match.
     quotas: Vec<crate::control::firewall::endpointQuota>,
+    quotaMode: bool,
 }
 impl nativeBlocker {
     pub(crate) fn create() -> io::Result<Self> {
@@ -469,12 +479,14 @@ impl nativeBlocker {
             namespace: identity,
             cgroupNamespace: None,
             quotas: Vec::new(),
+            quotaMode: true,
         })
     }
     pub(crate) fn replace(&mut self, rules: &[subnetBlock]) -> io::Result<()> {
         let result = self.replaceBatch(replacement(&self.table, rules));
         if result.is_ok() {
             self.quotas.clear();
+            self.quotaMode = rules.is_empty();
         }
         result
     }
@@ -486,6 +498,7 @@ impl nativeBlocker {
         // Every successful quota replacement resets native consumption counters.
         if result.is_ok() {
             self.quotas = rules.to_vec();
+            self.quotaMode = true;
         }
         result
     }
@@ -502,19 +515,26 @@ impl nativeBlocker {
                 "Transient firewall controller was closed after a native failure",
             ));
         }
+        if !self.quotaMode {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Current controller policy mode has no quota counters",
+            ));
+        }
         // Read-only: unlike failing replacement batches, a native read failure does not
         // close the controller or release kernel blocks; diagnostics are retained above.
         let raw = self
             .context
             .as_mut()
             .unwrap()
-            .run(format!("list table inet {}", self.table))?;
+            .read(format!("list table inet {}", self.table))?;
         parseQuotaUsages(&raw, &self.table, &self.quotas)
     }
     pub(crate) fn replaceSocketUid(&mut self, uid: u32, rules: &[subnetBlock]) -> io::Result<()> {
         let result = self.replaceBatch(uidReplacement(&self.table, uid, rules));
         if result.is_ok() {
             self.quotas.clear();
+            self.quotaMode = rules.is_empty();
         }
         result
     }
@@ -541,6 +561,7 @@ impl nativeBlocker {
         let result = self.replaceCommand(command);
         if result.is_ok() {
             self.quotas.clear();
+            self.quotaMode = rules.is_empty();
         }
         result
     }
@@ -560,7 +581,7 @@ impl nativeBlocker {
                 "Transient firewall controller was closed after a native failure",
             )
         })?;
-        let result = context.run(command).map(|_| ());
+        let result = context.run(command);
         if result.is_err() {
             self.context.take();
         }

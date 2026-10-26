@@ -300,6 +300,17 @@ fn isolatedQuotaReadback() {
         let after = controller.listQuotas().unwrap();
         assert_eq!(after[0].budgetBytes, 2048);
         assert!(after[0].usedBytes >= 100);
+        use unifinet::control::quotaRecord::{quotaCheckpoint, quotaContinuity};
+        let checkpoint = quotaCheckpoint::new(1, &after, quotaContinuity::continuous).unwrap();
+        let restored = quotaCheckpoint::decode(&checkpoint.encode()).unwrap();
+        assert_eq!(restored.rows(), after);
+        assert_eq!(
+            restored.remainingAllowance(0).unwrap(),
+            Some(2048u64.saturating_sub(after[0].usedBytes))
+        );
+        let gap = quotaCheckpoint::new(2, &after, quotaContinuity::gap).unwrap();
+        assert_eq!(gap.remainingAllowance(0).unwrap(), None);
+
         assert!(
             controller
                 .replaceQuotas(&[endpointQuota {
@@ -312,8 +323,23 @@ fn isolatedQuotaReadback() {
             controller.listQuotas().unwrap()[0].usedBytes,
             after[0].usedBytes
         );
+        match sender.send_to(&[3; 3000], receiver.local_addr().unwrap()) {
+            Ok(count) => assert_eq!(count, 3000),
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied),
+        }
+        assert!(receiver.recv(&mut bytes).is_err());
+        assert_eq!(
+            controller.listQuotas().unwrap()[0].usedBytes,
+            2048,
+            "Native exhausted usage saturates at the budget, not total attempted traffic"
+        );
         controller.replaceQuotas(&[quota]).unwrap();
         assert_eq!(controller.listQuotas().unwrap()[0].usedBytes, 0);
+        controller.replace(&[endpoint]).unwrap();
+        assert_eq!(
+            controller.listQuotas().unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
         controller.replace(&[]).unwrap();
         assert!(controller.listQuotas().unwrap().is_empty());
     }
