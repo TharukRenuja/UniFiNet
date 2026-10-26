@@ -19,7 +19,7 @@ Use a non-elevated development account. The runner refuses root/elevated executi
 | `core` | All three | Default-feature library/accounting tests; no native collection. |
 | `system` | All three | Routes, neighbors, interface counters, process lifetime/inventory, descriptor/socket details, bounded process socket batches and TCP info. Reads host metadata; uses controlled local sockets/processes. Unsupported native operations remain explicit. |
 | `protocols` | All three | TCP/UDP, asynchronous transports, TLS, SMTP, IMAP, MQTT, framing, local IPC, pinned-key SSH/SFTP, explicit/implicit FTPS, WebSocket, QUIC and HTTP/3 local fixtures. No real accounts/mail/remote transfers. This selects named fixtures, not all protocol capabilities. |
-| `policy` | All three | Library, shared flow-policy recovery and encrypted-checkpoint tests (`policySeal`), no native rules installed. |
+| `policy` | All three | Library, shared policy recovery, encrypted-checkpoint storage and one-shot approval tests (`policyStore`), no native rules installed. Storage exercises private POSIX files on Linux/macOS; Windows storage remains Unsupported. |
 | `macosSdk` | macOS only | Existing filter/XPC SDK and library gates. Runs setup/parser fixtures; `--build` is unavailable for this group. No signed service/extension activation. |
 | `windowsIpc` | Windows only | Build-only local-server target, or native current-SID single-instance pipe/token/restoration fixture. No elevation. Its existing PowerShell script does not accept `--offline`; pre-cache first. |
 

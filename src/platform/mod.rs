@@ -236,3 +236,7 @@ mod macosExtensionChecks;
 #[cfg(all(test, feature = "trafficObserve", feature = "macosFilter", not(target_os = "macos")))]
 #[path = "macos/stream.rs"]
 mod macosStreamChecks;
+
+#[cfg(all(feature = "policyStore", any(target_os = "linux", target_os = "macos")))]
+#[path = "policy-file.rs"]
+pub(crate) mod policyFile;
