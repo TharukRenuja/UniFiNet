@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Protected proof audit parser checks; no elevation or ELF execution."""
 import importlib.util
+import hashlib
+import io
+import os
+from unittest.mock import patch
 from pathlib import Path
 import sys
 import tempfile
@@ -31,5 +35,49 @@ class protectedChecks(unittest.TestCase):
         for value in ['', '0'*63, 'A'*64]:
             with self.assertRaises(ValueError): assets.audit('/usr/bin/true',value)
         with self.assertRaises(ValueError): assets.audit('/usr/bin/true','0'*64)
+
+class stagingChecks(unittest.TestCase):
+    def testPinnedSourceSurvivesRenameAndRefusesSpecialFiles(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'source'; path.write_bytes(b'reviewed')
+            with assets.openSource(path) as source:
+                path.rename(Path(folder)/'old')
+                path.write_bytes(b'replaced')
+                self.assertEqual(source.read(),b'reviewed')
+            alias=Path(folder)/'alias'; alias.symlink_to(path)
+            with self.assertRaises(ValueError): assets.openSource(alias)
+            fifo=Path(folder)/'pipe'; os.mkfifo(fifo)
+            with self.assertRaises(ValueError): assets.openSource(fifo)
+            with patch.object(assets,'maxAssetBytes',2):
+                with self.assertRaises(ValueError): assets.openSource(path)
+    def testCopyChecksActualBytesAndRestrictsMode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target=Path(folder)/'asset'
+            digest=hashlib.sha256(b'fixture').hexdigest()
+            assets.copyVerified(io.BytesIO(b'fixture'),target,digest)
+            self.assertEqual(target.read_bytes(),b'fixture')
+            self.assertEqual(target.stat().st_mode & 0o777,0o500)
+            with self.assertRaises(FileExistsError): assets.copyVerified(io.BytesIO(b'fixture'),target,digest)
+            with self.assertRaises(ValueError): assets.copyVerified(io.BytesIO(b'changed'),Path(folder)/'bad',digest)
+            with patch.object(assets,'maxAssetBytes',2):
+                with self.assertRaises(ValueError): assets.copyVerified(io.BytesIO(b'large'),Path(folder)/'large',digest)
+    def testStageIsExplicitAndRollsBackFailedAudit(self):
+        with patch.object(assets.os,'geteuid',return_value=1000):
+            with self.assertRaises(ValueError): assets.stage('/unread','0'*64)
+        with tempfile.TemporaryDirectory() as folder:
+            parent=Path(folder); source=parent/'source'; source.write_bytes(b'fixture')
+            digest=hashlib.sha256(b'fixture').hexdigest()
+            def protected(path,directory=False):
+                return parent if str(path)=='/run' else Path(path)
+            with patch.object(assets.os,'geteuid',return_value=0), patch.object(assets,'protectedPath',side_effect=protected):
+                with patch.object(assets,'audit',side_effect=ValueError('fixture rejection')):
+                    with self.assertRaises(ValueError): assets.stage(source,digest)
+                self.assertEqual(list(parent.glob('unifinet-proof-*')),[])
+                with patch.object(assets,'audit',return_value={'state':'audited','sha256':digest,'fileCount':1}):
+                    result=assets.stage(source,digest)
+                staged=Path(result['executable'])
+                self.assertEqual(staged.read_bytes(),b'fixture')
+                self.assertEqual(staged.parent.stat().st_mode & 0o777,0o700)
+                self.assertEqual(result['state'],'staged')
 
 if __name__ == '__main__': unittest.main()

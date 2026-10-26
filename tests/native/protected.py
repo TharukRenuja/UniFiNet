@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Read-only Linux proof asset audit. Does not execute the audited ELF or elevate."""
+"""Linux proof asset audit and opt-in protected staging. Never executes the target or elevates."""
 import argparse
 import hashlib
 import os
 from pathlib import Path
 import re
 import stat
+import shutil
+import tempfile
 import subprocess
 import sys
 
 
-def protectedPath(path):
+maxAssetBytes = 128 * 1024 * 1024
+
+def protectedPath(path, directory=False):
     path = Path(path)
     if not path.is_absolute():
         raise ValueError("An absolute protected path is required")
@@ -25,7 +29,10 @@ def protectedPath(path):
         if info.st_uid != 0 or info.st_mode & 0o022:
             raise ValueError("Resolved asset or parent is not exclusively root-controlled")
     info = resolved.stat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size > 128 * 1024 * 1024:
+    if directory:
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("Expected a protected directory")
+    elif not stat.S_ISREG(info.st_mode) or info.st_size > maxAssetBytes:
         raise ValueError("Expected a bounded regular protected file")
     return resolved
 
@@ -105,13 +112,71 @@ def audit(binary, expectedHash):
     return {"state":"audited", "sha256":digest, "fileCount":len(visited)}
 
 
+def openSource(path):
+    path = Path(path)
+    if not path.is_absolute():
+        raise ValueError("An absolute reviewed source path is required")
+    descriptor = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= maxAssetBytes:
+            raise ValueError("Source must be a nonempty bounded regular file")
+        # Pin before opening for reads, so FIFO/device replacement cannot trigger a privileged open.
+        return open("/proc/self/fd/" + str(descriptor), "rb")
+    finally:
+        os.close(descriptor)
+
+
+def copyVerified(source, destination, expectedHash):
+    digest = hashlib.sha256()
+    total = 0
+    with destination.open("xb") as target:
+        os.chmod(destination, 0o600)
+        while True:
+            block = source.read(min(65536, maxAssetBytes + 1 - total))
+            if not block:
+                break
+            total += len(block)
+            if total > maxAssetBytes:
+                raise ValueError("Source grew beyond the asset bound")
+            digest.update(block)
+            target.write(block)
+        if total == 0 or digest.hexdigest() != expectedHash:
+            raise ValueError("Copied bytes do not match the reviewed build hash")
+        target.flush()
+        os.fsync(target.fileno())
+        os.fchmod(target.fileno(), 0o500)
+
+
+def stage(binary, expectedHash):
+    if sys.platform != "linux" or os.geteuid() != 0 or not sys.flags.isolated:
+        raise ValueError("Explicit isolated Python under native root is required for staging")
+    if not re.fullmatch(r"[0-9a-f]{64}", expectedHash):
+        raise ValueError("An explicit reviewed lowercase SHA256 is required")
+    protectedPath(Path(__file__).absolute())
+    protectedPath(Path(sys.executable).absolute())
+    parent = protectedPath("/run", directory=True)
+    with openSource(binary) as source:
+        folder = Path(tempfile.mkdtemp(prefix="unifinet-proof-", dir=parent))
+        try:
+            destination = folder / "traffic"
+            copyVerified(source, destination, expectedHash)
+            result = audit(destination, expectedHash)
+            result.update(state="staged", directory=str(folder), executable=str(destination))
+            return result
+        except BaseException:
+            shutil.rmtree(folder)
+            raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", action="store_true", help="Explicit root-only protected staging; never launches the binary")
     parser.add_argument("binary")
     parser.add_argument("sha256")
     args = parser.parse_args()
     import json
-    print(json.dumps(audit(args.binary, args.sha256)))
+    print(json.dumps(stage(args.binary, args.sha256) if args.stage else audit(args.binary, args.sha256)))
 
 
 if __name__ == "__main__":
