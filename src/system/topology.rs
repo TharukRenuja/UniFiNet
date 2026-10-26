@@ -46,7 +46,7 @@ pub use crate::platform::windows::topology::windowsTopologyError;
 /// Subscribe before collecting initial snapshots. The first batch requests resynchronization.
 /// Linux subscribes to link and IPv4/IPv6 address/route changes. macOS subscribes to routing-socket
 /// link/address/route invalidations and, because BSD routing sockets can drop queued broadcasts
-/// silently, every batch may require snapshots regardless of delivery. Windows uses bounded
+/// silently, hosts must periodically reconcile snapshots even without a resync signal. Windows uses bounded
 /// IP Helper callback invalidations on OS threads; it creates no library worker thread.
 /// Notifications are invalidations: repeated updates may be coalesced by the OS and silence
 /// does not prove unchanged topology. Subscribe/snapshot/drain is not an atomic snapshot.

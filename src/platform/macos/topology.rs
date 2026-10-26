@@ -179,7 +179,7 @@ mod native {
                     self.initial = true;
                     return Err(error);
                 }
-                if message.msg_flags & libc::MSG_TRUNC != 0 {
+                if message.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0 {
                     batch.resyncRequired = true;
                     continue;
                 }

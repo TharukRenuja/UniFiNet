@@ -3,6 +3,7 @@
 #include <sys/types.h>
 #include <sys/proc_info.h>
 #include <net/route.h>
+#include <net/if.h>
 #include <net/if_dl.h>
 #include <netinet/in.h>
 #include <libproc.h>
@@ -39,3 +40,10 @@ _Static_assert(sizeof(((struct rt_msghdr *)0)->rtm_index) == 2, "routing scope w
 _Static_assert(offsetof(struct rt_msghdr, rtm_index) == 4, "routing index offset changed");
 _Static_assert(sizeof(struct sockaddr_dl) == 20, "routing link request size changed");
 int main(void) { return 0; }
+
+_Static_assert(sizeof(struct ifa_msghdr) == 20, "address notification header ABI changed");
+_Static_assert(sizeof(struct if_msghdr) == 112, "link notification header ABI changed");
+_Static_assert(sizeof(struct if_msghdr2) == 160, "extended link notification header ABI changed");
+_Static_assert(offsetof(struct ifa_msghdr, ifam_addrs) == 4, "address notification mask offset changed");
+_Static_assert(offsetof(struct if_msghdr, ifm_addrs) == 4, "link notification mask offset changed");
+_Static_assert(offsetof(struct if_msghdr2, ifm_addrs) == 4, "extended link notification mask offset changed");

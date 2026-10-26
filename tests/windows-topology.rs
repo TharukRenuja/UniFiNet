@@ -6,7 +6,7 @@
 //! first read must request a snapshot resync; later reads may legitimately observe
 //! unrelated host activity, so only bounds and successful cancellation are asserted.
 
-use std::{io, time::Duration};
+use std::io;
 use unifinet::system::topology::openTopologyWatcher;
 
 #[test]
@@ -28,17 +28,19 @@ fn nativeLifecycleInitialResyncAndBoundedRead() {
         .readChanges(256)
         .expect("read second topology batch");
     assert!(second.changes.len() <= 256);
-    drop(watcher);
+    watcher
+        .close()
+        .expect("acknowledge native callback cancellation");
 }
 
 #[test]
-fn repeatedOpenAndDropCancelsCallbacks() {
+fn repeatedOpenAndCloseAcknowledgesCancellation() {
     for _ in 0..3 {
         let mut watcher = openTopologyWatcher().expect("open Windows topology registrations");
         let batch = watcher.readChanges(1).expect("read bounded batch");
         assert!(batch.changes.len() <= 1);
-        drop(watcher);
+        watcher
+            .close()
+            .expect("acknowledge native callback cancellation");
     }
-    // Give OS callback threads a chance to show use-after-free during a native run.
-    std::thread::sleep(Duration::from_millis(100));
 }
