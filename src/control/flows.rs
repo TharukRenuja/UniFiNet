@@ -31,6 +31,14 @@ pub struct flowPolicy {
     rules: Vec<subnetBlock>,
 }
 impl flowPolicy {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    /// Borrow validated endpoint rules for an explicitly chosen native controller/scope.
+    /// This does not install rules or restore the host's application/native identity context.
+    pub fn rules(&self) -> &[subnetBlock] {
+        &self.rules
+    }
     /// Copies at most256 canonical outbound destination/port/protocol block rules.
     /// A zero revision is reserved for unavailable policy and rejected. No native state changes.
     pub fn new(revision: u64, rules: &[subnetBlock]) -> io::Result<Self> {
@@ -189,3 +197,9 @@ pub use policy::macosFilterPolicyUpdate;
 
 #[path = "record.rs"]
 mod record;
+
+pub use record::flowPolicyUpdate;
+
+#[cfg(feature = "policySeal")]
+#[path = "sealed.rs"]
+mod sealed;

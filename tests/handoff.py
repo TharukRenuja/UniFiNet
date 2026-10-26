@@ -30,6 +30,9 @@ class handoffChecks(unittest.TestCase):
                         for index, word in enumerate(command):
                             if word == "--test":
                                 self.assertTrue((root / "tests" / (command[index + 1] + ".rs")).is_file())
+        policy = runner.plan("policy", "Linux")[0]
+        self.assertIn("policySeal", policy)
+        self.assertIn("sealed", policy)
         self.assertIn("--no-run", runner.plan("windowsIpc", "Windows", True)[0])
         self.assertEqual(runner.plan("windowsIpc", "Windows")[-1][-1], "tests/native/admission.ps1")
         self.assertIn("windows::nativePipeTokenRestoresThreadAndRefusesExistingIdentity", runner.plan("windowsIpc", "Windows")[0])

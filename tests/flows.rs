@@ -289,3 +289,55 @@ fn portablePolicyRecordsRoundTripAndRejectMalformedInput() {
     }
     assert!(flowPolicy::decode(&vec![0; 5649]).is_err());
 }
+#[test]
+fn updateCheckpointsPreserveRevocationAndRejectReplay() {
+    use unifinet::control::flows::flowPolicyUpdate;
+    let mut state = flowPolicyState::default();
+    assert!(state.checkpoint().is_none());
+    state
+        .apply(flowPolicyUpdate::publish {
+            policy: flowPolicy::new(7, &[rule("192.0.2.0", 24)]).unwrap(),
+        })
+        .unwrap();
+    let bytes = state.checkpoint().unwrap().encode().unwrap();
+    let update = flowPolicyUpdate::decode(&bytes).unwrap();
+    assert_eq!(update.revision(), 7);
+    let mut restored = flowPolicyState::default();
+    restored.apply(update).unwrap();
+    assert_eq!(
+        decision(restored.snapshot().unwrap(), "192.0.2.1:443"),
+        flowDecision::block { ruleIndex: 0 }
+    );
+    restored
+        .apply(flowPolicyUpdate::revoke { revision: 7 })
+        .unwrap();
+    let revoked = restored.checkpoint().unwrap().encode().unwrap();
+    assert_eq!(revoked.len(), 16);
+    let mut recovered = flowPolicyState::default();
+    recovered
+        .apply(flowPolicyUpdate::decode(&revoked).unwrap())
+        .unwrap();
+    assert!(recovered.snapshot().is_none());
+    assert!(
+        recovered
+            .apply(flowPolicyUpdate::decode(&bytes).unwrap())
+            .is_err()
+    );
+    assert_eq!(recovered.revision(), 7);
+    assert!(recovered.snapshot().is_none());
+    assert!(flowPolicyUpdate::revoke { revision: 0 }.encode().is_err());
+    for end in 0..bytes.len() {
+        assert!(flowPolicyUpdate::decode(&bytes[..end]).is_err());
+    }
+    for (offset, value) in [(0, 0), (4, 2), (5, 3), (6, 255)] {
+        let mut invalid = bytes.clone();
+        invalid[offset] = value;
+        assert!(flowPolicyUpdate::decode(&invalid).is_err());
+    }
+    let mut revocationWithRules = bytes.clone();
+    revocationWithRules[5] = 2;
+    assert!(flowPolicyUpdate::decode(&revocationWithRules).is_err());
+    let mut malformed = revoked;
+    malformed[6..8].copy_from_slice(&1u16.to_be_bytes());
+    assert!(flowPolicyUpdate::decode(&malformed).is_err());
+}

@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+policySeal = ["firewall", "dep:aes-gcm", "dep:zeroize"]
 macosXpc = ["dep:objc2", "dep:objc2-foundation", "objc2-foundation/NSXPCConnection", "objc2-foundation/NSSet", "objc2-foundation/libc"]
 macosFilter = ["firewall", "dep:objc2-system-extensions", "dep:dispatch2", "dep:block2", "objc2-network-extension?/block2", "objc2-foundation?/block2", "objc2-foundation?/NSError", "dep:objc2-network-extension", "dep:objc2", "dep:objc2-foundation"]
 ftps = ["dep:suppaftp", "tls"]
@@ -66,6 +67,8 @@ quic = ["tls", "dep:quinn"]
 http3 = ["quic", "dep:h3", "dep:h3-quinn", "dep:bytes", "dep:http"]
 
 [dependencies]
+aes-gcm = { version = "=0.11.1", optional = true, default-features = false, features = ["aes", "alloc", "getrandom", "zeroize"] }
+zeroize = { version = "=1.9.1", optional = true, features = ["alloc"] }
 suppaftp = { version = "=12.2.1", optional = true, default-features = false, features = ["tokio-rustls-aws-lc-rs", "deprecated"] }
 russh-sftp = { version = "=3.0.1", optional = true, default-features = false }
 russh = { version = "=0.64.1", optional = true, default-features = false, features = ["aws-lc-rs"] }
