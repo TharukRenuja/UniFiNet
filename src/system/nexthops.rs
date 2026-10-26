@@ -78,3 +78,74 @@ pub fn listNextHopObjects(timeout: Duration, maxRecords: usize) -> io::Result<ne
         ))
     }
 }
+
+/// Referenced native graph, not flattened paths or a forwarding decision. Cycles/duplicate
+/// edges remain in borrowed objects; each ID is visited once. Missing IDs are not native absence
+/// proof when snapshots were truncated or collected at different times from route records.
+#[derive(Debug)]
+pub struct nextHopResolution<'a> {
+    pub objects: Vec<&'a nextHopObject>,
+    pub missingIds: Vec<u32>,
+    /// Input truncation or traversal budget exhausted; unresolved pending IDs are not missingIds.
+    pub truncated: bool,
+}
+impl nextHopSnapshot {
+    /// Pure reference join for a route's nextHopId. Preserves all native group semantics.
+    /// At most16384 input objects,65536 member edges and1..16384 visited IDs. Rejects duplicate/
+    /// zero identities. No I/O, native mutation, weight interpretation or snapshot atomicity.
+    pub fn resolve(&self, id: u32, maxObjects: usize) -> io::Result<nextHopResolution<'_>> {
+        use std::collections::{BTreeMap, BTreeSet};
+        if id == 0 || !(1..=16384).contains(&maxObjects) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Expected a nonzero next-hop ID and1..16384 visit limit",
+            ));
+        }
+        if self.records.len() > 16384 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Next-hop snapshot exceeds object bound",
+            ));
+        }
+        let mut index = BTreeMap::new();
+        let mut edges = 0usize;
+        for object in &self.records {
+            edges = edges.saturating_add(object.members.len());
+            if edges > 65536
+                || object.id == 0
+                || index.insert(object.id, object).is_some()
+                || object.members.iter().any(|member| member.id == 0)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid or oversized next-hop graph",
+                ));
+            }
+        }
+        let mut result = nextHopResolution {
+            objects: Vec::new(),
+            missingIds: Vec::new(),
+            truncated: self.truncated,
+        };
+        let mut visited = BTreeSet::new();
+        let mut pending = vec![id];
+        while let Some(id) = pending.pop() {
+            if visited.contains(&id) {
+                continue;
+            }
+            if visited.len() == maxObjects {
+                result.truncated = true;
+                break;
+            }
+            visited.insert(id);
+            match index.get(&id) {
+                Some(object) => {
+                    result.objects.push(*object);
+                    pending.extend(object.members.iter().rev().map(|member| member.id));
+                }
+                None => result.missingIds.push(id),
+            }
+        }
+        Ok(result)
+    }
+}

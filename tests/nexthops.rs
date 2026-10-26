@@ -179,3 +179,74 @@ fn isolatedNativeObjectRoundtrip() {
     assert_eq!(limited.records.len(), 1);
     assert!(limited.truncated);
 }
+
+#[test]
+fn referenceResolutionPreservesGraphAndMissingEvidence() {
+    use unifinet::system::nexthops::{nextHopMember, nextHopObject, nextHopSnapshot};
+    fn object(id: u32, members: &[u32]) -> nextHopObject {
+        nextHopObject {
+            id,
+            nativeFamily: 0,
+            nativeScope: 0,
+            nativeProtocol: 0,
+            nativeFlags: 0,
+            interfaceIndex: None,
+            gateway: None,
+            blackhole: false,
+            forwardingDatabase: false,
+            groupType: Some(1),
+            members: members
+                .iter()
+                .map(|id| nextHopMember {
+                    id: *id,
+                    nativeWeightLow: 7,
+                    nativeWeightHigh: 2,
+                    nativeReserved: 0,
+                })
+                .collect(),
+            nativeOperationFlags: None,
+            resilient: None,
+            unhandledAttributes: vec![],
+        }
+    }
+    let mut snapshot = nextHopSnapshot {
+        provider: "fixture",
+        records: vec![object(1, &[2, 3, 2]), object(2, &[1]), object(4, &[])],
+        truncated: false,
+    };
+    let result = snapshot.resolve(1, 10).unwrap();
+    assert_eq!(
+        result.objects.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(result.missingIds, vec![3]);
+    assert!(!result.truncated);
+    assert_eq!(result.objects[0].members[0].nativeWeightHigh, 2);
+    let result = snapshot.resolve(1, 1).unwrap();
+    assert_eq!(result.objects.len(), 1);
+    assert!(result.truncated);
+    assert!(result.missingIds.is_empty());
+    assert_eq!(snapshot.resolve(99, 10).unwrap().missingIds, vec![99]);
+    snapshot.truncated = true;
+    assert!(snapshot.resolve(4, 10).unwrap().truncated);
+    for (id, limit) in [(0, 1), (1, 0), (1, 16385)] {
+        assert!(snapshot.resolve(id, limit).is_err());
+    }
+    let mut invalid = snapshot.clone();
+    invalid.records[0].members[0].id = 0;
+    assert!(invalid.resolve(1, 10).is_err());
+    invalid = snapshot.clone();
+    invalid.records[0].id = 0;
+    assert!(invalid.resolve(1, 10).is_err());
+    invalid = snapshot.clone();
+    invalid.records[0].members = vec![invalid.records[0].members[0].clone(); 65537];
+    assert!(invalid.resolve(1, 10).is_err());
+    invalid = snapshot.clone();
+    invalid.records = vec![object(1, &[]); 16385];
+    assert!(invalid.resolve(1, 10).is_err());
+    snapshot.records.push(object(1, &[]));
+    assert_eq!(
+        snapshot.resolve(1, 10).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
