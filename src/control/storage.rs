@@ -22,10 +22,14 @@ impl std::error::Error for policyWriteError {}
 pub struct policyFile {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     native: crate::platform::policyFile::nativePolicyFile,
+    #[cfg(windows)]
+    native: crate::platform::windows::policyFile::nativePolicyFile,
 }
-/// Open an existing owner-only absolute directory and retain its exclusive advisory writer lock.
-/// Same-principal or privileged attackers can bypass advisory locks. Host controls the
-/// directory tree and credential lifetime. Filesystem/device sync guarantees still apply.
+/// Open an existing owner-only absolute directory and retain its exclusive writer lock.
+/// POSIX uses advisory locking; Windows uses exclusive file sharing. Host controls the
+/// directory tree and credential lifetime. Same-principal/privileged attacks remain outside
+/// this boundary. Windows requires a local drive path without reparse components and a
+/// protected DACL allowing only the current effective user SID. Filesystem guarantees apply.
 /// No directory creation, key storage, revision comparison or native policy installation.
 pub fn openPolicyFile(directory: &Path) -> io::Result<policyFile> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -34,7 +38,13 @@ pub fn openPolicyFile(directory: &Path) -> io::Result<policyFile> {
             native: crate::platform::policyFile::nativePolicyFile::open(directory)?,
         });
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        return Ok(policyFile {
+            native: crate::platform::windows::policyFile::nativePolicyFile::open(directory)?,
+        });
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = directory;
         Err(io::Error::new(
@@ -45,11 +55,11 @@ pub fn openPolicyFile(directory: &Path) -> io::Result<policyFile> {
 }
 impl policyFile {
     pub fn read(&self, key: &[u8; 32], binding: &[u8]) -> io::Result<flowPolicyUpdate> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             flowPolicyUpdate::openSealed(&self.native.read()?, key, binding)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (key, binding);
             Err(io::Error::new(
@@ -58,7 +68,8 @@ impl policyFile {
             ))
         }
     }
-    /// Sync ciphertext, atomically replace its name, then sync the directory. A write error
+    /// Sync ciphertext and replace its name. POSIX then syncs the directory; Windows flushes
+    /// the renamed write-through file without promising directory/power-loss durability. A write error
     /// can report an already visible replacement; never blindly retry or infer rollback.
     /// A leftover pending file blocks writes until the host explicitly reconciles it.
     pub fn replace(
@@ -67,11 +78,11 @@ impl policyFile {
         key: &[u8; 32],
         binding: &[u8],
     ) -> io::Result<()> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             self.native.replace(&update.seal(key, binding)?)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (update, key, binding);
             Err(io::Error::new(

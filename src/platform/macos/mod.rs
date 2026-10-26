@@ -112,3 +112,6 @@ pub(crate) mod stream;
 
 #[cfg(feature = "macosXpc")]
 pub(crate) mod xpc;
+
+#[cfg(feature = "queueControl")]
+pub(crate) mod shaping;

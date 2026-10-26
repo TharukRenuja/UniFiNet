@@ -113,3 +113,7 @@ pub(crate) mod window;
 
 #[cfg(feature = "trafficObserve")]
 pub(crate) mod stream;
+
+#[cfg(feature = "policyStore")]
+#[path = "policy-file.rs"]
+pub(crate) mod policyFile;

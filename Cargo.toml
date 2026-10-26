@@ -5,7 +5,8 @@ edition = "2024"
 publish = false
 
 [features]
-policyStore = ["policySeal"]
+policyStore = ["policySeal", "windows-sys?/Win32_Storage_FileSystem", "windows-sys?/Win32_Security_Authorization", "windows-sys?/Win32_System_SystemServices", "windows-sys?/Wdk_Foundation", "windows-sys?/Wdk_Storage_FileSystem", "windows-sys?/Wdk_System_SystemServices", "windows-sys?/Win32_System_IO"]
+policyKeys = ["policySeal", "windows-sys?/Win32_Security_Cryptography"]
 policySeal = ["firewall", "dep:aes-gcm", "dep:zeroize"]
 macosXpc = ["dep:objc2", "dep:objc2-foundation", "objc2-foundation/NSXPCConnection", "objc2-foundation/NSSet", "objc2-foundation/libc"]
 macosFilter = ["firewall", "dep:objc2-system-extensions", "dep:dispatch2", "dep:block2", "objc2-network-extension?/block2", "objc2-foundation?/block2", "objc2-foundation?/NSError", "dep:objc2-network-extension", "dep:objc2", "dep:objc2-foundation"]

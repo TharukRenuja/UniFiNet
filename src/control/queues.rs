@@ -114,4 +114,95 @@ mod checks {
 }
 
 #[cfg(windows)]
-pub use crate::platform::windows::shaping::{windowsUdpShaper,windowsSocketShaper,windowsShapingError,shapeWindowsUdp,shapeWindowsTcp};
+pub use crate::platform::windows::shaping::{
+    shapeWindowsTcp, shapeWindowsUdp, windowsShapingError, windowsSocketShaper, windowsUdpShaper,
+};
+
+/// Explicit caller-reserved macOS dummynet pipe configuration, not packet selection.
+/// Pipe IDs are global and reusable; the caller must own this ID and serialize all native
+/// administrators for its entire lifecycle. Existing pipes with this ID can be overwritten.
+#[derive(Clone, Copy, Debug)]
+pub struct macosPipeRequest {
+    pub pipeId: u16,
+    pub rateBitsPerSecond: u32,
+    pub delayMillis: u32,
+}
+
+#[derive(Debug)]
+pub struct macosShapingError {
+    pub changeMayBeApplied: bool,
+    pub nativeOsError: Option<i32>,
+    pub exitCode: Option<i32>,
+    pub childReaped: bool,
+}
+impl std::fmt::Display for macosShapingError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Dedicated pipe operation failed; inspect native state before retrying")
+    }
+}
+impl std::error::Error for macosShapingError {}
+
+/// Configures only an explicitly reserved global macOS pipe using the installed /sbin/dnctl.
+/// Host must already own and install its PF packet-selection rules and enable PF externally.
+/// No automatic pipe allocation, ownership discovery, PF/global rule changes or cleanup occurs.
+/// Other pipe parameters use native tool/kernel defaults; existing custom options are not retained.
+/// Configuration persists on process exit. Success is command acknowledgment, not measured rate.
+/// Native spawn/kill/reap and filesystem work can exceed timeout; an error after spawning may
+/// follow an applied change. No rollback is attempted. Requires an already privileged caller.
+pub fn configureMacosPipe(timeout: Duration, request: macosPipeRequest) -> io::Result<()> {
+    let deadline = pipeDeadline(timeout, request.pipeId)?;
+    if request.rateBitsPerSecond == 0
+        || request.rateBitsPerSecond > i32::MAX as u32
+        || request.delayMillis > 60000
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid dedicated pipe rate or delay",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::shaping::configure(deadline, request)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "macOS dedicated pipe provider unavailable",
+        ))
+    }
+}
+
+/// Removes only the caller-reserved global pipe ID, never PF rules or other pipe IDs.
+/// Caller must ensure this ID has not been reassigned and no foreign selectors depend on it.
+/// Remove the owned packet-selection rules first; this API does not coordinate those changes.
+pub fn removeMacosPipe(timeout: Duration, pipeId: u16) -> io::Result<()> {
+    let deadline = pipeDeadline(timeout, pipeId)?;
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::shaping::remove(deadline, pipeId)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "macOS dedicated pipe provider unavailable",
+        ))
+    }
+}
+fn pipeDeadline(timeout: Duration, pipeId: u16) -> io::Result<Instant> {
+    if timeout.is_zero() || pipeId == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid dedicated pipe ID or timeout",
+        ));
+    }
+    Instant::now().checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid dedicated pipe deadline",
+        )
+    })
+}

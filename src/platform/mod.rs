@@ -27,6 +27,7 @@ pub(crate) mod linux;
 #[cfg(all(
     any(
         feature = "macosFilter",
+        feature = "queueControl",
         feature = "macosXpc",
         feature = "tcpInfo",
         feature = "tunnel",
@@ -240,3 +241,11 @@ mod macosStreamChecks;
 #[cfg(all(feature = "policyStore", any(target_os = "linux", target_os = "macos")))]
 #[path = "policy-file.rs"]
 pub(crate) mod policyFile;
+
+#[cfg(all(feature = "policyKeys", target_os = "windows"))]
+#[path = "policy-key.rs"]
+pub(crate) mod policyKey;
+
+#[cfg(all(test, feature = "queueControl", not(target_os = "macos"), unix))]
+#[path = "macos/shaping.rs"]
+mod macosShapingModel;
