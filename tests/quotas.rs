@@ -253,3 +253,68 @@ fn quotaChild() {
     std::thread::sleep(Duration::from_secs(30));
     drop(controller);
 }
+
+#[test]
+#[ignore = "Fresh mapped-user/network namespace only; bounded quota readback"]
+fn isolatedQuotaReadback() {
+    requireNamespace();
+    assert_eq!(
+        std::env::var("unifinetQuotaProof").as_deref(),
+        Ok("isolated")
+    );
+    assert!(
+        std::process::Command::new("ip")
+            .args(["link", "set", "lo", "up"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    for bind in ["127.0.0.1:0", "[::1]:0"] {
+        let receiver = UdpSocket::bind(bind).unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let sender = UdpSocket::bind(bind).unwrap();
+        let endpoint = endpointBlock {
+            address: receiver.local_addr().unwrap().ip(),
+            port: receiver.local_addr().unwrap().port(),
+            protocol: socketProtocol::udp,
+        };
+        let quota = endpointQuota {
+            endpoint: endpoint.clone(),
+            budgetBytes: 2048,
+        };
+        let mut controller = createTransientBlocker().unwrap();
+        assert!(controller.listQuotas().unwrap().is_empty());
+        controller.replaceQuotas(&[quota.clone()]).unwrap();
+        let before = controller.listQuotas().unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].endpoint, endpoint);
+        assert_eq!(before[0].budgetBytes, 2048);
+        assert_eq!(before[0].usedBytes, 0);
+        sender
+            .send_to(&[1; 100], receiver.local_addr().unwrap())
+            .unwrap();
+        let mut bytes = [0; 256];
+        assert_eq!(receiver.recv(&mut bytes).unwrap(), 100);
+        let after = controller.listQuotas().unwrap();
+        assert_eq!(after[0].budgetBytes, 2048);
+        assert!(after[0].usedBytes >= 100);
+        assert!(
+            controller
+                .replaceQuotas(&[endpointQuota {
+                    budgetBytes: 0,
+                    ..quota.clone()
+                }])
+                .is_err()
+        );
+        assert_eq!(
+            controller.listQuotas().unwrap()[0].usedBytes,
+            after[0].usedBytes
+        );
+        controller.replaceQuotas(&[quota]).unwrap();
+        assert_eq!(controller.listQuotas().unwrap()[0].usedBytes, 0);
+        controller.replace(&[]).unwrap();
+        assert!(controller.listQuotas().unwrap().is_empty());
+    }
+}

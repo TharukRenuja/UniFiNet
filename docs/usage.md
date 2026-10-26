@@ -1615,3 +1615,12 @@ Bootstrap requires trusted revision zero and both files absent. If its staging s
 
 
 For endpoint-only policy on Linux/Windows, a dedicated `endpointBlocker` can supply the coordinator's install callback: match `flowPolicyUpdate::publish { policy }` to `controller.replaceSubnets(policy.rules())`, and `flowPolicyUpdate::revoke { .. }` to `controller.replaceSubnets(&[])`. This explicitly removes only that controller's blocks on revocation. Dedicate the controller to this one whole scope: replacement would erase its other rules, quotas or application/cgroup selection. Keep the controller alive while enforcement is needed, and create a fresh one after a native failure before restoration. Linux namespace-wide packet blocking and Windows ALE authorization have different coverage; this does not create a macOS backend or a persistent/fail-closed native service.
+
+
+## Linux quota consumption
+
+With `firewall`, `endpointBlocker::listQuotas()` returns `quotaUsage { endpoint, budgetBytes, usedBytes }` for the controller's installed endpoint quotas, in installation order. The counters use the native packet-length basis, including headers, rather than application payload. An initial empty controller or a successfully cleared quota policy returns an empty list. Call after `replaceQuotas`; a nonempty block/UID/cgroup policy is a different policy mode and does not have quota readback. Successful replacements reset quota counters. Invalid replacement requests preserve the previous quota and consumption.
+
+The Linux adapter queries its own retained native context and network namespace, verifies table/chain identity, rule selectors, budgets and verdicts, and rejects mismatches. It recognizes the tested nftables JSON normalization and checked scaled units. Unsupported or malformed output fails explicitly. Read errors do not close the controller or release its existing blocks; native replacement failures retain their documented fail-open cleanup semantics. These snapshots are not simultaneous atomic observations of every counter, billing records, durable state, or evidence of process ownership.
+
+The readback copy is bounded to1MiB after libnftables has already allocated native output. No hard native-call deadline or total native memory bound is promised. Windows/macOS return Unsupported. Production persistent quota recovery still requires a quota checkpoint format and lifecycle design; the existing flow-policy recovery records contain block policies only.

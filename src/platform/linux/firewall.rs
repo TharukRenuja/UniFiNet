@@ -47,6 +47,7 @@ impl nativeContext {
                 && nft_ctx_buffer_error(pointer.as_ptr()) == 0
         };
         unsafe {
+            // 16 == NFT_CTX_OUTPUT_JSON (1<<4) in libnftables 1.1.6 nftables.h: JSON read enable.
             nft_ctx_output_set_flags(pointer.as_ptr(), 16);
             nft_ctx_clear_include_paths(pointer.as_ptr());
         }
@@ -61,7 +62,10 @@ impl nativeContext {
         drop(guard);
         Ok(Self(pointer))
     }
-    fn run(&mut self, command: String) -> io::Result<()> {
+    /// Runs one bounded native command and returns a bounded copy of its output buffer.
+    /// libnftables builds its entire native output in library-allocated memory before this
+    /// bound applies; only the 1MiB readback copy happens after the native allocation.
+    fn run(&mut self, command: String) -> io::Result<String> {
         let bytes = command.into_bytes();
         if bytes.len() > 256 * 1024 {
             return Err(io::Error::new(
@@ -75,9 +79,7 @@ impl nativeContext {
             .lock()
             .map_err(|_| io::Error::other("Native firewall lock is poisoned"))?;
         let status = unsafe { nft_run_cmd_from_buffer(self.0.as_ptr(), command.as_ptr()) };
-        let output = unsafe { nft_ctx_get_output_buffer(self.0.as_ptr()) };
         let error = unsafe { nft_ctx_get_error_buffer(self.0.as_ptr()) };
-        let _ = output;
         if status != 0 {
             let message = if error.is_null() {
                 "Native firewall rejected the batch".to_owned()
@@ -94,7 +96,24 @@ impl nativeContext {
             };
             return Err(io::Error::other(message));
         }
-        Ok(())
+        let output = unsafe { nft_ctx_get_output_buffer(self.0.as_ptr()) };
+        if output.is_null() {
+            return Ok(String::new());
+        }
+        let length = unsafe { libc::strnlen(output, 1024 * 1024) };
+        if length == 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Native firewall readback exceeds the 1MiB bounded-copy limit",
+            ));
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(output.cast::<u8>(), length) };
+        String::from_utf8(bytes.to_vec()).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Native firewall readback was not valid UTF-8",
+            )
+        })
     }
 }
 fn namespace() -> io::Result<(u64, u64)> {
@@ -226,11 +245,204 @@ fn quotaReplacement(table: &str, rules: &[crate::control::firewall::endpointQuot
     }
     batch
 }
+fn quotaUnitBytes(unit: &str) -> io::Result<u64> {
+    match unit {
+        "bytes" => Ok(1),
+        "kbytes" => Ok(1024),
+        "mbytes" => Ok(1024 * 1024),
+        "gbytes" => Ok(1024 * 1024 * 1024),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Unsupported native quota unit",
+        )),
+    }
+}
+/// Reads one quota byte field in native units, checked for type, bound and overflow.
+/// A missing `used` means zero (native grammar default); `val` must always be present.
+fn quotaFieldBytes(object: &Value, name: &str, missingIsZero: bool) -> io::Result<u64> {
+    let amount = match object.get(name) {
+        Some(value) => value
+            .as_u64()
+            .ok_or_else(|| quotaInvalid("Invalid native quota number"))?,
+        None if missingIsZero => 0,
+        None => return Err(quotaInvalid("Missing native quota number")),
+    };
+    let unit = match object.get(format!("{name}_unit")) {
+        Some(value) => quotaUnitBytes(
+            value
+                .as_str()
+                .ok_or_else(|| quotaInvalid("Invalid native quota unit"))?,
+        )?,
+        None => 1,
+    };
+    amount
+        .checked_mul(unit)
+        .ok_or_else(|| quotaInvalid("Native quota byte count overflowed"))
+}
+fn quotaInvalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+/// Native readback grammar (read/verified against the 1.1.6 JSON output sample): the
+/// separate meta l4proto match is omitted and the packet protocol appears in the two
+/// payload matches; exact host addresses stay plain strings (quota endpoints are always
+/// host-width, so the prefix object form never applies here).
+fn quotaReadbackSelectors(rule: &subnetBlock) -> Vec<Value> {
+    let ip = if rule.network.is_ipv4() { "ip" } else { "ip6" };
+    let protocol = match rule.protocol {
+        socketProtocol::tcp => "tcp",
+        _ => "udp",
+    };
+    vec![
+        json!({"match":{"op":"==","left":{"payload":{"protocol":ip,"field":"daddr"}},"right":rule.network.to_string()}}),
+        json!({"match":{"op":"==","left":{"payload":{"protocol":protocol,"field":"dport"}},"right":rule.port}}),
+    ]
+}
+/// Parses a `list table` readback strictly against the retained expected quotas.
+/// Every rule must sit on the controller's own table/chain in install order with the
+/// exact quotaReplacement selectors, budget and drop; unexpected, missing, extra,
+/// reordered or changed quota rules fail. Missing `used` reads as zero only because
+/// that is the native grammar default; zeros are never inferred from absent statements.
+/// Errors stay short and never reproduce the whole native table.
+fn parseQuotaUsages(
+    raw: &str,
+    table: &str,
+    expected: &[crate::control::firewall::endpointQuota],
+) -> io::Result<Vec<crate::control::firewall::quotaUsage>> {
+    let document: Value = serde_json::from_str(raw).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Native firewall readback was not valid JSON",
+        )
+    })?;
+    let entries = document
+        .get("nftables")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Native firewall readback had an unexpected top-level layout",
+            )
+        })?;
+    let mut rules = Vec::new();
+    let mut tableSeen = false;
+    let mut chainSeen = false;
+    for entry in entries {
+        let object = entry
+            .as_object()
+            .filter(|object| object.len() == 1)
+            .ok_or_else(|| quotaInvalid("Invalid native firewall object"))?;
+        if let Some(value) = object.get("table") {
+            if tableSeen || value["family"] != "inet" || value["name"] != table {
+                return Err(quotaInvalid("Native firewall table identity changed"));
+            }
+            tableSeen = true;
+        } else if let Some(value) = object.get("chain") {
+            if chainSeen
+                || value["family"] != "inet"
+                || value["table"] != table
+                || value["name"] != "output"
+                || value["type"] != "filter"
+                || value["hook"] != "output"
+                || value["prio"] != 0
+                || value["policy"] != "accept"
+            {
+                return Err(quotaInvalid("Native firewall output chain changed"));
+            }
+            chainSeen = true;
+        } else if let Some(rule) = object.get("rule") {
+            if rule["family"] != "inet" || rule["table"] != table || rule["chain"] != "output" {
+                return Err(quotaInvalid("Native firewall rule scope changed"));
+            }
+            rules.push(rule);
+        } else if !object.contains_key("metainfo") {
+            return Err(quotaInvalid("Unexpected native firewall object"));
+        }
+    }
+    if !tableSeen || !chainSeen {
+        return Err(quotaInvalid("Native firewall table or chain missing"));
+    }
+    if rules.len() != expected.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Native firewall readback rule count does not match retained quota rules",
+        ));
+    }
+    let mut usages = Vec::new();
+    for (rule, quota) in rules.iter().zip(expected) {
+        let expression = rule.get("expr").and_then(Value::as_array).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Native firewall readback rule had no expressions",
+            )
+        })?;
+        let selectors = quotaReadbackSelectors(&subnetBlock::from(&quota.endpoint));
+        if expression.len() != selectors.len() + 2 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Native firewall readback rule statements changed",
+            ));
+        }
+        for (index, expectedExpression) in selectors.iter().enumerate() {
+            if expression[index] != *expectedExpression {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Native firewall readback rule selectors changed",
+                ));
+            }
+        }
+        let native = expression[selectors.len()]
+            .get("quota")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Native firewall readback quota statement is missing",
+                )
+            })?;
+        if native.keys().any(|name| {
+            !matches!(
+                name.as_str(),
+                "val" | "val_unit" | "used" | "used_unit" | "inv"
+            )
+        }) {
+            return Err(quotaInvalid("Unknown native quota field"));
+        }
+        if native.get("inv") != Some(&json!(true)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Native firewall readback quota inversion flag changed",
+            ));
+        }
+        let readBudget = quotaFieldBytes(&Value::Object(native.clone()), "val", false)?;
+        if readBudget != quota.budgetBytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Native firewall readback quota budget changed",
+            ));
+        }
+        let usedBytes = quotaFieldBytes(&Value::Object(native.clone()), "used", true)?;
+        if expression.last() != Some(&json!({"drop": null})) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Native firewall readback rule verdict changed",
+            ));
+        }
+        usages.push(crate::control::firewall::quotaUsage {
+            endpoint: quota.endpoint.clone(),
+            budgetBytes: quota.budgetBytes,
+            usedBytes,
+        });
+    }
+    Ok(usages)
+}
 pub(crate) struct nativeBlocker {
     context: Option<nativeContext>,
     table: String,
     namespace: (u64, u64),
     cgroupNamespace: Option<fs::File>,
+    /// Retained from the last successful quota replacement; any successful non-quota
+    /// replacement clears it. Readback rejects native rules that no longer match.
+    quotas: Vec<crate::control::firewall::endpointQuota>,
 }
 impl nativeBlocker {
     pub(crate) fn create() -> io::Result<Self> {
@@ -256,19 +468,55 @@ impl nativeBlocker {
             table,
             namespace: identity,
             cgroupNamespace: None,
+            quotas: Vec::new(),
         })
     }
     pub(crate) fn replace(&mut self, rules: &[subnetBlock]) -> io::Result<()> {
-        self.replaceBatch(replacement(&self.table, rules))
+        let result = self.replaceBatch(replacement(&self.table, rules));
+        if result.is_ok() {
+            self.quotas.clear();
+        }
+        result
     }
     pub(crate) fn replaceQuotas(
         &mut self,
         rules: &[crate::control::firewall::endpointQuota],
     ) -> io::Result<()> {
-        self.replaceBatch(quotaReplacement(&self.table, rules))
+        let result = self.replaceBatch(quotaReplacement(&self.table, rules));
+        // Every successful quota replacement resets native consumption counters.
+        if result.is_ok() {
+            self.quotas = rules.to_vec();
+        }
+        result
+    }
+    pub(crate) fn listQuotas(&mut self) -> io::Result<Vec<crate::control::firewall::quotaUsage>> {
+        if namespace()? != self.namespace {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Firewall context belongs to another network namespace",
+            ));
+        }
+        if self.context.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Transient firewall controller was closed after a native failure",
+            ));
+        }
+        // Read-only: unlike failing replacement batches, a native read failure does not
+        // close the controller or release kernel blocks; diagnostics are retained above.
+        let raw = self
+            .context
+            .as_mut()
+            .unwrap()
+            .run(format!("list table inet {}", self.table))?;
+        parseQuotaUsages(&raw, &self.table, &self.quotas)
     }
     pub(crate) fn replaceSocketUid(&mut self, uid: u32, rules: &[subnetBlock]) -> io::Result<()> {
-        self.replaceBatch(uidReplacement(&self.table, uid, rules))
+        let result = self.replaceBatch(uidReplacement(&self.table, uid, rules));
+        if result.is_ok() {
+            self.quotas.clear();
+        }
+        result
     }
     pub(crate) fn replaceSocketCgroup(
         &mut self,
@@ -290,7 +538,11 @@ impl nativeBlocker {
             self.cgroupNamespace = Some(current);
         }
         // Installed libnftables rejects cgroupv2 socket keys in JSON; all text inputs are bounded/validated.
-        self.replaceCommand(command)
+        let result = self.replaceCommand(command);
+        if result.is_ok() {
+            self.quotas.clear();
+        }
+        result
     }
     fn replaceBatch(&mut self, batch: Value) -> io::Result<()> {
         self.replaceCommand(batch.to_string())
@@ -308,7 +560,7 @@ impl nativeBlocker {
                 "Transient firewall controller was closed after a native failure",
             )
         })?;
-        let result = context.run(command);
+        let result = context.run(command).map(|_| ());
         if result.is_err() {
             self.context.take();
         }
@@ -362,6 +614,191 @@ mod checks {
             "::1"
         );
         assert!(replace.to_string().contains("unifinetTest"));
+    }
+}
+
+#[cfg(test)]
+mod quotaReadbackChecks {
+    use super::*;
+
+    fn endpoint(port: u16) -> crate::control::firewall::endpointQuota {
+        crate::control::firewall::endpointQuota {
+            endpoint: crate::control::firewall::endpointBlock {
+                address: "127.0.0.1".parse().unwrap(),
+                port,
+                protocol: socketProtocol::udp,
+            },
+            budgetBytes: 2048,
+        }
+    }
+
+    /// Mirrors the verified native 1.1.6 `list table` JSON output shape.
+    fn nativeDocument(quota: Value) -> String {
+        json!({"nftables":[
+            {"metainfo":{"version":"1.1.6","json_schema_version":1}},
+            {"table":{"family":"inet","name":"quotaProof","handle":1}},
+            {"chain":{"family":"inet","table":"quotaProof","name":"output","handle":1,"type":"filter","hook":"output","prio":0,"policy":"accept"}},
+            {"rule":{"family":"inet","table":"quotaProof","chain":"output","handle":4,"expr":[
+                {"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"daddr"}},"right":"127.0.0.1"}},
+                {"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"dport"}},"right":45678}},
+                {"quota":quota},
+                {"drop":null}
+            ]}}
+        ]}).to_string()
+    }
+
+    fn parseDocument(
+        quota: Value,
+        expected: &[crate::control::firewall::endpointQuota],
+    ) -> io::Result<Vec<crate::control::firewall::quotaUsage>> {
+        parseQuotaUsages(&nativeDocument(quota), "quotaProof", expected)
+    }
+
+    #[test]
+    fn missingUsedDefaultsToZeroAndNativeUnitsConvertBackToBytes() {
+        let expected = [endpoint(45678)];
+        let usage = |quota| parseDocument(quota, &expected).unwrap().pop().unwrap();
+        let missing = usage(json!({"val":2048,"val_unit":"bytes","inv":true}));
+        assert_eq!(missing.budgetBytes, 2048);
+        assert_eq!(missing.usedBytes, 0);
+        let kbytes = usage(json!({"val":2,"val_unit":"kbytes","inv":true}));
+        assert_eq!(kbytes, missing);
+        let advanced =
+            usage(json!({"val":2,"val_unit":"kbytes","used":512,"used_unit":"bytes","inv":true}));
+        assert_eq!(advanced.usedBytes, 512);
+        let mut large = endpoint(45678);
+        large.budgetBytes = 1024 * 1024;
+        let megabytes = parseDocument(
+            json!({"val":1,"val_unit":"mbytes","used":2,"used_unit":"kbytes","inv":true}),
+            &[large.clone()],
+        )
+        .unwrap()
+        .pop()
+        .unwrap();
+        assert_eq!(megabytes.budgetBytes, 1024 * 1024);
+        assert_eq!(megabytes.usedBytes, 2048);
+        large.budgetBytes = 1024 * 1024 * 1024;
+        let gigabytes = parseDocument(json!({"val":1,"val_unit":"gbytes","inv":true}), &[large])
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(gigabytes.budgetBytes, 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn changedBudgetUnknownUnitAndOverflowAreRejected() {
+        let expected = [endpoint(45678)];
+        let cases = [
+            (
+                json!({"val":1024,"val_unit":"bytes","inv":true}),
+                io::ErrorKind::InvalidData,
+            ), // budget changed
+            (
+                json!({"val":2048,"val_unit":"tbytes","inv":true}),
+                io::ErrorKind::InvalidData,
+            ),
+            (json!({"val":2048}), io::ErrorKind::InvalidData),
+            (
+                json!({"val":u64::MAX / 1024 + 1,"val_unit":"mbytes","inv":true}),
+                io::ErrorKind::InvalidData,
+            ),
+        ];
+        for (quota, errorKind) in cases {
+            assert_eq!(
+                parseDocument(quota, &expected).unwrap_err().kind(),
+                errorKind
+            );
+        }
+    }
+
+    #[test]
+    fn unexpectedMissingOrChangedRulesFailInsteadOfInferredZeros() {
+        let expected = [endpoint(45678)];
+        let wrongCount = json!({"nftables":[
+            {"metainfo":{"version":"1.1.6"}}
+        ]})
+        .to_string();
+        assert_eq!(
+            parseQuotaUsages(&wrongCount, "quotaProof", &expected)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        // A quota rule replaced by a counter must fail, never read as used zero.
+        let replaced = nativeDocument(json!({"counter":{"packets":0,"bytes":0}}));
+        assert_eq!(
+            parseQuotaUsages(&replaced, "quotaProof", &expected)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        let changedScope = json!({"nftables":[
+            {"rule":{"family":"ip","table":"quotaProof","chain":"output","expr":[]}}
+        ]})
+        .to_string();
+        assert_eq!(
+            parseQuotaUsages(&changedScope, "quotaProof", &expected)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        let changedSelector = json!({"nftables":[
+            {"rule":{"family":"inet","table":"quotaProof","chain":"output","expr":[
+                {"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"daddr"}},"right":"127.0.0.2"}},
+                {"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"dport"}},"right":45678}},
+                {"quota":{"val":2,"val_unit":"kbytes","inv":true}},
+                {"drop":null}
+            ]}}
+        ]}).to_string();
+        assert_eq!(
+            parseQuotaUsages(&changedSelector, "quotaProof", &expected)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn defaultByteUnitsAndUnknownFieldsAreExplicit() {
+        let expected = [endpoint(45678)];
+        let usage = parseDocument(json!({"val":2048,"used":100,"inv":true}), &expected).unwrap();
+        assert_eq!(usage[0].usedBytes, 100);
+        assert!(
+            parseDocument(
+                json!({"val":2048,"used":100,"inv":true,"unknown":1}),
+                &expected
+            )
+            .is_err()
+        );
+        assert!(
+            parseDocument(
+                json!({"val":2048,"used_unit":"invalid","inv":true}),
+                &expected
+            )
+            .is_err()
+        );
+        assert!(parseQuotaUsages("{\"nftables\":[]}", "quotaProof", &[]).is_err());
+    }
+
+    #[test]
+    fn emptyRetainedPolicyStillRequiresALiveEmptyTableRead() {
+        let emptyTable = json!({"nftables":[
+            {"metainfo":{"version":"1.1.6","json_schema_version":1}},
+            {"table":{"family":"inet","name":"quotaProof","handle":1}},
+            {"chain":{"family":"inet","table":"quotaProof","name":"output","handle":1,"type":"filter","hook":"output","prio":0,"policy":"accept"}}
+        ]}).to_string();
+        assert!(
+            parseQuotaUsages(&emptyTable, "quotaProof", &[])
+                .unwrap()
+                .is_empty()
+        );
+        let leftover = nativeDocument(json!({"val":2048,"val_unit":"bytes","inv":true}));
+        assert_eq!(
+            parseQuotaUsages(&leftover, "quotaProof", &[])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 }
 

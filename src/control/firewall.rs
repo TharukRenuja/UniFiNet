@@ -273,6 +273,44 @@ mod quotaChecks {
     }
 }
 
+/// Readback of one installed endpoint quota with its native packet-byte consumption.
+/// The snapshot is bounded and not atomic across simultaneous packets; this is native
+/// quota-counter state at read time, not billing-grade accounting or persistence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct quotaUsage {
+    pub endpoint: endpointBlock,
+    pub budgetBytes: u64,
+    pub usedBytes: u64,
+}
+impl endpointBlocker {
+    /// Returns native consumption for every installed quota of this controller, in
+    /// install order. Always validates the calling network namespace and a live native
+    /// context first, then reads only this controller's owned owner-table through the
+    /// same libnftables context. Linux only; other OS is Unsupported. Readback retains
+    /// the last successful replaceQuotas set, clears it after any successful non-quota
+    /// replacement (generic blocks, socket UID, cgroup), and rejects native rules that
+    /// no longer match. An initially empty policy returns an empty list only after the
+    /// live readback confirms no installed quota rules; zeros are never inferred from
+    /// missing native statements. Native read failures keep kernel blocks and this
+    /// controller usable (unlike failing replacement batches, which close the context);
+    /// detailed native diagnostics are retained without printing the whole table.
+    /// libnftables builds its full native output in library memory before the bounded
+    /// 1MiB readback copy. The snapshot is not atomic and usage resets on replacement.
+    pub fn listQuotas(&mut self) -> io::Result<Vec<quotaUsage>> {
+        #[cfg(target_os = "linux")]
+        {
+            self.native.listQuotas()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Native endpoint quotas unavailable",
+            ))
+        }
+    }
+}
+
 #[cfg(windows)]
 pub use crate::platform::windows::application::{
     resolveWindowsApplication, windowsApplicationIdentity,
