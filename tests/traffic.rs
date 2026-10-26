@@ -289,6 +289,12 @@ fn dedicatedCgroupObservation() {
         serde_json::json!({"phase":"collectorObjects", "programIds":ownedIds[0], "mapIds":ownedIds[1], "linkIds":ownedIds[2]})
     );
     std::io::stdout().flush().unwrap();
+    if std::env::var("unifinetTrafficHold").as_deref() == Ok("crashCheckpoint") {
+        loop {
+            std::thread::park();
+        }
+    }
+
 
     assert!(session.readCounters(0, 0).is_err());
     assert!(session.readCounters(0, 16385).is_err());
