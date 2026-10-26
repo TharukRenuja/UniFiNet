@@ -91,6 +91,31 @@ mod checks {
     use super::*;
     #[test]
     fn descriptorChangeInsideAcquisitionIsRejected() {
+        if std::env::var("unifinetDescriptorFixture").as_deref() != Ok("change") {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "platform::linux::processSockets::checks::descriptorChangeInsideAcquisitionIsRejected", "--test-threads=1"])
+                .env("unifinetDescriptorFixture", "change")
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        assert!(status.success());
+                        return;
+                    }
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(10))
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("Isolated descriptor-change fixture failed to finish");
+                    }
+                }
+            }
+        }
+        // Other parallel tests churn this process's descriptors; isolate the acquisition bracket.
         let mut added = None;
         let result = withDescriptors(
             std::process::id(),
