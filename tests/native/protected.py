@@ -146,6 +146,8 @@ def copyVerified(source, destination, expectedHash):
         target.flush()
         os.fsync(target.fileno())
         os.fchmod(target.fileno(), 0o500)
+        if stat.S_IMODE(os.fstat(target.fileno()).st_mode) != 0o500:
+            raise ValueError("Filesystem did not enforce staged executable permissions")
 
 
 def stage(binary, expectedHash):
@@ -159,6 +161,8 @@ def stage(binary, expectedHash):
     with openSource(binary) as source:
         folder = Path(tempfile.mkdtemp(prefix="unifinet-proof-", dir=parent))
         try:
+            if stat.S_IMODE(folder.stat().st_mode) != 0o700:
+                raise ValueError("Filesystem did not enforce private staging directory permissions")
             destination = folder / "traffic"
             copyVerified(source, destination, expectedHash)
             result = audit(destination, expectedHash)

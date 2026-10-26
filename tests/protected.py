@@ -61,6 +61,18 @@ class stagingChecks(unittest.TestCase):
             with self.assertRaises(ValueError): assets.copyVerified(io.BytesIO(b'changed'),Path(folder)/'bad',digest)
             with patch.object(assets,'maxAssetBytes',2):
                 with self.assertRaises(ValueError): assets.copyVerified(io.BytesIO(b'large'),Path(folder)/'large',digest)
+    def testIgnoredPermissionsCannotProduceSuccessfulStaging(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target=Path(folder)/'asset'
+            digest=hashlib.sha256(b'fixture').hexdigest()
+            with patch.object(assets.os,'fchmod'):
+                with self.assertRaises(ValueError): assets.copyVerified(io.BytesIO(b'fixture'),target,digest)
+            source=Path(folder)/'source';source.write_bytes(b'fixture')
+            staged=Path(folder)/'bad-stage';staged.mkdir(mode=0o755)
+            with patch.object(assets.os,'geteuid',return_value=0),patch.object(assets,'protectedPath',side_effect=lambda path,**kwargs:Path(path)),patch.object(assets.tempfile,'mkdtemp',return_value=str(staged)),patch.object(assets,'audit') as audit:
+                with self.assertRaises(ValueError):assets.stage(source,digest)
+                audit.assert_not_called()
+            self.assertFalse(staged.exists())
     def testStageIsExplicitAndRollsBackFailedAudit(self):
         with patch.object(assets.os,'geteuid',return_value=1000):
             with self.assertRaises(ValueError): assets.stage('/unread','0'*64)
