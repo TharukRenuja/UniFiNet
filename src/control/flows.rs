@@ -203,3 +203,7 @@ pub use record::flowPolicyUpdate;
 #[cfg(feature = "policySeal")]
 #[path = "sealed.rs"]
 mod sealed;
+
+#[path = "approval.rs"]
+mod approval;
+pub use approval::{policyApproval, policyTicket};
