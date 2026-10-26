@@ -6,6 +6,8 @@ import io
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import os
 import unittest
 from unittest.mock import patch
 
@@ -71,6 +73,17 @@ class handoffChecks(unittest.TestCase):
         for path in (root / "tests" / "native").iterdir():
             if path.suffix in [".sh", ".ps1", ".py"]:
                 self.assertIn("`" + path.name + "`", inventory)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and os.geteuid() != 0, "ordinary Linux shell required")
+    def testRecoveryRunnerRejectsAbsentFixtureBeforeIsolation(self):
+        root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "empty-tests"
+            binary.write_text("#!/bin/sh\nprintf '0 tests, 0 benchmarks\\n'\n")
+            binary.chmod(0o700)
+            result = subprocess.run(["sh", str(root / "tests/native/recovery.sh"), str(binary)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Recovery fixture missing", result.stderr)
 
     def testElevatedUnixExecutionIsRefused(self):
         with patch.object(runner.os, "geteuid", return_value=0, create=True):

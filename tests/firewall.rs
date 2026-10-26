@@ -107,6 +107,205 @@ mod native {
             let _ = self.0.wait();
         }
     }
+    #[cfg(feature = "policyStore")]
+    #[test]
+    #[ignore = "Explicit isolated user/network namespace only; never a host firewall test"]
+    fn isolatedPolicyRecovery() {
+        use std::{cell::Cell, os::unix::fs::DirBuilderExt, path::PathBuf};
+        use unifinet::control::{
+            firewall::{endpointBlocker, subnetBlock},
+            flows::{flowPolicy, flowPolicyUpdate},
+            recovery::{commitPolicy, policyRecoveryPhase, restorePolicy},
+            storage::openPolicyFile,
+        };
+        requireIsolated();
+        assert!(ownedTables().is_empty());
+        #[allow(non_camel_case_types)]
+        struct privateDirectory(PathBuf);
+        impl Drop for privateDirectory {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "unifinetRecovery{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let directory = privateDirectory(root);
+        for name in ["committed", "staged"] {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(directory.0.join(name))
+                .unwrap();
+        }
+        let mut committed = openPolicyFile(&directory.0.join("committed")).unwrap();
+        let mut staged = openPolicyFile(&directory.0.join("staged")).unwrap();
+        let key = [73; 32];
+        // This fixture models an anchor; it does not qualify durable native revision custody.
+        let anchor = Cell::new(0);
+        let advance = |expected, next| {
+            if anchor.get() != expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Anchor mismatch",
+                ));
+            }
+            anchor.set(next);
+            Ok(())
+        };
+        let apply = |controller: &mut endpointBlocker, update: &flowPolicyUpdate| match update {
+            flowPolicyUpdate::publish { policy } => controller.replaceSubnets(policy.rules()),
+            flowPolicyUpdate::revoke { .. } => controller.replaceSubnets(&[]),
+        };
+        let receivers = [
+            UdpSocket::bind("127.0.0.1:0").unwrap(),
+            UdpSocket::bind("[::1]:0").unwrap(),
+        ];
+        let senders = [
+            UdpSocket::bind("127.0.0.1:0").unwrap(),
+            UdpSocket::bind("[::1]:0").unwrap(),
+        ];
+        let rules = receivers
+            .iter()
+            .map(|receiver| {
+                receiver
+                    .set_read_timeout(Some(Duration::from_millis(100)))
+                    .unwrap();
+                let address = receiver.local_addr().unwrap();
+                subnetBlock::from(&endpointBlock {
+                    address: address.ip(),
+                    port: address.port(),
+                    protocol: socketProtocol::udp,
+                })
+            })
+            .collect::<Vec<_>>();
+        for (sender, receiver) in senders.iter().zip(&receivers) {
+            probe(sender, receiver, false);
+        }
+        let mut controller = createTransientBlocker().unwrap();
+        commitPolicy(
+            &mut committed,
+            &mut staged,
+            flowPolicyUpdate::publish {
+                policy: flowPolicy::new(1, &rules).unwrap(),
+            },
+            anchor.get(),
+            &key,
+            b"committed",
+            b"staged",
+            advance,
+            |update| apply(&mut controller, update),
+        )
+        .unwrap();
+        assert_eq!(anchor.get(), 1);
+        for (sender, receiver) in senders.iter().zip(&receivers) {
+            probe(sender, receiver, true);
+        }
+        // Dropping an owned scope is transient enforcement loss, not a process-crash test.
+        drop(controller);
+        awaitCleanup();
+        for (sender, receiver) in senders.iter().zip(&receivers) {
+            probe(sender, receiver, false);
+        }
+        let mut controller = createTransientBlocker().unwrap();
+        restorePolicy(
+            &mut committed,
+            &mut staged,
+            anchor.get(),
+            &key,
+            b"committed",
+            b"staged",
+            |update| apply(&mut controller, update),
+        )
+        .unwrap();
+        for (sender, receiver) in senders.iter().zip(&receivers) {
+            probe(sender, receiver, true);
+        }
+        commitPolicy(
+            &mut committed,
+            &mut staged,
+            flowPolicyUpdate::revoke { revision: 2 },
+            anchor.get(),
+            &key,
+            b"committed",
+            b"staged",
+            advance,
+            |update| apply(&mut controller, update),
+        )
+        .unwrap();
+        for (sender, receiver) in senders.iter().zip(&receivers) {
+            probe(sender, receiver, false);
+        }
+        let installCalled = Cell::new(false);
+        let failure = commitPolicy(
+            &mut committed,
+            &mut staged,
+            flowPolicyUpdate::publish {
+                policy: flowPolicy::new(3, &rules).unwrap(),
+            },
+            anchor.get(),
+            &key,
+            b"committed",
+            b"staged",
+            |expected, next| {
+                advance(expected, next)?;
+                Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "After anchor advancement",
+                ))
+            },
+            |update| {
+                installCalled.set(true);
+                apply(&mut controller, update)
+            },
+        )
+        .err()
+        .unwrap();
+        assert_eq!(failure.phase, policyRecoveryPhase::anchor);
+        assert_eq!(anchor.get(), 3);
+        assert!(!installCalled.get());
+        assert_eq!(committed.read(&key, b"committed").unwrap().revision(), 2);
+        assert_eq!(staged.read(&key, b"staged").unwrap().revision(), 3);
+        for (sender, receiver) in senders.iter().zip(&receivers) {
+            probe(sender, receiver, false);
+        }
+        restorePolicy(
+            &mut committed,
+            &mut staged,
+            anchor.get(),
+            &key,
+            b"committed",
+            b"staged",
+            |update| apply(&mut controller, update),
+        )
+        .unwrap();
+        assert_eq!(committed.read(&key, b"committed").unwrap().revision(), 3);
+        for (sender, receiver) in senders.iter().zip(&receivers) {
+            probe(sender, receiver, true);
+        }
+        commitPolicy(
+            &mut committed,
+            &mut staged,
+            flowPolicyUpdate::revoke { revision: 4 },
+            anchor.get(),
+            &key,
+            b"committed",
+            b"staged",
+            advance,
+            |update| apply(&mut controller, update),
+        )
+        .unwrap();
+        for (sender, receiver) in senders.iter().zip(&receivers) {
+            probe(sender, receiver, false);
+        }
+        drop(controller);
+        awaitCleanup();
+    }
     #[test]
     #[ignore = "Explicit isolated user/network namespace only; read-only existing cgroups"]
     fn isolatedSocketCgroupPolicy() {
