@@ -267,11 +267,29 @@ fn dedicatedCgroupObservation() {
     });
     let descriptorCount = || fs::read_dir("/proc/self/fd").unwrap().count();
     let before = descriptorCount();
+    let beforeIds = proofBpfIds().unwrap();
     let (session, processor) = unifinet::observe::traffic::openObservationStream(
         unifinet::observe::traffic::observationScope::linuxCgroup(&scope),
     )
     .unwrap();
     assert!(processor.is_none());
+    let activeIds = proofBpfIds().unwrap();
+    let ownedIds: [Vec<u32>; 3] = std::array::from_fn(|kind| {
+        activeIds[kind]
+            .difference(&beforeIds[kind])
+            .copied()
+            .collect()
+    });
+    assert!(
+        ownedIds[0].len() >= 8 && ownedIds[1].len() >= 7 && ownedIds[2].len() >= 8,
+        "Missing kernel object identity evidence"
+    );
+    println!(
+        "{}",
+        serde_json::json!({"phase":"collectorObjects", "programIds":ownedIds[0], "mapIds":ownedIds[1], "linkIds":ownedIds[2]})
+    );
+    std::io::stdout().flush().unwrap();
+
     assert!(session.readCounters(0, 0).is_err());
     assert!(session.readCounters(0, 16385).is_err());
     let mut peers = Vec::new();
@@ -383,6 +401,7 @@ fn dedicatedCgroupObservation() {
         && record.sentBytes > 0 && record.receivedBytes > 0
         && matches!(record.identity, unifinet::observe::traffic::trafficIdentity::operation {processId, ..} if processId == std::process::id())));
     assert!(session.closeWithLosses().unwrap().is_none());
+    assert!(proofBpfIds().unwrap() == beforeIds, "Owned BPF descriptors remain after close");
     assert_eq!(descriptorCount(), before);
 }
 
@@ -424,4 +443,78 @@ fn remoteMacosScopeNeverFallsBackToLocalCollection() {
         });
         assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::Unsupported));
     }
+}
+
+#[cfg(target_os = "linux")]
+fn proofBpfId(text: &str) -> std::io::Result<Option<(usize, u32)>> {
+    let mut ids = [None; 3];
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let kind = match key {
+            "prog_id" => 0,
+            "map_id" => 1,
+            "link_id" => 2,
+            _ => continue,
+        };
+        let value = value
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
+        if value == 0 || ids[kind].replace(value).is_some() {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+    }
+    // Link fdinfo also contains its program ID; classify the descriptor itself first.
+    Ok([2, 1, 0]
+        .into_iter()
+        .find_map(|kind| ids[kind].map(|id| (kind, id))))
+}
+#[cfg(target_os = "linux")]
+fn proofBpfIds() -> std::io::Result<[std::collections::BTreeSet<u32>; 3]> {
+    use std::io::Read;
+    let mut ids = std::array::from_fn(|_| std::collections::BTreeSet::new());
+    for (index, entry) in std::fs::read_dir("/proc/self/fdinfo")?.enumerate() {
+        if index >= 4096 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let entry = entry?;
+        let file = match std::fs::File::open(entry.path()) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let mut text = String::new();
+        file.take(65537).read_to_string(&mut text)?;
+        if text.len() > 65536 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        if let Some((kind, id)) = proofBpfId(&text)? {
+            ids[kind].insert(id);
+        }
+    }
+    Ok(ids)
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn proofBpfIdentityParsingDoesNotConfuseLinkAndProgram() {
+    assert_eq!(proofBpfId("pos:\t0\nflags:\t02000002\n").unwrap(), None);
+    assert_eq!(
+        proofBpfId("prog_id:\t42\nlink_id:\t7\n").unwrap(),
+        Some((2, 7))
+    );
+    assert_eq!(proofBpfId("map_id:\t9\n").unwrap(), Some((1, 9)));
+    assert_eq!(proofBpfId("prog_id:\t42\n").unwrap(), Some((0, 42)));
+    for text in [
+        "prog_id:0",
+        "map_id:-1",
+        "link_id:4294967296",
+        "prog_id:1\nprog_id:2",
+        "link_id:bad",
+    ] {
+        assert!(proofBpfId(text).is_err());
+    }
+    // This reads only the test process's descriptors; it never loads or enumerates host BPF objects.
+    proofBpfIds().unwrap();
 }
