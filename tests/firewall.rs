@@ -170,6 +170,11 @@ mod native {
             UdpSocket::bind("127.0.0.1:0").unwrap(),
             UdpSocket::bind("[::1]:0").unwrap(),
         ];
+        let controlReceiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let controlSender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        controlReceiver
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
         let rules = receivers
             .iter()
             .map(|receiver| {
@@ -206,6 +211,7 @@ mod native {
         for (sender, receiver) in senders.iter().zip(&receivers) {
             probe(sender, receiver, true);
         }
+        probe(&controlSender, &controlReceiver, false);
         // Dropping an owned scope is transient enforcement loss, not a process-crash test.
         drop(controller);
         awaitCleanup();
@@ -226,6 +232,7 @@ mod native {
         for (sender, receiver) in senders.iter().zip(&receivers) {
             probe(sender, receiver, true);
         }
+        probe(&controlSender, &controlReceiver, false);
         commitPolicy(
             &mut committed,
             &mut staged,
@@ -288,6 +295,7 @@ mod native {
         for (sender, receiver) in senders.iter().zip(&receivers) {
             probe(sender, receiver, true);
         }
+        probe(&controlSender, &controlReceiver, false);
         commitPolicy(
             &mut committed,
             &mut staged,
