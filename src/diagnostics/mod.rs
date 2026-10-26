@@ -105,3 +105,5 @@ pub async fn probeTcpTargetsAsync(
     }
     Ok(reports)
 }
+
+pub mod discovery;
