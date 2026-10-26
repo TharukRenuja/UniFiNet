@@ -98,7 +98,13 @@ impl nativeContext {
     }
 }
 fn namespace() -> io::Result<(u64, u64)> {
-    let file = fs::File::open("/proc/thread-self/ns/net")?;
+    namespaceAt("/proc/thread-self/ns/net")
+}
+fn namespaceAt(path: &str) -> io::Result<(u64, u64)> {
+    let file = fs::File::open(path)?;
+    namespaceIdentity(&file)
+}
+fn namespaceIdentity(file: &fs::File) -> io::Result<(u64, u64)> {
     let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
     if unsafe { libc::fstatfs(file.as_raw_fd(), info.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
@@ -157,6 +163,52 @@ fn uidReplacement(table: &str, uid: u32, rules: &[subnetBlock]) -> Value {
     }
     batch
 }
+fn cgroupLevel(path: &str) -> io::Result<u8> {
+    let count = path.split('/').count();
+    if path.is_empty()
+        || path.len() > 2048
+        || count > 255
+        || path.split('/').any(|part| {
+            part.is_empty()
+                || part.len() > 255
+                || part == "."
+                || part == ".."
+                || !part
+                    .bytes()
+                    .all(|value| value.is_ascii_alphanumeric() || b"._-:@".contains(&value))
+        })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a bounded relative cgroupv2 path with simple ASCII components",
+        ));
+    }
+    Ok(count as u8)
+}
+fn cgroupReplacement(
+    table: &str,
+    path: &str,
+    level: u8,
+    rules: &[subnetBlock],
+) -> io::Result<String> {
+    let mut command = format!("flush chain inet {table} output;");
+    for rule in rules {
+        let family = if rule.network.is_ipv4() { "ip" } else { "ip6" };
+        let protocol = if rule.protocol == socketProtocol::tcp {
+            "tcp"
+        } else {
+            "udp"
+        };
+        command.push_str(&format!(" add rule inet {table} output socket cgroupv2 level {level} \"{path}\" {family} daddr {}/{} {protocol} dport {} drop;", rule.network, rule.prefixLength, rule.port));
+    }
+    if command.len() > 256 * 1024 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Cgroup rule batch exceeds resource bound",
+        ));
+    }
+    Ok(command)
+}
 fn quotaReplacement(table: &str, rules: &[crate::control::firewall::endpointQuota]) -> Value {
     let selectors = rules
         .iter()
@@ -178,6 +230,7 @@ pub(crate) struct nativeBlocker {
     context: Option<nativeContext>,
     table: String,
     namespace: (u64, u64),
+    cgroupNamespace: Option<fs::File>,
 }
 impl nativeBlocker {
     pub(crate) fn create() -> io::Result<Self> {
@@ -202,6 +255,7 @@ impl nativeBlocker {
             context: Some(context),
             table,
             namespace: identity,
+            cgroupNamespace: None,
         })
     }
     pub(crate) fn replace(&mut self, rules: &[subnetBlock]) -> io::Result<()> {
@@ -216,7 +270,32 @@ impl nativeBlocker {
     pub(crate) fn replaceSocketUid(&mut self, uid: u32, rules: &[subnetBlock]) -> io::Result<()> {
         self.replaceBatch(uidReplacement(&self.table, uid, rules))
     }
+    pub(crate) fn replaceSocketCgroup(
+        &mut self,
+        path: &str,
+        rules: &[subnetBlock],
+    ) -> io::Result<()> {
+        let level = cgroupLevel(path)?;
+        let command = cgroupReplacement(&self.table, path, level, rules)?;
+        let current = fs::File::open("/proc/thread-self/ns/cgroup")?;
+        let identity = namespaceIdentity(&current)?;
+        if let Some(previous) = &self.cgroupNamespace {
+            if namespaceIdentity(previous)? != identity {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Cgroup policy belongs to another cgroup namespace",
+                ));
+            }
+        } else {
+            self.cgroupNamespace = Some(current);
+        }
+        // Installed libnftables rejects cgroupv2 socket keys in JSON; all text inputs are bounded/validated.
+        self.replaceCommand(command)
+    }
     fn replaceBatch(&mut self, batch: Value) -> io::Result<()> {
+        self.replaceCommand(batch.to_string())
+    }
+    fn replaceCommand(&mut self, command: String) -> io::Result<()> {
         if namespace()? != self.namespace {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -229,7 +308,7 @@ impl nativeBlocker {
                 "Transient firewall controller was closed after a native failure",
             )
         })?;
-        let result = context.run(batch.to_string());
+        let result = context.run(command);
         if result.is_err() {
             self.context.take();
         }
@@ -326,5 +405,58 @@ mod uidChecks {
         assert_eq!(expr[0]["match"]["left"]["meta"]["key"], "skuid");
         assert_eq!(expr[0]["match"]["right"], 1234);
         assert_eq!(expr[4], json!({"drop":null}));
+    }
+}
+
+#[cfg(test)]
+mod cgroupChecks {
+    use super::*;
+    #[test]
+    fn boundedCgroupSelectorsCannotInjectNativeCommands() {
+        assert_eq!(cgroupLevel("user.slice/user-1000.slice").unwrap(), 2);
+        for path in [
+            "",
+            "/",
+            "/user.slice",
+            "user.slice/",
+            "a//b",
+            ".",
+            "..",
+            "a/../b",
+            "a/./b",
+            "a\nflush ruleset",
+            "a;flush ruleset",
+            "a\"",
+            "a\\b",
+            "a b",
+            "a*",
+            "é",
+        ] {
+            assert_eq!(
+                cgroupLevel(path).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        assert!(cgroupLevel(&"a".repeat(256)).is_err());
+        assert!(cgroupLevel(&vec!["a"; 256].join("/")).is_err());
+        let rules = [subnetBlock {
+            network: "192.0.2.0".parse().unwrap(),
+            prefixLength: 24,
+            port: 443,
+            protocol: socketProtocol::tcp,
+        }];
+        let command = cgroupReplacement("test", "user.slice", 1, &rules).unwrap();
+        assert!(command.starts_with("flush chain inet test output;"));
+        let longPath = vec!["a".repeat(250); 8].join("/");
+        assert_eq!(cgroupLevel(&longPath).unwrap(), 8);
+        assert_eq!(
+            cgroupReplacement("test", &longPath, 8, &vec![rules[0].clone(); 256])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(command.contains(
+            "socket cgroupv2 level 1 \"user.slice\" ip daddr 192.0.2.0/24 tcp dport 443 drop;"
+        ));
     }
 }

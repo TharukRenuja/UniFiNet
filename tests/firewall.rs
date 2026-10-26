@@ -108,6 +108,125 @@ mod native {
         }
     }
     #[test]
+    #[ignore = "Explicit isolated user/network namespace only; read-only existing cgroups"]
+    fn isolatedSocketCgroupPolicy() {
+        use unifinet::control::firewall::subnetBlock;
+        requireIsolated();
+        assert!(ownedTables().is_empty());
+        let membership = fs::read_to_string("/proc/self/cgroup").unwrap();
+        let path = membership
+            .lines()
+            .find_map(|line| line.strip_prefix("0::/"))
+            .unwrap();
+        assert!(!path.is_empty(), "A non-root existing cgroup is required");
+        assert!(std::path::Path::new("/sys/fs/cgroup").join(path).is_dir());
+        assert!(
+            std::path::Path::new("/sys/fs/cgroup/init.scope").is_dir(),
+            "An unrelated init.scope is required"
+        );
+        assert!(!path.starts_with("init.scope"));
+        let receivers = [
+            UdpSocket::bind("127.0.0.1:0").unwrap(),
+            UdpSocket::bind("[::1]:0").unwrap(),
+        ];
+        let senders = [
+            UdpSocket::bind("127.0.0.1:0").unwrap(),
+            UdpSocket::bind("[::1]:0").unwrap(),
+        ];
+        let mut rules = Vec::new();
+        for (sender, receiver) in senders.iter().zip(&receivers) {
+            receiver
+                .set_read_timeout(Some(Duration::from_millis(100)))
+                .unwrap();
+            probe(sender, receiver, false);
+            rules.push(subnetBlock::from(&endpointBlock {
+                address: receiver.local_addr().unwrap().ip(),
+                port: receiver.local_addr().unwrap().port(),
+                protocol: socketProtocol::udp,
+            }));
+        }
+        let listeners = [
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            TcpListener::bind("[::1]:0").unwrap(),
+        ];
+        for listener in &listeners {
+            let address = listener.local_addr().unwrap();
+            rules.push(subnetBlock::from(&endpointBlock {
+                address: address.ip(),
+                port: address.port(),
+                protocol: socketProtocol::tcp,
+            }));
+        }
+        let mut controller = createTransientBlocker().unwrap();
+        controller
+            .replaceForLinuxSocketCgroup(path, &rules)
+            .unwrap();
+        for (sender, receiver) in senders.iter().zip(&receivers) {
+            probe(sender, receiver, true);
+        }
+        for listener in &listeners {
+            assert!(
+                TcpStream::connect_timeout(
+                    &listener.local_addr().unwrap(),
+                    Duration::from_millis(150)
+                )
+                .is_err()
+            );
+        }
+        for invalid in ["", "/", "../init.scope", "a;flush ruleset", "a\""] {
+            assert_eq!(
+                controller
+                    .replaceForLinuxSocketCgroup(invalid, &rules)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        let mut invalid = rules[0].clone();
+        invalid.port = 0;
+        assert!(
+            controller
+                .replaceForLinuxSocketCgroup(path, &[invalid])
+                .is_err()
+        );
+        probe(&senders[0], &receivers[0], true);
+        controller
+            .replaceForLinuxSocketCgroup("init.scope", &rules)
+            .unwrap();
+        for (sender, receiver) in senders.iter().zip(&receivers) {
+            probe(sender, receiver, false);
+        }
+        for listener in &listeners {
+            let client =
+                TcpStream::connect_timeout(&listener.local_addr().unwrap(), Duration::from_secs(1))
+                    .unwrap();
+            drop(listener.accept().unwrap());
+            drop(client);
+        }
+        controller
+            .replaceForLinuxSocketCgroup(path, &rules)
+            .unwrap();
+        controller.replaceForLinuxSocketCgroup(path, &[]).unwrap();
+        probe(&senders[0], &receivers[0], false);
+        controller
+            .replaceForLinuxSocketCgroup(path, &rules)
+            .unwrap();
+        assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWCGROUP) }, 0);
+        assert_eq!(
+            controller
+                .replaceForLinuxSocketCgroup(path, &[])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        probe(&senders[0], &receivers[0], true);
+        drop(controller);
+        awaitCleanup();
+        for (sender, receiver) in senders.iter().zip(&receivers) {
+            probe(sender, receiver, false);
+        }
+    }
+    #[test]
     #[ignore = "Explicit isolated user/network namespace only; never a host firewall test"]
     fn isolatedEndpointLifecycle() {
         requireIsolated();

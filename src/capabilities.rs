@@ -5,6 +5,7 @@ pub enum controlOperation {
     endpointBlock,
     endpointQuota,
     socketUidBlock,
+    socketCgroupBlock,
     applicationPathBlock,
     interfaceTokenBucket,
     socketFlowShape,
@@ -21,6 +22,7 @@ pub enum nativeScope {
     networkNamespacePackets,
     windowsAleConnections,
     originatingSocketUid,
+    socketCgroupAncestor,
     windowsPathIdentity,
     interfaceEgress,
     applicationSocket,
@@ -61,6 +63,11 @@ pub fn getCompiledCapability(operation: controlOperation) -> compiledCapability 
             cfg!(feature = "firewall"),
             linux,
             nativeScope::originatingSocketUid,
+        ),
+        socketCgroupBlock => (
+            cfg!(feature = "firewall"),
+            linux,
+            nativeScope::socketCgroupAncestor,
         ),
         applicationPathBlock => (
             cfg!(feature = "firewall"),
@@ -395,5 +402,26 @@ mod discoveryChecks {
                 capabilityStatus::featureDisabled
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod cgroupChecks {
+    use super::*;
+    #[test]
+    fn socketCgroupDiscoveryKeepsNativeScopeAndFeatureSeparate() {
+        let capability = getCompiledCapability(controlOperation::socketCgroupBlock);
+        assert_eq!(
+            capability.status,
+            classify(cfg!(feature = "firewall"), cfg!(target_os = "linux"))
+        );
+        assert_eq!(
+            capability.scope,
+            if cfg!(target_os = "linux") {
+                nativeScope::socketCgroupAncestor
+            } else {
+                nativeScope::unavailable
+            }
+        );
     }
 }

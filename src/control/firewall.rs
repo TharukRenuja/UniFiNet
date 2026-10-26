@@ -313,3 +313,24 @@ impl endpointBlocker {
         self.native.replaceSocketUid(nativeUid, rules)
     }
 }
+
+#[cfg(target_os = "linux")]
+impl endpointBlocker {
+    /// Atomically replace this controller's blocks for socket cgroupv2 membership at the
+    /// given relative path under /sys/fs/cgroup, including descendant socket cgroups.
+    /// Level is the path's component count (1..255); root scope and non-simple paths are rejected.
+    /// Host must keep the cgroup namespace aligned with its cgroup mount and control the tree
+    /// lifecycle. First cgroup use pins the namespace; later changes deny without replacing rules.
+    /// Resolves a native cgroup ID when submitted; not a durable path binding or executable identity.
+    /// Moving a process does not reassign existing sockets; shared/transferred sockets retain
+    /// native socket membership. No process/cgroup move, directory creation or auto-elevation.
+    /// Validation preserves prior policy; native failure closes this transient controller as in replace.
+    pub fn replaceForLinuxSocketCgroup(
+        &mut self,
+        relativePath: &str,
+        rules: &[subnetBlock],
+    ) -> io::Result<()> {
+        validateSubnetBlocks(rules)?;
+        self.native.replaceSocketCgroup(relativePath, rules)
+    }
+}

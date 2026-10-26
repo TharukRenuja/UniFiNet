@@ -1003,9 +1003,17 @@ Linux `endpointBlocker::replaceForLinuxSocketUid(nativeUid, &subnetRules)` narro
 
 Native isolated proof in a mapped user/network namespace passed nonmatching UID1 allow,matching UID0 block and explicit empty-rule restoration. It does not establish behavior for all UID maps,credential transitions,socket passing,IPv6 UID selectors or concurrent policy replacement. Windows application-path identity and Linux socket UID remain separate native scopes.
 
+## Linux socket-cgroup endpoint rules
+
+With `firewall`, `endpointBlocker::replaceForLinuxSocketCgroup(relativePath, &subnetRules)` replaces this controller's entire policy with outbound endpoint/subnet drops scoped to a native socket cgroupv2 ancestor. Supply a path relative to `/sys/fs/cgroup`, without a leading slash. Descendant socket cgroups match too. Paths allow simple ASCII components only, at most 255 levels and 2048 bytes; root scope, traversal and command syntax are rejected. The resulting native batch is limited to 256 KiB.
+
+The host must keep its cgroup namespace aligned with the mounted cgroup tree and manage that tree's lifecycle. First use retains the namespace descriptor; later namespace changes are denied while preserving the prior policy. Native submission resolves the cgroup identity at that time: this is not a durable path binding, executable identity or managed application policy. Moving a task does not reassign existing sockets; inherited or transferred sockets retain native membership. The library does not create cgroups or move processes.
+
+Validation failures preserve policy. Native submission failure closes the transient controller and releases its drops, as with other replacements. An empty rule list clears policy without resolving the path. There is no fail-closed, persistence or existing-connection termination guarantee. The isolated Linux proof covers TCP/UDP over IPv4/IPv6, unrelated-cgroup allowance, invalid-input preservation, namespace-change denial and normal cleanup; descendant membership, migration, path recreation and crash behavior for this selector remain unqualified. See [native verification](native.md).
+
 ## Discovering compiled control support
 
-`capabilities::getCompiledCapability(controlOperation)` is dependency-free build metadata for endpoint blocks/quotas,socket-UID/application-path blocks,interface token buckets,socket-flow shaping and packet devices. Status distinguishes featureDisabled,notImplemented and compiled;nativeScope distinguishes each provider's actual selector/coverage model. Scope describes the target's implementation even when its feature is disabled;unimplemented target scopes are unavailable.
+`capabilities::getCompiledCapability(controlOperation)` is dependency-free build metadata for endpoint blocks/quotas,socket-UID/socket-cgroup/application-path blocks,interface token buckets,socket-flow shaping and packet devices. Status distinguishes featureDisabled,notImplemented and compiled;nativeScope distinguishes each provider's actual selector/coverage model. Scope describes the target's implementation even when its feature is disabled;unimplemented target scopes are unavailable.
 
 This does not open devices,load DLLs,start services,request approval or prove runtime readiness. `compiled` still requires native privileges/services/drivers/ABI and real operation error handling. Windows packet-device support needs the explicit trusted-Wintun entry point;it does not imply createPacketDevice exclusive-name support. This control query covers the listed controls; separate inspection/protocol discovery is described below. Hosts must not treat this metadata as permission,security policy or a runtime probe.
 
