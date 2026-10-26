@@ -494,7 +494,14 @@ impl nativePolicyFile {
         Ok(file)
     }
     pub(crate) fn read(&self) -> io::Result<Vec<u8>> {
-        self.check()?;
+        // Missing lock identity is not an absent policy checkpoint.
+        self.check().map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                denied()
+            } else {
+                error
+            }
+        })?;
         let file = self.openPolicy()?;
         if !(49..=5681).contains(&file.metadata()?.len()) {
             return Err(invalid());

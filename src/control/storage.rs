@@ -121,3 +121,60 @@ impl policyFile {
         }
     }
 }
+
+/// Recover the exact independently trusted revision from two separately bound checkpoints.
+/// The host retains both writer locks and serializes anchor changes during this call. Staging
+/// must precede advancing the anchor; each update (including revocation) needs a new revision.
+/// An ahead-of-anchor committed file or conflicting same-revision records fails closed.
+/// A newer staged record is an uncommitted proposal and is never restored. Both present files
+/// must authenticate, even when stale. This performs no promotion, anchor write or enforcement.
+pub fn recoverPolicyState(
+    committed: &policyFile,
+    staged: &policyFile,
+    trustedRevision: u64,
+    key: &[u8; 32],
+    committedBinding: &[u8],
+    stagedBinding: &[u8],
+) -> io::Result<flowPolicyState> {
+    if trustedRevision == 0 || committedBinding == stagedBinding {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Recovery needs a nonzero trusted revision and distinct checkpoint bindings",
+        ));
+    }
+    fn readOptional(
+        file: &policyFile,
+        key: &[u8; 32],
+        binding: &[u8],
+    ) -> io::Result<Option<flowPolicyUpdate>> {
+        match file.read(key, binding) {
+            Ok(update) => Ok(Some(update)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    let committed = readOptional(committed, key, committedBinding)?;
+    let staged = readOptional(staged, key, stagedBinding)?;
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Policy checkpoints do not agree with the trusted revision",
+        )
+    };
+    if committed
+        .as_ref()
+        .is_some_and(|update| update.revision() > trustedRevision)
+    {
+        return Err(invalid());
+    }
+    if let (Some(left), Some(right)) = (&committed, &staged) {
+        if left.revision() == right.revision() && left.encode()? != right.encode()? {
+            return Err(invalid());
+        }
+    }
+    let selected = committed
+        .filter(|update| update.revision() == trustedRevision)
+        .or_else(|| staged.filter(|update| update.revision() == trustedRevision))
+        .ok_or_else(invalid)?;
+    flowPolicyState::recover(selected, trustedRevision)
+}

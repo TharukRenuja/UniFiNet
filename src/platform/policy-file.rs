@@ -110,7 +110,14 @@ impl nativePolicyFile {
         Ok(())
     }
     pub(crate) fn read(&self) -> io::Result<Vec<u8>> {
-        self.check()?;
+        // Missing lock identity is not an absent policy checkpoint.
+        self.check().map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                denied()
+            } else {
+                error
+            }
+        })?;
         let file = openAt(&self.directory, c"policy", libc::O_RDONLY)?;
         validate(&file, self.owner, false)?;
         if !(49..=5681).contains(&file.metadata()?.len()) {

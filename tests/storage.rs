@@ -244,3 +244,147 @@ fn guardedApplyRejectsMissingMismatchedAndReplayedRevisions() {
     );
     assert_eq!(fs::read(directory.0.join("policy")).unwrap(), finalBytes);
 }
+
+#[test]
+fn recoverySelectsAnchoredCheckpointAcrossInterruptedPublication() {
+    use unifinet::control::storage::recoverPolicyState;
+    let committedDirectory = fixture::new();
+    let stagedDirectory = fixture::new();
+    let mut committed = openPolicyFile(&committedDirectory.0).unwrap();
+    let mut staged = openPolicyFile(&stagedDirectory.0).unwrap();
+    committed
+        .replace(
+            &flowPolicyUpdate::revoke { revision: 1 },
+            &key,
+            b"committed",
+        )
+        .unwrap();
+    staged
+        .replace(&flowPolicyUpdate::revoke { revision: 2 }, &key, b"staged")
+        .unwrap();
+    let recover =
+        |revision| recoverPolicyState(&committed, &staged, revision, &key, b"committed", b"staged");
+    assert_eq!(recover(1).unwrap().revision(), 1);
+    assert_eq!(recover(2).unwrap().revision(), 2);
+    assert!(recover(0).is_err());
+    assert!(recover(3).is_err());
+    assert!(recoverPolicyState(&committed, &staged, 2, &key, b"staged", b"committed").is_err());
+    committed
+        .replace(
+            &flowPolicyUpdate::revoke { revision: 3 },
+            &key,
+            b"committed",
+        )
+        .unwrap();
+    assert!(recoverPolicyState(&committed, &staged, 2, &key, b"committed", b"staged").is_err());
+}
+
+#[test]
+fn recoveryRejectsConflictsAndCorruptionInsteadOfFallingBack() {
+    use unifinet::control::{flows::flowPolicy, storage::recoverPolicyState};
+    let committedDirectory = fixture::new();
+    let stagedDirectory = fixture::new();
+    let mut committed = openPolicyFile(&committedDirectory.0).unwrap();
+    let mut staged = openPolicyFile(&stagedDirectory.0).unwrap();
+    staged
+        .replace(&flowPolicyUpdate::revoke { revision: 2 }, &key, b"staged")
+        .unwrap();
+    assert_eq!(
+        recoverPolicyState(&committed, &staged, 2, &key, b"committed", b"staged")
+            .unwrap()
+            .revision(),
+        2
+    );
+    committed
+        .replace(
+            &flowPolicyUpdate::publish {
+                policy: flowPolicy::new(2, &[]).unwrap(),
+            },
+            &key,
+            b"committed",
+        )
+        .unwrap();
+    assert!(recoverPolicyState(&committed, &staged, 2, &key, b"committed", b"staged").is_err());
+    committed
+        .replace(
+            &flowPolicyUpdate::revoke { revision: 2 },
+            &key,
+            b"committed",
+        )
+        .unwrap();
+    assert_eq!(
+        recoverPolicyState(&committed, &staged, 2, &key, b"committed", b"staged")
+            .unwrap()
+            .revision(),
+        2
+    );
+    fs::write(stagedDirectory.0.join("policy"), b"corrupt").unwrap();
+    assert!(recoverPolicyState(&committed, &staged, 2, &key, b"committed", b"staged").is_err());
+}
+
+#[test]
+fn missingLockCannotMasqueradeAsAbsentCheckpoint() {
+    use unifinet::control::storage::recoverPolicyState;
+    let committedDirectory = fixture::new();
+    let stagedDirectory = fixture::new();
+    let mut committed = openPolicyFile(&committedDirectory.0).unwrap();
+    let mut staged = openPolicyFile(&stagedDirectory.0).unwrap();
+    staged
+        .replace(&flowPolicyUpdate::revoke { revision: 2 }, &key, b"staged")
+        .unwrap();
+    fs::rename(
+        committedDirectory.0.join("lock"),
+        committedDirectory.0.join("moved-lock"),
+    )
+    .unwrap();
+    assert!(recoverPolicyState(&committed, &staged, 2, &key, b"committed", b"staged").is_err());
+    assert!(
+        committed
+            .apply(
+                flowPolicyUpdate::revoke { revision: 1 },
+                0,
+                &key,
+                b"committed"
+            )
+            .is_err()
+    );
+    assert!(!committedDirectory.0.join("policy").exists());
+}
+
+#[test]
+fn committedOnlyRecoveryPreservesPublishedRules() {
+    use unifinet::{
+        control::{firewall::subnetBlock, flows::flowPolicy, storage::recoverPolicyState},
+        system::socketProtocol,
+    };
+    let committedDirectory = fixture::new();
+    let stagedDirectory = fixture::new();
+    let mut committed = openPolicyFile(&committedDirectory.0).unwrap();
+    let staged = openPolicyFile(&stagedDirectory.0).unwrap();
+    committed
+        .replace(
+            &flowPolicyUpdate::publish {
+                policy: flowPolicy::new(
+                    4,
+                    &[subnetBlock {
+                        network: "192.0.2.0".parse().unwrap(),
+                        prefixLength: 24,
+                        port: 443,
+                        protocol: socketProtocol::tcp,
+                    }],
+                )
+                .unwrap(),
+            },
+            &key,
+            b"committed",
+        )
+        .unwrap();
+    let state = recoverPolicyState(&committed, &staged, 4, &key, b"committed", b"staged").unwrap();
+    let rules = state.snapshot().unwrap().rules();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].network.to_string(), "192.0.2.0");
+    assert_eq!(
+        (rules[0].prefixLength, rules[0].port, rules[0].protocol),
+        (24, 443, socketProtocol::tcp)
+    );
+}
