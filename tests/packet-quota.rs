@@ -277,3 +277,27 @@ fn ledgerLeasesKeepZeroSelectorsAndPinnedAuthority() {
     assert!(packetQuotaState::forLedger([0; 16], 1).is_err());
     assert!(packetQuotaState::forLedger([1; 16], 0).is_err());
 }
+
+#[test]
+fn trustedLedgerReceiverPinsScopeRetirementAndCumulativeAllowance() {
+    use unifinet::control::quotaLedger::quotaLedger;
+    let quotas = [rule(false,false,100)];
+    let initial = quotaLedger::new([1;16],1,&quotas).unwrap();
+    let receiver = packetQuotaState::fromLedger(&initial).unwrap();
+    let (booked,first) = initial.reserve(0,60).unwrap();
+    receiver.publishLease(&first).unwrap();
+    let (_,second) = booked.reserve(0,40).unwrap();
+    assert!(receiver.publishLease(&second).is_err());
+    receiver.stop().unwrap();
+    assert!(receiver.publishLease(&first).is_err());
+    receiver.publishLease(&second).unwrap();
+    receiver.revoke(second.revision()).unwrap();
+    let (_,over) = quotaLedger::new([1;16],3,&quotas).unwrap().reserve(0,1).unwrap();
+    assert!(receiver.publishLease(&over).is_err());
+    let restarted = packetQuotaState::fromLedger(&booked).unwrap();
+    let (_,tooMuch) = quotaLedger::new([1;16],2,&quotas).unwrap().reserve(0,41).unwrap();
+    assert!(restarted.publishLease(&tooMuch).is_err());
+    let (_,foreign) = quotaLedger::new([1;16],2,&[rule(true,false,100)]).unwrap().reserve(0,1).unwrap();
+    assert!(restarted.publishLease(&foreign).is_err());
+    restarted.publishLease(&second).unwrap();
+}

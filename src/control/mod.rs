@@ -152,7 +152,7 @@ pub mod packetQuota;
 
 #[cfg(all(feature = "macosPacket", target_os = "macos"))]
 pub use crate::platform::macos::packetProvider::{
-    macosPacketController, registerMacosPacketProvider, registerMacosReservedPacketProvider, registerMacosManagedPacketProvider, startMacosPacketExtension,
+    macosPacketController, registerMacosLedgerPacketProvider, registerMacosPacketProvider, registerMacosReservedPacketProvider, registerMacosManagedPacketProvider, startMacosPacketExtension,
 };
 
 #[cfg(feature = "packetQuota")]

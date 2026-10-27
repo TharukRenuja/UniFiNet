@@ -22,6 +22,7 @@ pub enum packetQuotaDecision {
 struct quotaState {
     revision: u64,
     epoch: Option<[u8; 16]>,
+    leaseLimits: Option<Vec<(super::firewall::endpointBlock, u64)>>,
     active: bool,
     rows: Vec<quotaUsage>,
 }
@@ -44,6 +45,7 @@ impl packetQuotaState {
             state: Mutex::new(quotaState {
                 revision: 0,
                 epoch: None,
+                leaseLimits: None,
                 active: false,
                 rows: Vec::new(),
             }),
@@ -62,10 +64,33 @@ impl packetQuotaState {
             state: Mutex::new(quotaState {
                 revision: revisionFloor,
                 epoch: Some(epoch),
+                leaseLimits: None,
                 active: false,
                 rows: Vec::new(),
             }),
         })
+    }
+    /// Pin selectors and the unreserved remainder of an independently trusted ledger.
+    /// This stronger receiver requires stop/revoke before every replacement and never refunds.
+    pub fn fromLedger(ledger: &super::quotaLedger::quotaLedger) -> io::Result<Self> {
+        let mut receiver = Self::forLedger(ledger.epoch(), ledger.revision())?;
+        receiver
+            .state
+            .get_mut()
+            .expect("new unpoisoned receiver")
+            .leaseLimits = Some(
+            ledger
+                .rows()
+                .iter()
+                .map(|row| {
+                    (
+                        row.endpoint().clone(),
+                        row.budgetBytes() - row.reservedBytes(),
+                    )
+                })
+                .collect(),
+        );
+        Ok(receiver)
     }
     /// Install the complete newly committed lease, including selected zero allowances.
     /// Host must quiesce the previous native scope first. This is not durable replay protection.
@@ -76,6 +101,27 @@ impl packetQuotaState {
                 io::ErrorKind::PermissionDenied,
                 "Lease does not match pinned authority or advance its revision",
             ));
+        }
+        if let Some(limits) = &state.leaseLimits {
+            if state.active
+                || limits.len() != lease.rows().len()
+                || limits
+                    .iter()
+                    .zip(lease.rows())
+                    .any(|((endpoint, remaining), row)| {
+                        endpoint != row.endpoint() || row.allowanceBytes() > *remaining
+                    })
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Lease exceeds the pinned retired ledger scope",
+                ));
+            }
+        }
+        if let Some(limits) = &mut state.leaseLimits {
+            for ((_, remaining), row) in limits.iter_mut().zip(lease.rows()) {
+                *remaining -= row.allowanceBytes();
+            }
         }
         state.rows = lease
             .rows()
