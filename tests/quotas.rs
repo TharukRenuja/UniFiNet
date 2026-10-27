@@ -405,6 +405,7 @@ fn isolatedReservationCommit() {
     requireNamespace();
     assert_eq!(std::env::var("unifinetQuotaProof").as_deref(),Ok("isolated"));
     assert!(std::process::Command::new("ip").args(["link","set","lo","up"]).status().unwrap().success());
+    #[allow(non_camel_case_types)]
     struct directory(std::path::PathBuf);
     impl Drop for directory { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
     for bind in ["127.0.0.1:0","[::1]:0"] {
