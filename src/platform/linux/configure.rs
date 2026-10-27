@@ -90,6 +90,12 @@ pub(super) fn applyMessage(
     message: RouteNetlinkMessage,
     extraFlags: u16,
 ) -> io::Result<()> {
+    applyRequest(deadline, |port| messageRequest(message, port, extraFlags))
+}
+pub(super) fn applyRequest(
+    deadline: Instant,
+    request: impl FnOnce(u32) -> Vec<u8>,
+) -> io::Result<()> {
     let mut attempted = false;
     let mut acknowledged = false;
     let result = (|| {
@@ -98,7 +104,7 @@ pub(super) fn applyMessage(
         let port = socket.bind_auto()?.port_number();
         socket.connect(&SocketAddr::new(0, 0))?;
         socket.set_non_blocking(true)?;
-        let bytes = messageRequest(message, port, extraFlags);
+        let bytes = request(port);
         remaining(deadline)?;
         // Mark before dispatch: a failed/late transport result cannot establish no change.
         attempted = true;

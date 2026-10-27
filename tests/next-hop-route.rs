@@ -2,7 +2,9 @@
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
 use unifinet::{
-    control::routes::{changeNextHopRoute, nextHopRouteSpec, routeAction},
+    control::routes::{
+        changeNextHopObject, changeNextHopRoute, nextHopRouteSpec, nextHopSpec, routeAction,
+    },
     system::routes::routePrefix,
 };
 fn fixture(ipv6: bool) -> nextHopRouteSpec {
@@ -137,75 +139,158 @@ fn isolatedNextHopRouteControl() {
             .success()
     );
     for ipv6 in [false, true] {
-        assert!(
-            std::process::Command::new("ip")
-                .args([
-                    if ipv6 { "-6" } else { "-4" },
-                    "nexthop",
-                    "add",
-                    "id",
-                    "31001",
-                    "dev",
-                    "lo"
-                ])
-                .status()
-                .unwrap()
-                .success()
-        );
         let spec = fixture(ipv6);
         let family = if ipv6 {
             addressFamily::ipv6
         } else {
             addressFamily::ipv4
         };
-        let before = listRoutes(family, timeout, 16384).unwrap();
-        assert!(
-            !before.truncated
-                && !before
-                    .records
-                    .iter()
-                    .any(|row| row.tableId == Some(spec.tableId))
-        );
-        changeNextHopRoute(timeout, &spec, routeAction::add)
-            .unwrap_or_else(|error| panic!("IPv6={ipv6} add failed: {error:?}"));
-        let snapshot = listRoutes(family, timeout, 16384).unwrap();
-        assert!(!snapshot.truncated);
-        assert!(
-            snapshot
-                .records
-                .iter()
-                .any(|row| row.destination == spec.destination
-                    && row.tableId == Some(spec.tableId)
-                    && row.metric == Some(spec.priority)
-                    && row.nextHopId == Some(spec.nextHopId))
-        );
-        assert!(changeNextHopRoute(timeout, &spec, routeAction::add).is_err());
-        let mut wrong = spec.clone();
-        wrong.nextHopId += 1;
-        let error = changeNextHopRoute(timeout, &wrong, routeAction::delete).unwrap_err();
-        let phase = error
-            .get_ref()
-            .and_then(|value| value.downcast_ref::<unifinet::control::networkChangeError>())
+        let address = if ipv6 {
+            "2001:db8:1::2/64"
+        } else {
+            "192.0.2.2/24"
+        };
+        let mut command = std::process::Command::new("ip");
+        command.args(["address", "add", address, "dev", "lo"]);
+        if ipv6 {
+            command.arg("nodad");
+        }
+        assert!(command.status().unwrap().success());
+        let peer = if ipv6 { "2001:db8:1::1" } else { "192.0.2.1" }
+            .parse()
             .unwrap();
-        assert!(!phase.submissionAttempted && !phase.nativeAcknowledged);
-        changeNextHopRoute(timeout, &spec, routeAction::delete).unwrap();
-        let after = listRoutes(family, timeout, 16384).unwrap();
-        assert!(
-            !after.truncated
-                && !after
+        for gateway in [None, Some(peer)] {
+            let object = nextHopSpec {
+                id: spec.nextHopId,
+                family,
+                interfaceIndex: 1,
+                gateway,
+            };
+            if ipv6 && gateway.is_some() {
+                // Linux rejects a remote IPv6 gateway through loopback, as iproute2 also confirms.
+                let error = changeNextHopObject(timeout, &object, routeAction::add).unwrap_err();
+                let phase = error
+                    .get_ref()
+                    .and_then(|value| value.downcast_ref::<unifinet::control::networkChangeError>())
+                    .unwrap();
+                assert!(phase.submissionAttempted && !phase.nativeAcknowledged);
+                assert_eq!(phase.nativeOsError, Some(libc::EHOSTUNREACH));
+                let snapshot = listNextHopObjects(timeout, 16384).unwrap();
+                assert!(
+                    !snapshot.truncated && !snapshot.records.iter().any(|row| row.id == object.id)
+                );
+                continue;
+            }
+            changeNextHopObject(timeout, &object, routeAction::add).unwrap();
+            assert!(changeNextHopObject(timeout, &object, routeAction::add).is_err());
+            let mut wrongObject = object.clone();
+            wrongObject.interfaceIndex = 2;
+            let error =
+                changeNextHopObject(timeout, &wrongObject, routeAction::delete).unwrap_err();
+            let phase = error
+                .get_ref()
+                .and_then(|value| value.downcast_ref::<unifinet::control::networkChangeError>())
+                .unwrap();
+            assert!(!phase.submissionAttempted);
+            let before = listRoutes(family, timeout, 16384).unwrap();
+            assert!(
+                !before.truncated
+                    && !before
+                        .records
+                        .iter()
+                        .any(|row| row.tableId == Some(spec.tableId))
+            );
+            changeNextHopRoute(timeout, &spec, routeAction::add)
+                .unwrap_or_else(|error| panic!("IPv6={ipv6} add failed: {error:?}"));
+            let snapshot = listRoutes(family, timeout, 16384).unwrap();
+            assert!(!snapshot.truncated);
+            assert!(
+                snapshot
                     .records
                     .iter()
-                    .any(|row| row.tableId == Some(spec.tableId))
-        );
-        assert!(changeNextHopRoute(timeout, &spec, routeAction::delete).is_err());
-        assert!(
-            std::process::Command::new("ip")
-                .args(["nexthop", "del", "id", "31001"])
-                .status()
-                .unwrap()
-                .success()
-        );
+                    .any(|row| row.destination == spec.destination
+                        && row.tableId == Some(spec.tableId)
+                        && row.metric == Some(spec.priority)
+                        && row.nextHopId == Some(spec.nextHopId))
+            );
+            assert!(changeNextHopRoute(timeout, &spec, routeAction::add).is_err());
+            let error = changeNextHopObject(timeout, &object, routeAction::delete).unwrap_err();
+            let phase = error
+                .get_ref()
+                .and_then(|value| value.downcast_ref::<unifinet::control::networkChangeError>())
+                .unwrap();
+            assert!(!phase.submissionAttempted && !phase.nativeAcknowledged);
+            let mut wrong = spec.clone();
+            wrong.nextHopId += 1;
+            let error = changeNextHopRoute(timeout, &wrong, routeAction::delete).unwrap_err();
+            let phase = error
+                .get_ref()
+                .and_then(|value| value.downcast_ref::<unifinet::control::networkChangeError>())
+                .unwrap();
+            assert!(!phase.submissionAttempted && !phase.nativeAcknowledged);
+            changeNextHopRoute(timeout, &spec, routeAction::delete).unwrap();
+            let after = listRoutes(family, timeout, 16384).unwrap();
+            assert!(
+                !after.truncated
+                    && !after
+                        .records
+                        .iter()
+                        .any(|row| row.tableId == Some(spec.tableId))
+            );
+            assert!(changeNextHopRoute(timeout, &spec, routeAction::delete).is_err());
+            changeNextHopObject(timeout, &object, routeAction::delete).unwrap();
+            assert!(changeNextHopObject(timeout, &object, routeAction::delete).is_err());
+        }
     }
     let after = listNextHopObjects(timeout, 16384).unwrap();
     assert!(!after.truncated && after.records.is_empty());
+}
+
+#[test]
+fn invalidObjectsNeverReachNativeControl() {
+    use unifinet::system::addressFamily;
+    let valid = nextHopSpec {
+        id: 42,
+        family: addressFamily::ipv4,
+        interfaceIndex: 1,
+        gateway: None,
+    };
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            changeNextHopObject(timeout, &valid, routeAction::add)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    for index in 0..7 {
+        let mut row = valid.clone();
+        match index {
+            0 => row.id = 0,
+            1 => row.interfaceIndex = 0,
+            2 => row.interfaceIndex = u32::MAX,
+            3 => row.gateway = Some("::1".parse().unwrap()),
+            4 => row.gateway = Some("0.0.0.0".parse().unwrap()),
+            5 => row.gateway = Some("224.0.0.1".parse().unwrap()),
+            _ => {
+                row.family = addressFamily::ipv6;
+                row.gateway = Some("::".parse().unwrap());
+            }
+        }
+        for action in [routeAction::add, routeAction::delete] {
+            assert_eq!(
+                changeNextHopObject(Duration::from_secs(1), &row, action)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        changeNextHopObject(Duration::from_secs(1), &valid, routeAction::add)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
 }

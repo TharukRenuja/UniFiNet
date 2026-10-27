@@ -155,3 +155,6 @@ pub(crate) mod ruleControl;
 
 #[cfg(feature = "routeControl")]
 pub(crate) mod reference;
+
+#[cfg(feature = "routeControl")]
+pub(crate) mod objects;

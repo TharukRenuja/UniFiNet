@@ -270,3 +270,49 @@ pub fn changeNextHopRoute(
         Err(unsupported())
     }
 }
+
+/// Explicit Linux single-path next-hop object, with static protocol and no special flags.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct nextHopSpec {
+    pub id: u32,
+    pub family: crate::system::addressFamily,
+    pub interfaceIndex: u32,
+    pub gateway: Option<IpAddr>,
+}
+/// Create exclusively or delete an exact, unreferenced Linux next-hop object.
+/// Delete preflight requires complete object and IPv4/IPv6 route snapshots, rejects group/route
+/// references and unsupported attributes. Concurrent managers can race these separate reads:
+/// coordinate writers; native deletion can otherwise remove dependent routes/groups.
+/// No replacement, group/blackhole/FDB/encapsulation control, persistence, retry or elevation.
+/// IDs/interfaces are not ownership or lifetime capabilities. Native errors preserve possibly-
+/// applied submission phases. Windows/macOS are Unsupported. Debug exposes gateway metadata.
+pub fn changeNextHopObject(
+    timeout: Duration,
+    spec: &nextHopSpec,
+    action: routeAction,
+) -> io::Result<()> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(invalid)?;
+    if spec.id == 0 || spec.interfaceIndex == 0 || spec.interfaceIndex > i32::MAX as u32 {
+        return Err(invalid());
+    }
+    if let Some(gateway) = spec.gateway {
+        if gateway.is_ipv4() != (spec.family == crate::system::addressFamily::ipv4)
+            || gateway.is_unspecified()
+            || gateway.is_multicast()
+        {
+            return Err(invalid());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::objects::change(deadline, spec, action)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (deadline, action);
+        Err(unsupported())
+    }
+}
