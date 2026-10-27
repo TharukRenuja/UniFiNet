@@ -60,6 +60,24 @@ fn nativeError(error: SurgeError) -> io::Error {
 /// Unscoped IPv6 link-local, mapped IPv6, multicast, IPv4 limited-broadcast and unspecified targets are rejected.
 /// A response can be an ICMP error. Replies are correlation evidence, not authenticated health.
 pub async fn probeIcmp(target: IpAddr, timeout: Duration) -> io::Result<icmpProbe> {
+    probeIcmpSized(target, timeout, 32).await
+}
+/// One echo request with0..=65507 zero-filled payload bytes. Payload excludes ICMP/IP headers.
+/// Same target, deadline, permission and cleanup rules as probeIcmp. No user data is sent.
+/// This does not set DF/hop limits, disable fragmentation or discover path MTU. Native limits,
+/// IP options/headers and routing can reject smaller sizes; success does not prove no fragments.
+/// Allocation is bounded and occurs only after validation, inside the caller-polled future.
+pub async fn probeIcmpSized(
+    target: IpAddr,
+    timeout: Duration,
+    payloadBytes: usize,
+) -> io::Result<icmpProbe> {
+    if payloadBytes > 65507 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "ICMP payload exceeds65507 bytes",
+        ));
+    }
     let started = Instant::now();
     let invalidTarget = target.is_unspecified()
         || target.is_multicast()
@@ -82,6 +100,7 @@ pub async fn probeIcmp(target: IpAddr, timeout: Duration) -> io::Result<icmpProb
     }
     let expired = || io::Error::new(io::ErrorKind::TimedOut, "ICMP probe deadline expired");
     let response = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
+        let payload = vec![0; payloadBytes];
         let config = Config::builder()
             .kind(if target.is_ipv4() { ICMP::V4 } else { ICMP::V6 })
             .build();
@@ -93,7 +112,7 @@ pub async fn probeIcmp(target: IpAddr, timeout: Duration) -> io::Result<icmpProb
             .ok_or_else(expired)?;
         pinger.timeout(remaining);
         let (packet, roundTrip) = pinger
-            .ping(PingSequence(0), &[0; 32])
+            .ping(PingSequence(0), &payload)
             .await
             .map_err(nativeError)?;
         Ok(translate(packet, roundTrip))

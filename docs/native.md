@@ -2,7 +2,9 @@
 
 Run from the standalone unifinet checkout. Python 3.9+, the Rust toolchain required by Cargo.toml/dependencies, Git and the platform linker are needed. Dependencies can download during the first build; use `--offline` once cached. Keep the lockfile unchanged. These are development checks, not an installer or a claim of complete platform support.
 
-One entry point works on Windows, macOS and Linux:
+For a single-command machine check with a summary report, see [Check a machine](check.md). The same entry point supports --suite --run on Windows, macOS and Linux.
+
+Named groups also remain available:
 
 ```sh
 python3 -I tests/native/verify.py --group system
@@ -16,6 +18,8 @@ Use a non-elevated development account. The runner refuses root/elevated executi
 
 | Group | Platforms | Checks and effects |
 | --- | --- | --- |
+| `routing` | All three | Route/next-hop/rule library and inspection/validation fixtures; mutating namespace tests stay ignored. |
+| `diagnostics` | All three | Diagnostic validation/local TCP checks and ICMP models; active echo fixture stays ignored. |
 | `core` | All three | Default-feature library/accounting tests; no native collection. |
 | `system` | All three | Routes, neighbors, interface counters, process lifetime/inventory, descriptor/socket details, bounded process socket batches and TCP info. Reads host metadata; uses controlled local sockets/processes. Unsupported native operations remain explicit. |
 | `protocols` | All three | TCP/UDP, asynchronous transports, TLS, SMTP, IMAP, MQTT, framing, local IPC, pinned-key SSH/SFTP, explicit/implicit FTPS, WebSocket, QUIC and HTTP/3 local fixtures. No real accounts/mail/remote transfers. This selects named fixtures, not all protocol capabilities. |
@@ -47,7 +51,7 @@ Paths below are under `tests/native/`. `.sh` scripts use `sh`; `.ps1` scripts us
 
 | Scripts | Scope, prerequisites and cleanup |
 | --- | --- |
-| `verify.py` | Plan/build/named ordinary-user groups above; no persistent evidence saved. |
+| `verify.py` | Plan/build/named ordinary-user groups or cross-platform --suite. Suite execution writes a unique summary under reports/; raw console/endpoint output is not persisted. Privileged/mutating provider gates remain separate. See check.md. |
 | `protected.py` | Linux read-only audit of an already root-controlled executable with explicit SHA256, readelf and native loader-cache dependency closure. Default audits only; explicit --stage adds protected copying. Never executes the audited file, elevates, loads BPF or starts services. Rejects writable paths, untrusted loader/cache and search/plugin directives. Snapshot only; runtime dlopen/configuration and subsequent privileged changes remain outside the audit. |
 | `collector.py` | Default prints a plan. Explicit --run under protected root-installed script/helper stages a reviewed binary, creates an owned cgroupv2 leaf, runs the ignored live fixture or --crash checkpoint, checks kernel object absence and removes the empty leaf on success. Private evidence retained. Disposable VM, native BPF/NET_RAW privileges and independent outer supervisor required; native execution pending. |
 | `protocols.sh`, `protocols.ps1`, `framing.sh`, `framing.ps1`, `smtp.sh`, `smtp.ps1`, `imap.sh`, `imap.ps1`, `ssh.sh`, `ssh.ps1`, `sftp.sh`, `sftp.ps1`, `ftps.sh`, `ftps.ps1` | Ordinary-account in-memory/loopback fixtures, disposable credentials; owned local sockets/tasks should exit. Not real external-service tests. |

@@ -1,7 +1,7 @@
 #![cfg(feature = "icmp")]
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
-use unifinet::diagnostics::icmp::probeIcmp;
+use unifinet::diagnostics::icmp::{probeIcmp, probeIcmpSized};
 #[test]
 fn invalidTargetsAndDeadlinesDoNotProbe() {
     tokio::runtime::Builder::new_current_thread()
@@ -9,6 +9,15 @@ fn invalidTargetsAndDeadlinesDoNotProbe() {
         .build()
         .unwrap()
         .block_on(async {
+            for size in [65508, usize::MAX] {
+                assert_eq!(
+                    probeIcmpSized("127.0.0.1".parse().unwrap(), Duration::from_secs(1), size)
+                        .await
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
             for target in [
                 "0.0.0.0",
                 "::",
@@ -71,6 +80,15 @@ fn loopbackEchoAndOwnedCleanup() {
                 assert_eq!(response.source, target);
                 assert_eq!(response.icmpCode, 0);
                 assert!(response.roundTrip <= report.elapsed);
+                for size in [0, 1, 1400, 4096] {
+                    let report = probeIcmpSized(target, Duration::from_secs(2), size)
+                        .await
+                        .unwrap();
+                    let response = report.response.unwrap();
+                    assert!(response.echoReply);
+                    assert_eq!(response.source, target);
+                    assert_eq!(response.icmpCode, 0);
+                }
                 for _ in 0..8 {
                     tokio::task::yield_now().await;
                 }
