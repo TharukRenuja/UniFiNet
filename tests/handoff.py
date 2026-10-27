@@ -21,7 +21,7 @@ class handoffChecks(unittest.TestCase):
     def testPlansUseExistingTestsAndKeepBuildSeparateFromExecution(self):
         root = Path(__file__).resolve().parent.parent
         for host in ["Linux", "Windows", "Darwin"]:
-            for group in ["core", "system", "protocols", "policy"]:
+            for group in ["core", "system", "protocols", "policy", "windowsPacket"]:
                 for build in [False, True]:
                     commands = runner.plan(group, host, build, True)
                     for command in commands:
@@ -53,6 +53,19 @@ class handoffChecks(unittest.TestCase):
         self.assertEqual(runner.plan("windowsIpc", "Windows")[-1][-1], "tests/native/admission.ps1")
         self.assertIn("windows::nativePipeTokenRestoresThreadAndRefusesExistingIdentity", runner.plan("windowsIpc", "Windows")[0])
         self.assertEqual(len(runner.plan("macosSdk", "Darwin")), 2)
+
+    def testPacketGroupNeverSelectsDriverExecution(self):
+        for host in ["Linux", "Windows", "Darwin"]:
+            for build in [False, True]:
+                commands = runner.plan("windowsPacket", host, build, True)
+                self.assertEqual(len(commands), 1)
+                command = commands[0]
+                self.assertIn("windowsPacket", command)
+                self.assertIn("--lib", command)
+                self.assertNotIn("--ignored", command)
+                self.assertNotIn("--include-ignored", command)
+                self.assertNotIn("--example", command)
+                self.assertEqual("--no-run" in command, build)
 
     def testUnavailableOrAmbiguousActionsFailBeforeExecution(self):
         for group, host, build, offline in [("core", "Other", False, False), ("windowsIpc", "Linux", False, False), ("macosSdk", "Windows", False, False), ("macosSdk", "Darwin", True, False), ("windowsIpc", "Windows", False, True), ("unknown", "Linux", False, False)]:

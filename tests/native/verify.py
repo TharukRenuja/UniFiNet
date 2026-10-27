@@ -35,6 +35,8 @@ def plan(group, host, build=False, offline=False):
             "protocols", "diagnostics", "discovery", "resolve", "asynchronous", "tls", "smtp", "imap", "mqtt", "framing", "framing-duplex", "local", "ssh", "sftp", "ftps", "quic", "http3", "websocket", "wss"])]
     elif group == "policy":
         commands = [cargoChecks("policyStore,policyKeys,policySecret,policyKeychain,packetPacing", ["flows", "sealed", "storage", "recovery", "quota-record", "quota-ledger", "quota-recovery", "packet-quota", "packet-policy", "packet-pacing", "quota-sealed", "quota-storage", "approval", "keys", "secret", "keychain"], True)]
+    elif group == "windowsPacket":
+        commands = [cargoChecks("windowsPacket", ["packet-quota", "quota-ledger"], True)]
     elif group == "macosSdk" and host == "Darwin":
         if build:
             raise ValueError("macosSdk executes SDK/setup fixtures; choose --run explicitly")
@@ -65,7 +67,7 @@ def requireOrdinaryUser(host):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--group", choices=["core", "system", "protocols", "policy", "macosSdk", "windowsIpc"], default="core")
+    parser.add_argument("--group", choices=["core", "system", "protocols", "policy", "macosSdk", "windowsIpc", "windowsPacket"], default="core")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--build", action="store_true", help="Compile/link only; not native execution evidence")
     action.add_argument("--run", action="store_true", help="Execute the named ordinary-user check group")
