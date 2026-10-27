@@ -10,6 +10,8 @@ pub enum controlOperation {
     interfaceTokenBucket,
     socketFlowShape,
     packetDevice,
+    /// Guarded lease receiver; compiled support does not supply durable authority.
+    reservedLease,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum capabilityStatus {
@@ -54,7 +56,7 @@ pub fn getCompiledCapability(operation: controlOperation) -> compiledCapability 
                 nativeScope::unavailable
             },
         ),
-        endpointQuota => (
+        endpointQuota | reservedLease => (
             cfg!(feature = "firewall"),
             linux,
             nativeScope::networkNamespacePackets,
@@ -123,6 +125,8 @@ mod checks {
                 nativeScope::unavailable
             }
         );
+        let lease = getCompiledCapability(controlOperation::reservedLease);
+        assert_eq!(lease, quota);
         let app = getCompiledCapability(controlOperation::applicationPathBlock);
         assert_eq!(
             app.scope,
