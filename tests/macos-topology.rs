@@ -31,3 +31,16 @@ fn liveSubscribeIsBoundedAndInitialBatchRequiresSnapshots() {
     let drained = watcher.readChanges(256).unwrap();
     assert!(drained.changes.len() <= 256);
 }
+
+#[test]
+#[ignore = "Explicit ordinary Mac routing-socket subscription only"]
+fn borrowedDescriptorIsNonblockingAndCloseOnExec() {
+    use std::os::fd::{AsFd, AsRawFd};
+    let watcher = openTopologyWatcher().unwrap();
+    let descriptor = watcher.as_fd();
+    let flags = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GETFL) };
+    let descriptorFlags = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GETFD) };
+    assert!(flags >= 0 && descriptorFlags >= 0);
+    assert_ne!(flags & libc::O_NONBLOCK, 0);
+    assert_ne!(descriptorFlags & libc::FD_CLOEXEC, 0);
+}

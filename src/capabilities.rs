@@ -229,7 +229,7 @@ pub fn getCompiledInspection(operation: inspectionOperation) -> capabilityStatus
         socketTables => (cfg!(feature = "socketInfo"), linux || windows),
         socketDescriptors | processSocketDetails => (cfg!(feature = "socketInfo"), linux || mac),
         routeLookup => (cfg!(feature = "routeInfo"), desktop),
-        topologyNotifications => (cfg!(feature = "topology"), linux || mac),
+        topologyNotifications => (cfg!(feature = "topology"), desktop),
         policyRules | nextHopObjects => (cfg!(feature = "routeInfo"), linux),
         queueDisciplines => (cfg!(feature = "queueInfo"), linux),
         interfaceCounters => (cfg!(feature = "counterInfo"), desktop),

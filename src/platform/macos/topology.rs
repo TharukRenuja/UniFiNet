@@ -122,6 +122,11 @@ mod native {
         socket: OwnedFd,
         initial: bool,
     }
+    impl std::os::fd::AsFd for nativeWatcher {
+        fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+            std::os::fd::AsFd::as_fd(&self.socket)
+        }
+    }
     impl nativeWatcher {
         pub(crate) fn open() -> io::Result<Self> {
             let raw = unsafe { libc::socket(libc::PF_ROUTE, libc::SOCK_RAW, 0) };

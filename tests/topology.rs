@@ -1,5 +1,6 @@
 #![cfg(feature = "topology")]
 #![allow(non_snake_case)]
+#[cfg(not(any(windows, target_os = "macos")))]
 use unifinet::system::topology::openTopologyWatcher;
 #[cfg(target_os = "linux")]
 #[test]
@@ -19,7 +20,7 @@ fn ordinaryReadIsBoundedAndInitialStateNeedsSnapshots() {
     let next = watcher.readChanges(256).unwrap();
     assert!(next.changes.len() <= 256);
 }
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 #[test]
 fn unsupportedNativeAdapterIsExplicit() {
     assert!(
@@ -32,10 +33,23 @@ fn compiledDiscoveryDoesNotOpenNativeWatcher() {
     use unifinet::capabilities::{capabilityStatus, getCompiledInspection, inspectionOperation};
     assert_eq!(
         getCompiledInspection(inspectionOperation::topologyNotifications),
-        if cfg!(any(target_os = "linux", target_os = "macos")) {
+        if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
             capabilityStatus::compiled
         } else {
             capabilityStatus::notImplemented
         }
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn borrowedDescriptorRetainsNonblockingCloseOnExec() {
+    use std::os::fd::{AsFd, AsRawFd};
+    let watcher = openTopologyWatcher().unwrap();
+    let descriptor = watcher.as_fd();
+    let flags = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GETFL) };
+    let descriptorFlags = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GETFD) };
+    assert!(flags >= 0 && descriptorFlags >= 0);
+    assert_ne!(flags & libc::O_NONBLOCK, 0);
+    assert_ne!(descriptorFlags & libc::FD_CLOEXEC, 0);
 }

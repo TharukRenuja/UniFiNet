@@ -27,7 +27,7 @@ pub struct topologyBatch {
     pub budgetExhausted: bool,
 }
 /// Retains its creation network namespace. No worker thread or implicit configuration.
-/// Linux AsFd supports caller-owned readiness loops; do not duplicate/read its socket
+/// Linux/macOS AsFd supports caller-owned readiness loops; do not duplicate/read its socket
 /// elsewhere because competing consumers can steal notifications without loss detection.
 /// External receive/setsockopt calls can change queue behavior; the host owns that discipline.
 #[non_exhaustive]
@@ -116,7 +116,7 @@ impl topologyWatcher {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl std::os::fd::AsFd for topologyWatcher {
     fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         self.native.as_fd()
