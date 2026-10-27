@@ -148,3 +148,7 @@ pub(crate) mod secret;
 
 #[cfg(feature = "topology")]
 pub(crate) mod topology;
+
+#[cfg(feature = "routeControl")]
+#[path = "rule-control.rs"]
+pub(crate) mod ruleControl;

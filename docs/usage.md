@@ -1737,3 +1737,12 @@ Receive buffers remain alive through cancellation completion and payload bytes a
 For explicit scope handoff, first stop the pump, read `usage()`, then consume the worker with `close()`. Success acknowledges that native close returned successfully; Drop alone cannot report cleanup errors. A worker already closed by an earlier native error returns BrokenPipe rather than a fresh closure acknowledgement. Failed closure remains uncertain and does not authorize replacement or a repeated grant. Closing releases transient enforcement and may drop queued packets; it never refunds quota.
 
 `windowsPacketQuota::quiesce()` retires the current allowance while retaining the native capture handle and shared revision/depletion barriers. Read usage first, stop any outstanding host publication, and continue pumping so inactive traffic is explicitly dropped. This drops all captured outbound traffic, including unrelated/control traffic, until a fresh policy or strictly newer committed lease activates the worker. It does not flush/generation-tag already queued driver packets; fresh allowances apply when packets are processed, not when queued. A restart still needs independently trusted current ledger authority.
+
+
+## Linux routing-policy changes
+
+With `routeControl`, `control::routes::changeRoutingRule(timeout, &routingRuleSpec, routeAction)` adds or deletes a static source/destination table-lookup rule in the calling thread's current Linux network namespace. Supply same-family canonical `routePrefix` values, no scope IDs, and explicit nonzero priority/table ID. This preserves Linux routing-policy semantics; Windows/macOS return Unsupported. No default dependency changes.
+
+The operation first requires a complete bounded snapshot. Add refuses any occupied priority; delete requires exactly one fully matching supported rule, static origin protocol, and no extra selectors/unknown attributes. The native request includes source, destination, priority, extended table and static protocol. This check does not lock out another routing manager: coordinate every writer. A priority or protocol value is not ownership.
+
+Success is native acknowledgement, not forwarding/reachability, persistence or a retained rule lifetime. No automatic elevation, retry, replacement, cleanup or rollback occurs. Errors can retain `networkChangeError` with submission/acknowledgement/native-code evidence. Process exit does not remove a successfully installed rule. Read docs/native.md before isolated native validation. Raw rule Debug contains addresses.

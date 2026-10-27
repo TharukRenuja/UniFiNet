@@ -48,15 +48,15 @@ fn invalid() -> io::Error {
         "Invalid route selector or noncanonical prefix",
     )
 }
-pub(crate) fn validateRoute(route: &routeSpec) -> io::Result<()> {
-    let (bits, width) = match route.destination {
+fn validatePrefix(address: IpAddr, prefixLength: u8) -> io::Result<()> {
+    let (bits, width) = match address {
         IpAddr::V4(value) => (u128::from(u32::from(value)), 32),
         IpAddr::V6(value) => (u128::from(value), 128),
     };
-    if u32::from(route.prefixLength) > width {
+    if u32::from(prefixLength) > width {
         return Err(invalid());
     }
-    let hostBits = width - u32::from(route.prefixLength);
+    let hostBits = width - u32::from(prefixLength);
     let mask = if hostBits == 128 {
         u128::MAX
     } else {
@@ -65,6 +65,10 @@ pub(crate) fn validateRoute(route: &routeSpec) -> io::Result<()> {
     if bits & mask != 0 {
         return Err(invalid());
     }
+    Ok(())
+}
+pub(crate) fn validateRoute(route: &routeSpec) -> io::Result<()> {
+    validatePrefix(route.destination, route.prefixLength)?;
     if let Some(gateway) = route.nextHop {
         if gateway.is_ipv4() != route.destination.is_ipv4()
             || gateway.is_unspecified()
@@ -171,4 +175,51 @@ fn unsupported() -> io::Error {
         io::ErrorKind::Unsupported,
         "Route change context requires its native platform",
     )
+}
+
+/// Explicit Linux source/destination table lookup. No marks, goto, UID or implicit selectors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct routingRuleSpec {
+    pub source: crate::system::routes::routePrefix,
+    pub destination: crate::system::routes::routePrefix,
+    pub priority: u32,
+    pub tableId: u32,
+}
+fn validateRule(rule: &routingRuleSpec) -> io::Result<()> {
+    if rule.priority == 0
+        || rule.tableId == 0
+        || rule.source.address.is_ipv4() != rule.destination.address.is_ipv4()
+        || rule.source.scopeId.is_some()
+        || rule.destination.scopeId.is_some()
+    {
+        return Err(invalid());
+    }
+    validatePrefix(rule.source.address, rule.source.prefixLength)?;
+    validatePrefix(rule.destination.address, rule.destination.prefixLength)
+}
+/// Add/delete a static Linux table-lookup rule in the current network namespace.
+/// Requires native authorization and serialized writers. Complete bounded preflight rejects
+/// occupied priorities on add and ambiguous/nonmatching selectors on delete; concurrent writers
+/// can still race it. No ownership, auto cleanup, replacement, elevation or rollback is supplied.
+/// Errors after submission can mean the change occurred; networkChangeError retains that phase.
+/// Windows/macOS return Unsupported rather than emulating Linux rule semantics.
+pub fn changeRoutingRule(
+    timeout: Duration,
+    rule: &routingRuleSpec,
+    action: routeAction,
+) -> io::Result<()> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(invalid)?;
+    validateRule(rule)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::ruleControl::change(deadline, rule, action)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (deadline, action);
+        Err(unsupported())
+    }
 }
