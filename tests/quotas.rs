@@ -420,9 +420,9 @@ fn isolatedReservationCommit() {
         let epoch = [5;16]; let key = [6;32];
         committed.replace(&quotaLedger::new(epoch,1,&[endpointQuota{endpoint:endpoint.clone(),budgetBytes:1024}]).unwrap(),&key,b"committed").unwrap();
         let authority = Cell::new(1);
-        let mut controller = createTransientBlocker().unwrap();
+        let mut controller = unifinet::control::lease::createReservedBlocker(&committed.read(&key,b"committed").unwrap()).unwrap();
         for expected in [1,2] {
-            controller.replace(&[endpoint.clone()]).unwrap();
+            controller.quiesce().unwrap();
             match sender.send_to(&[1;100],receiver.local_addr().unwrap()) { Ok(sent)=>assert_eq!(sent,100), Err(error)=>assert_eq!(error.kind(),std::io::ErrorKind::PermissionDenied) }
             let mut bytes = [0;256];
             assert!(receiver.recv(&mut bytes).is_err());
@@ -433,16 +433,22 @@ fn isolatedReservationCommit() {
                     let saved = quotaLedger::openSealed(&encrypted,&key,b"committed")?;
                     assert_eq!(saved.revision(),authority.get());
                     assert_eq!(saved.rows()[0].reservedBytes(),512*expected);
-                    controller.replaceLease(lease)
+                    controller.installLease(lease)
                 }).unwrap();
             sender.send_to(&[2;100],receiver.local_addr().unwrap()).unwrap();
             assert_eq!(receiver.recv(&mut bytes).unwrap(),100);
             let recovered = recoverQuotaLedger(&committed,&staged,authority.get(),&epoch,&key,b"committed",b"staged").unwrap();
             assert_eq!(recovered,next);
+            let (_, replay) = quotaLedger::new(epoch,expected,&[endpointQuota{endpoint:endpoint.clone(),budgetBytes:1024}]).unwrap().reserve(0,512).unwrap();
+            assert!(controller.installLease(&replay).is_err(),"Active lease cannot be replaced or replayed");
+            controller.quiesce().unwrap();
+            assert!(controller.installLease(&replay).is_err(),"Retirement must not reset the revision barrier");
         }
         let spent = recoverQuotaLedger(&committed,&staged,3,&epoch,&key,b"committed",b"staged").unwrap();
         assert_eq!(spent.rows()[0].reservedBytes(),1024);
         assert!(spent.reserve(0,1).is_err(),"Unused previous allowance must never be refunded");
-        controller.replace(&[]).unwrap();
+        let (_, over) = quotaLedger::new(epoch,3,&[endpointQuota{endpoint:endpoint.clone(),budgetBytes:1024}]).unwrap().reserve(0,1).unwrap();
+        assert!(controller.installLease(&over).is_err(),"Receiver must retain its depleted allowance barrier");
+        drop(controller);
     }
 }

@@ -175,3 +175,6 @@ pub mod ledgerStorage;
 #[cfg(feature = "policyStore")]
 #[path = "quota-recovery.rs"]
 pub mod quotaRecovery;
+
+#[cfg(feature = "firewall")]
+pub mod lease;
