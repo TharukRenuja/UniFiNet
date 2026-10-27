@@ -90,15 +90,7 @@ pub async fn probeTcpTargetsAsync(
     targets: &[SocketAddr],
     timeout: Duration,
 ) -> io::Result<Vec<tcpProbe>> {
-    if !(1..=256).contains(&targets.len())
-        || timeout.is_zero()
-        || Instant::now().checked_add(timeout).is_none()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "TCP probes require1..=256 targets and a positive representable per-target timeout",
-        ));
-    }
+    validateTargets(targets, timeout)?;
     let mut reports = Vec::with_capacity(targets.len());
     for target in targets {
         reports.push(probeTcpAsync(*target, timeout).await?);
@@ -110,3 +102,27 @@ pub mod discovery;
 
 #[cfg(feature = "windowsPacket")]
 pub mod driver;
+
+/// Blocking counterpart to probeTcpTargetsAsync, available without an async runtime.
+/// Probes1..=256 numeric endpoints sequentially and preserves order, duplicates and native
+/// connection failures. Timeout is PER ATTEMPT, not a whole-batch deadline; blocking calls
+/// can finish late. No cancellation, DNS, range expansion, retries or application data.
+pub fn probeTcpTargets(targets: &[SocketAddr], timeout: Duration) -> io::Result<Vec<tcpProbe>> {
+    validateTargets(targets, timeout)?;
+    targets
+        .iter()
+        .map(|target| probeTcp(*target, timeout))
+        .collect()
+}
+fn validateTargets(targets: &[SocketAddr], timeout: Duration) -> io::Result<()> {
+    if !(1..=256).contains(&targets.len())
+        || timeout.is_zero()
+        || Instant::now().checked_add(timeout).is_none()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "TCP probes require1..=256 targets and a positive representable per-target timeout",
+        ));
+    }
+    Ok(())
+}

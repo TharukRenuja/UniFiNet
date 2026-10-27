@@ -290,3 +290,65 @@ fn cancelledTargetListClosesCurrentAttemptAndNeverStartsNextTarget() {
         .unwrap();
     });
 }
+
+#[test]
+fn blockingBatchPreservesOrderDuplicatesAndNativeFailures() {
+    use unifinet::diagnostics::probeTcpTargets;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let live = listener.local_addr().unwrap();
+    // shortcut: a just-closed local port can be reused; isolate fixtures if CI sees contention.
+    let refused = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = refused.local_addr().unwrap();
+    drop(refused);
+    let targets = [closed, live, live];
+    let reports = probeTcpTargets(&targets, Duration::from_secs(1)).unwrap();
+    assert_eq!(
+        reports.iter().map(|row| row.target).collect::<Vec<_>>(),
+        targets
+    );
+    assert_eq!(
+        reports[0].connection.as_ref().unwrap_err().kind(),
+        io::ErrorKind::ConnectionRefused
+    );
+    assert!(
+        reports[0]
+            .connection
+            .as_ref()
+            .unwrap_err()
+            .raw_os_error()
+            .is_some()
+    );
+    for report in &reports[1..] {
+        let (mut stream, peer) = listener.accept().unwrap();
+        assert_eq!(report.connection.as_ref().unwrap(), &peer);
+        stream
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        assert_eq!(std::io::Read::read(&mut stream, &mut [0; 1]).unwrap(), 0);
+    }
+}
+#[test]
+fn blockingBatchRejectsInvalidInputsBeforeAnyConnection() {
+    use unifinet::diagnostics::probeTcpTargets;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    for targets in [Vec::new(), vec![target; 257]] {
+        assert_eq!(
+            probeTcpTargets(&targets, Duration::from_secs(1))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            probeTcpTargets(&[target], timeout).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
