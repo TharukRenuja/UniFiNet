@@ -11,3 +11,10 @@ void checkPersonalVpn(void) {
         (void)configured; (void)enabled; (void)onDemandEnabled; (void)status;
     }];
 }
+
+void checkPersonalVpnControl(NEVPNConnection *connection) {
+    NSError *error = nil;
+    BOOL accepted = [connection startVPNTunnelAndReturnError:&error];
+    (void)accepted; (void)error;
+    [connection stopVPNTunnel];
+}

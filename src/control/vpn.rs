@@ -526,6 +526,7 @@ pub use crate::platform::macos::personal::macosPersonalVpnError;
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum macosPersonalVpnError {
+    missingConfiguration,
     callbackFailure,
 }
 /// Load current app-owned Personal VPN preferences on the macOS main thread.
@@ -541,7 +542,10 @@ pub fn requestMacosPersonalVpnStatus(
 ) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        crate::platform::macos::personal::request(completion)
+        crate::platform::macos::personal::request(
+            crate::platform::macos::personal::operation::read,
+            completion,
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -559,9 +563,58 @@ mod personalChecks {
     fn unavailableDoesNotInvokeCompletion() {
         let result = super::requestMacosPersonalVpnStatus(|_| panic!("unexpected completion"));
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Unsupported);
+        for action in [
+            super::macosPersonalVpnAction::start,
+            super::macosPersonalVpnAction::stop,
+        ] {
+            let result = super::requestMacosPersonalVpnChange(action, |_| panic!("unexpected control"));
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Unsupported);
+        }
         let value = super::macosPersonalVpnStatus {
             configured: false, enabled: false, onDemandEnabled: false, nativeStatus: 12345,
         };
         assert_eq!(value.nativeStatus, 12345);
+    }
+}
+
+/// Explicit request for the caller's already configured Personal VPN.
+#[cfg(feature = "macosVpn")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum macosPersonalVpnAction {
+    start,
+    stop,
+}
+/// Load app-owned preferences, then submit exactly one native start or stop request.
+/// Shares main-thread, run-loop, serialization and no-hard-deadline rules with status reads.
+/// Missing configuration rejects before control. Start uses saved configuration, no options
+/// or credentials; native failures are retained. Stop has no native error acknowledgement.
+/// Success returns status immediately after submission, NOT completed connection/teardown.
+/// Serialization ends at submission acknowledgement, not at completed native transition.
+/// Host timeout/callbackFailure cannot retract control or establish that nothing was applied.
+/// Can change routes and interrupt traffic; native policy/on-demand/external changes can race.
+/// No settings writes, profile creation, retry, rollback, escalation or guaranteed leak protection.
+#[cfg(feature = "macosVpn")]
+pub fn requestMacosPersonalVpnChange(
+    action: macosPersonalVpnAction,
+    completion: impl FnOnce(Result<macosPersonalVpnStatus, macosPersonalVpnError>) + Send + 'static,
+) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::platform::macos::personal::{operation, request};
+        request(
+            match action {
+                macosPersonalVpnAction::start => operation::start,
+                macosPersonalVpnAction::stop => operation::stop,
+            },
+            completion,
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (action, completion);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Personal VPN control unavailable",
+        ))
     }
 }

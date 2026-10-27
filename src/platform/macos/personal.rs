@@ -1,4 +1,4 @@
-//! App-owned Personal VPN load/status; no preferences mutation or tunnel control.
+//! App-owned Personal VPN load/status and explicit connection requests; no preference writes.
 #![allow(non_snake_case, non_camel_case_types)]
 #[cfg(not(target_os = "macos"))]
 use crate::control::vpn::macosPersonalVpnError;
@@ -19,6 +19,8 @@ use std::{io, sync::Arc};
 #[non_exhaustive]
 pub enum macosPersonalVpnError {
     load { error: Retained<NSError> },
+    start { error: Retained<NSError> },
+    missingConfiguration,
     callbackFailure,
 }
 #[cfg(target_os = "macos")]
@@ -30,10 +32,34 @@ impl std::fmt::Debug for macosPersonalVpnError {
                 "stage",
                 &match self {
                     Self::load { .. } => "load",
+                    Self::start { .. } => "start",
+                    Self::missingConfiguration => "configuration",
                     Self::callbackFailure => "callback",
                 },
             )
             .finish_non_exhaustive()
+    }
+}
+#[derive(Clone, Copy)]
+pub(crate) enum operation {
+    read,
+    start,
+    stop,
+}
+fn apply(
+    action: operation,
+    configured: bool,
+    start: impl FnOnce() -> Result<(), macosPersonalVpnError>,
+    stop: impl FnOnce(),
+) -> Result<(), macosPersonalVpnError> {
+    match action {
+        operation::read => Ok(()),
+        _ if !configured => Err(macosPersonalVpnError::missingConfiguration),
+        operation::start => start(),
+        operation::stop => {
+            stop();
+            Ok(())
+        }
     }
 }
 #[allow(non_upper_case_globals)]
@@ -95,7 +121,8 @@ fn contain(action: impl FnOnce()) -> bool {
     }
 }
 #[cfg(target_os = "macos")]
-pub fn request(
+pub(crate) fn request(
+    action: operation,
     callback: impl FnOnce(Result<macosPersonalVpnStatus, macosPersonalVpnError>) + Send + 'static,
 ) -> io::Result<()> {
     MainThreadMarker::new().ok_or_else(|| {
@@ -120,12 +147,27 @@ pub fn request(
                 callbackState.finish(Err(macosPersonalVpnError::load { error }));
             } else {
                 let manager = unsafe { NEVPNManager::sharedManager() };
+                let configured = unsafe { manager.protocolConfiguration().is_some() };
+                let connection = unsafe { manager.connection() };
+                let accepted = apply(
+                    action,
+                    configured,
+                    || {
+                        unsafe { connection.startVPNTunnelAndReturnError() }
+                            .map_err(|error| macosPersonalVpnError::start { error })
+                    },
+                    || unsafe { connection.stopVPNTunnel() },
+                );
+                if let Err(error) = accepted {
+                    callbackState.finish(Err(error));
+                    return;
+                }
                 let result = unsafe {
                     macosPersonalVpnStatus {
-                        configured: manager.protocolConfiguration().is_some(),
+                        configured,
                         enabled: manager.isEnabled(),
                         onDemandEnabled: manager.isOnDemandEnabled(),
-                        nativeStatus: manager.connection().status().0,
+                        nativeStatus: connection.status().0,
                     }
                 };
                 callbackState.finish(Ok(result));
@@ -145,6 +187,64 @@ pub fn request(
 mod checks {
     use super::*;
     use std::sync::{Arc, atomic::AtomicUsize};
+    #[test]
+    fn controlRequiresConfigurationAndNeverFallsBackOrRetries() {
+        use std::cell::Cell;
+        let starts = Cell::new(0);
+        let stops = Cell::new(0);
+        for action in [operation::start, operation::stop] {
+            assert!(matches!(
+                apply(
+                    action,
+                    false,
+                    || {
+                        starts.set(starts.get() + 1);
+                        Ok(())
+                    },
+                    || stops.set(stops.get() + 1)
+                ),
+                Err(macosPersonalVpnError::missingConfiguration)
+            ));
+        }
+        apply(
+            operation::read,
+            false,
+            || panic!("read started tunnel"),
+            || panic!("read stopped tunnel"),
+        )
+        .unwrap();
+        assert_eq!((starts.get(), stops.get()), (0, 0));
+        assert!(matches!(
+            apply(
+                operation::start,
+                true,
+                || {
+                    starts.set(starts.get() + 1);
+                    Err(macosPersonalVpnError::callbackFailure)
+                },
+                || panic!("start failure fell back to stop")
+            ),
+            Err(macosPersonalVpnError::callbackFailure)
+        ));
+        apply(
+            operation::start,
+            true,
+            || {
+                starts.set(starts.get() + 1);
+                Ok(())
+            },
+            || panic!("unexpected stop"),
+        )
+        .unwrap();
+        apply(
+            operation::stop,
+            true,
+            || panic!("unexpected start"),
+            || stops.set(stops.get() + 1),
+        )
+        .unwrap();
+        assert_eq!((starts.get(), stops.get()), (2, 1));
+    }
     #[test]
     fn callbackOwnershipAndPanicContainment() {
         busy.store(true, Ordering::Release);
