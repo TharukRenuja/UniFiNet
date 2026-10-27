@@ -120,3 +120,6 @@ pub(crate) mod policyFile;
 
 #[cfg(feature = "topology")]
 pub(crate) mod topology;
+
+#[cfg(feature = "windowsPacket")]
+pub(crate) mod divert;

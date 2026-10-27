@@ -23,7 +23,7 @@ fn check(status: u32) -> io::Result<()> {
         Err(io::Error::from_raw_os_error(status as i32))
     }
 }
-fn requireNonImpersonated() -> io::Result<()> {
+pub(super) fn requireNonImpersonated() -> io::Result<()> {
     let mut token = ptr::null_mut();
     if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } != 0 {
         unsafe {
@@ -31,7 +31,7 @@ fn requireNonImpersonated() -> io::Result<()> {
         }
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "WFP controller must not run under thread impersonation",
+            "Native network controller must not run under thread impersonation",
         ));
     }
     let error = io::Error::last_os_error();

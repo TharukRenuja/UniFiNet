@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+windowsPacket = ["firewall", "windows-sys?/Win32_System_LibraryLoader"]
 packetQuota = ["firewall", "packetInfo"]
 packetPacing = ["packetQuota"]
 macosPacket = ["macosFilter", "packetPacing"]
@@ -220,3 +221,7 @@ required-features = ["trafficObserve"]
 [[example]]
 name = "observation"
 required-features = ["trafficObserve"]
+
+[[example]]
+name = "packet-driver"
+required-features = ["windowsPacket"]

@@ -107,3 +107,6 @@ pub async fn probeTcpTargetsAsync(
 }
 
 pub mod discovery;
+
+#[cfg(feature = "windowsPacket")]
+pub mod driver;
