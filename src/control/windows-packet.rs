@@ -109,6 +109,20 @@ impl windowsPacketQuota {
             Err(unsupported())
         }
     }
+    /// Retire allowance without advancing its revision or closing native capture.
+    /// Continue pumping: all captured traffic drops until a fresh publication/lease succeeds.
+    /// Read usage first. Already queued native packets are not flushed or generation-tagged.
+    pub fn quiesce(&mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.native.requireOpen()?;
+            self.native.state.stop()
+        }
+        #[cfg(not(windows))]
+        {
+            Err(unsupported())
+        }
+    }
     /// Deny while processing continues; preserves lease revision/depletion barriers.
     pub fn revoke(&mut self, revision: u64) -> io::Result<()> {
         #[cfg(windows)]

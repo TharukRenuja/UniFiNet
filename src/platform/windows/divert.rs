@@ -677,6 +677,15 @@ mod quotaChecks {
                     engine.processNext(Duration::from_millis(10))?;
                 }
                 let usage = engine.usage()?;
+                engine.quiesce()?;
+                assert_eq!(
+                    engine.usage().unwrap_err().kind(),
+                    io::ErrorKind::NotConnected
+                );
+                assert_eq!(
+                    engine.installLease(&lease).unwrap_err().kind(),
+                    io::ErrorKind::PermissionDenied
+                );
                 engine.close()?;
                 Ok(usage)
             });

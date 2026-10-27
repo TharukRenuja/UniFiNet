@@ -184,3 +184,5 @@ The fixture checks IPv4/IPv6 UDP exact raw-IP allowance, exhaustion, zero allowa
 The Windows quota traffic fixture now requires explicit `close()` success before checking restored future traffic. This distinguishes native close acknowledgement from silent best-effort Drop cleanup; injected close failures and process-crash cleanup still require separate native qualification.
 
 Use `py -3 -I tests/native/verify.py --group windowsPacket --build` on the Windows laptop to compile the packet quota library and fixtures. Then `--run` executes only non-ignored shared/library checks under an ordinary account. Both native driver fixtures stay ignored even if approval environment variables are present. The explicit isolated traffic command above is a separate authorization gate; passing this group is not native driver evidence.
+
+Before explicit close, the Windows quota fixture also quiesces its worker, requires inactive usage rejection and denies replay of the just-retired lease. Shared replacement/depletion behavior is exercised by packet-quota tests; queued-packet boundaries and live replacement require further native qualification.
