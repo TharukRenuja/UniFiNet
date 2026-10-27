@@ -55,7 +55,7 @@ pub(crate) fn read(
         .ok_or_else(invalid)?;
     let data = value.downcast_ref::<NSData>().ok_or_else(invalid)?;
     let length = data.length();
-    if !(20..=7188).contains(&length) {
+    if !(20..=7220).contains(&length) {
         return Err(invalid());
     }
     let mut bytes = vec![0u8; length];
@@ -106,6 +106,18 @@ mod checks {
             let (_, received) = read(&configuration, "org.example.filter").unwrap();
             assert_eq!(received.revision(), revision);
         }
+        let rate = crate::control::packetPolicy::packetRate::new(
+            1024,
+            4,
+            4096,
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap();
+        let paced = packetQuotaUpdate::publishPaced(3, &[], rate.clone()).unwrap();
+        write(&configuration, &paced).unwrap();
+        let (record, received) = read(&configuration, "org.example.filter").unwrap();
+        assert_eq!(record, paced.encode());
+        assert_eq!(received.pacing(), Some(&rate));
         assert!(read(&configuration, "org.foreign.filter").is_err());
         unsafe {
             configuration.setFilterSockets(true);
@@ -126,7 +138,7 @@ mod checks {
         unsafe {
             configuration.setFilterDataProviderBundleIdentifier(None);
         }
-        for length in [0, 19, 7189] {
+        for length in [0, 19, 7221] {
             let malformed = NSMutableDictionary::<NSString, AnyObject>::new();
             malformed.insert(
                 ns_string!("org.unifinet.packetQuotaPolicy"),

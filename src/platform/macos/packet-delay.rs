@@ -1,5 +1,6 @@
 //! Retained native packets stay in one bounded queue, never in timer closures.
 #![allow(non_snake_case, non_camel_case_types)]
+use super::packetProvider::providerReference;
 use crate::control::packetPacing::{packetPacing, packetPacingRelease};
 use objc2::rc::Retained;
 use objc2_network_extension::NEPacket;
@@ -17,6 +18,7 @@ pub(super) struct delayState {
     pub(super) queue: Option<packetPacing<retainedPacket>>,
     pub(super) generation: Arc<()>,
     pub(super) timerPending: bool,
+    pub(super) target: Option<(providerReference, Arc<()>)>,
 }
 impl delayState {
     pub(super) fn new() -> Self {
@@ -24,6 +26,7 @@ impl delayState {
             queue: None,
             generation: Arc::new(()),
             timerPending: false,
+            target: None,
         }
     }
     pub(super) fn configure(
@@ -38,11 +41,16 @@ impl delayState {
         self.queue = Some(queue);
         Ok(())
     }
+    pub(super) fn replace(&mut self, queue: Option<packetPacing<retainedPacket>>) {
+        self.reset();
+        self.queue = queue;
+    }
     pub(super) fn reset(&mut self) {
         if let Some(queue) = &mut self.queue {
             queue.clear();
         }
         self.generation = Arc::new(());
+        self.target = None;
         // dispatch_after cannot cancel. Preserve this flag until the old job runs,
         // so repeated policy changes cannot accumulate unbounded stale timer jobs.
     }

@@ -113,3 +113,100 @@ fn rejectsMalformedInstructions() {
     revocation[19] = 0;
     assert!(packetQuotaUpdate::decode(&revocation).is_err());
 }
+
+#[test]
+fn legacyGoldenRemainsExact() {
+    let bytes = packetQuotaUpdate::publish(1, &[rule("192.0.2.55", 53)])
+        .unwrap()
+        .encode();
+    let golden = [
+        85, 78, 70, 80, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 4, 17, 0, 53, 192, 0, 2,
+        55, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 91, 205, 21,
+    ];
+    assert_eq!(bytes, golden);
+    assert_eq!(packetQuotaUpdate::decode(&golden).unwrap().encode(), golden);
+    assert_eq!(
+        packetQuotaUpdate::revoke(1).unwrap().encode(),
+        [85, 78, 70, 80, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+    );
+}
+
+#[test]
+fn pacedRoundtripAndStrictBounds() {
+    use std::time::Duration;
+    use unifinet::control::packetPolicy::packetRate;
+    let rate = packetRate::new(1 << 40, 4096, 64 * 1024 * 1024, Duration::from_secs(60)).unwrap();
+    assert_eq!(rate.rateBytesPerSecond(), 1 << 40);
+    assert_eq!(rate.maxPackets(), 4096);
+    assert_eq!(rate.maxBytes(), 64 * 1024 * 1024);
+    assert_eq!(rate.maxDelay(), Duration::from_secs(60));
+    let rows = (1..=256).map(|port| rule("::1", port)).collect::<Vec<_>>();
+    for selected in [&rows[..], &[][..]] {
+        let update = packetQuotaUpdate::publishPaced(1, selected, rate.clone()).unwrap();
+        assert_eq!(update.pacing(), Some(&rate));
+        let bytes = update.encode();
+        assert_eq!(bytes.len(), 52 + selected.len() * 28);
+        assert_eq!(&bytes[4..8], &[2, 2, 0, 0]);
+        assert_eq!(&bytes[20..28], &(1u64 << 40).to_be_bytes());
+        assert_eq!(&bytes[28..36], &4096u64.to_be_bytes());
+        assert_eq!(&bytes[36..44], &(64u64 * 1024 * 1024).to_be_bytes());
+        assert_eq!(&bytes[44..52], &60_000_000_000u64.to_be_bytes());
+        assert_eq!(packetQuotaUpdate::decode(&bytes).unwrap(), update);
+        for length in 0..bytes.len() {
+            assert!(
+                packetQuotaUpdate::decode(&bytes[..length]).is_err(),
+                "length {length}"
+            );
+        }
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(packetQuotaUpdate::decode(&trailing).is_err());
+        for (start, end, value) in [
+            (20, 28, 0),
+            (20, 28, u64::MAX),
+            (28, 36, 0),
+            (28, 36, 4097),
+            (28, 36, u64::MAX),
+            (36, 44, 0),
+            (36, 44, 64 * 1024 * 1024 + 1),
+            (44, 52, 0),
+            (44, 52, 60_000_000_001),
+        ] {
+            let mut bad = bytes.clone();
+            bad[start..end].copy_from_slice(&value.to_be_bytes());
+            assert!(
+                packetQuotaUpdate::decode(&bad).is_err(),
+                "field {start} value {value}"
+            );
+        }
+        for (index, value) in [
+            (4, 3),
+            (5, 0),
+            (5, 1),
+            (5, 3),
+            (6, 1),
+            (7, 1),
+            (8, 2),
+            (10, 1),
+            (11, 1),
+            (19, 0),
+        ] {
+            let mut bad = bytes.clone();
+            bad[index] = value;
+            assert!(packetQuotaUpdate::decode(&bad).is_err(), "index {index}");
+        }
+    }
+    assert!(packetQuotaUpdate::publishPaced(0, &[], rate).is_err());
+    for (speed, packets, bytes, delay) in [
+        (0, 1, 1, 1),
+        (1 << 40 | 1, 1, 1, 1),
+        (1, 0, 1, 1),
+        (1, 4097, 1, 1),
+        (1, 1, 0, 1),
+        (1, 1, 64 * 1024 * 1024 + 1, 1),
+        (1, 1, 1, 0),
+        (1, 1, 1, 60_000_000_001),
+    ] {
+        assert!(packetRate::new(speed, packets, bytes, Duration::from_nanos(delay)).is_err());
+    }
+}

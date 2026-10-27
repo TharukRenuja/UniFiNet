@@ -1,7 +1,7 @@
 //! Process-local packet quota provider. The signed host owns configuration and approval.
 #![allow(non_snake_case, non_camel_case_types, non_upper_case_globals)]
 use super::packetDelay::{delayState, retainedPacket};
-use crate::control::packetPacing::packetPacingRelease;
+use crate::control::packetPacing::{packetPacing, packetPacingRelease};
 use crate::control::{
     firewall::{endpointQuota, quotaUsage},
     flows::flowDirection,
@@ -79,8 +79,8 @@ impl macosPacketController {
     }
     /// Opt in to one bounded IP-packet byte rate for all quota-allowed packets.
     /// Reconfiguration drops queued packets without refunding reserved quota. Quota is charged
-    /// before pacing admission, so capacity drops also consume allowance. This is not wire shaping. Managed delivery
-    /// currently supports quotas only; its controller rejects this direct operation.
+    /// before pacing admission, so capacity drops also consume allowance. This is not wire shaping.
+    /// Managed controllers receive pacing through native preferences instead.
     pub fn configurePacing(
         &self,
         rateBytesPerSecond: u64,
@@ -152,7 +152,7 @@ fn validPacketPointer(bytes: *const c_void, length: usize) -> bool {
 }
 // NEProvider and NEPacket document thread-safe instances; our subclass ivars are mutex protected.
 // This private bridge exposes only native delay/release operations, not a public Send provider.
-struct providerReference(Weak<packetQuotaProvider>);
+pub(super) struct providerReference(Weak<packetQuotaProvider>);
 unsafe impl Send for providerReference {}
 unsafe impl Sync for providerReference {}
 impl providerReference {
@@ -165,12 +165,7 @@ impl Clone for providerReference {
         Self(self.0.clone())
     }
 }
-fn armTimer(
-    value: &'static macosPacketController,
-    delay: &mut delayState,
-    provider: providerReference,
-    owner: Arc<()>,
-) {
+fn armTimer(value: &'static macosPacketController, delay: &mut delayState) {
     let Some((generation, duration)) = delay.nextTimer() else {
         return;
     };
@@ -182,8 +177,8 @@ fn armTimer(
     if DispatchQueue::main()
         .after(when, move || {
             boundary((), || {
-                // Release the upgraded provider after guards: its final release may run stopNative.
-                let native = provider.load();
+                // Final provider release may run stopNative: drop it only after mutex guards.
+                let native;
                 let Ok(state) = value.state.lock() else {
                     return;
                 };
@@ -191,22 +186,25 @@ fn armTimer(
                     return;
                 };
                 let release = delay.release(&generation, Instant::now());
+                let Some((provider, owner)) = delay.target.as_ref() else {
+                    return;
+                };
+                native = provider.load();
                 let Some(native) = native.as_ref() else {
                     delay.reset();
                     return;
                 };
-                if !state.running || !state.owns(&owner) {
+                if !state.running || !state.owns(owner) {
                     delay.reset();
                     return;
                 }
                 if let Some(packetPacingRelease::ready(packet)) = release {
-                    // Serialize submission with stop/revoke. A reentrant packet callback try-locks
-                    // and drops; it cannot deadlock while allowPacket advances this packet.
+                    // Reentrant callbacks try-lock and drop rather than deadlocking.
                     unsafe {
                         native.allowPacket(&packet.0);
                     }
                 }
-                armTimer(value, &mut delay, provider, owner);
+                armTimer(value, &mut delay);
             });
         })
         .is_err()
@@ -215,6 +213,7 @@ fn armTimer(
         delay.reset();
     }
 }
+
 fn handler(owner: Arc<()>, provider: providerReference) -> RcBlock<packetHandler> {
     RcBlock::new(
         move |context: *mut NEFilterPacketContext,
@@ -257,7 +256,8 @@ fn handler(owner: Arc<()>, provider: providerReference) -> RcBlock<packetHandler
                         let packet =
                             retainedPacket(unsafe { native.delayCurrentPacket(&*context) });
                         if queue.enqueue(packet, length as u64, now).is_ok() {
-                            armTimer(value, &mut delay, provider.clone(), owner.clone());
+                            delay.target = Some((provider.clone(), owner.clone()));
+                            armTimer(value, &mut delay);
                         }
                         // Releasing a rejected retained packet drops it; a delayed context must
                         // still return Delay even if enqueue or timer submission failed.
@@ -357,12 +357,27 @@ impl packetQuotaProvider {
             if !state.owns(owner) {
                 return;
             }
-            let previous = state.lastRecord.clone();
-            let result = state.receive(owner, update);
-            if result.is_err() || state.lastRecord != previous {
-                if let Ok(mut delay) = value.delay.lock() {
-                    delay.reset();
-                }
+            let Ok(mut delay) = value.delay.lock() else {
+                state.invalidate(owner);
+                return;
+            };
+            let result = state.receivePrepared(owner, update, |update| {
+                update
+                    .pacing()
+                    .map(|rate| {
+                        packetPacing::new(
+                            rate.rateBytesPerSecond(),
+                            rate.maxPackets(),
+                            rate.maxBytes(),
+                            rate.maxDelay(),
+                        )
+                    })
+                    .transpose()
+            });
+            match result {
+                Ok(Some(queue)) => delay.replace(queue),
+                Ok(None) => {}
+                Err(_) => delay.replace(None),
             }
         }
     }

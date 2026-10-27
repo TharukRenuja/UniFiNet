@@ -31,11 +31,20 @@ impl providerState {
             let _ = self.quota.stop();
         }
     }
+    #[cfg(test)]
     pub(super) fn receive(
         &mut self,
         owner: &Arc<()>,
         update: io::Result<(Vec<u8>, packetQuotaUpdate)>,
     ) -> io::Result<()> {
+        self.receivePrepared(owner, update, |_| Ok(())).map(|_| ())
+    }
+    pub(super) fn receivePrepared<T>(
+        &mut self,
+        owner: &Arc<()>,
+        update: io::Result<(Vec<u8>, packetQuotaUpdate)>,
+        prepare: impl FnOnce(&packetQuotaUpdate) -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
         if !self.owns(owner) {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -44,14 +53,16 @@ impl providerState {
         }
         let result = update.and_then(|(record, update)| {
             if self.lastRecord.as_deref() == Some(record.as_slice()) && self.quota.isActive() {
-                return Ok(());
+                return Ok(None);
             }
+            // Allocate pacing storage before granting any new packet allowance.
+            let prepared = prepare(&update)?;
             match update.rules() {
                 Some(rules) => self.quota.publish(update.revision(), rules)?,
                 None => self.quota.revoke(update.revision())?,
             }
             self.lastRecord = Some(record);
-            Ok(())
+            Ok(Some(prepared))
         });
         if result.is_err() {
             self.invalidate(owner);
@@ -174,6 +185,82 @@ mod checks {
         );
     }
     #[test]
+    fn preparationIsAtomicAndDuplicateDoesNotResetPacing() {
+        let mut state = providerState::managed(4);
+        let owner = Arc::new(());
+        assert!(state.begin(&owner));
+        let update = packetQuotaUpdate::publish(5, &[]).unwrap();
+        assert_eq!(
+            state
+                .receivePrepared(&owner, Ok((update.encode(), update.clone())), |_| Ok(7))
+                .unwrap(),
+            Some(7)
+        );
+        assert_eq!(
+            state
+                .receivePrepared(
+                    &owner,
+                    Ok((update.encode(), update)),
+                    |_| -> io::Result<u8> { panic!("duplicate must not prepare") }
+                )
+                .unwrap(),
+            None
+        );
+        let update = packetQuotaUpdate::publish(6, &[]).unwrap();
+        assert!(
+            state
+                .receivePrepared(
+                    &owner,
+                    Ok((update.encode(), update)),
+                    |_| -> io::Result<()> { Err(io::Error::other("allocation failed")) }
+                )
+                .is_err()
+        );
+        assert!(!state.quota.isActive());
+        assert_eq!(state.quota.revision().unwrap(), 5);
+        assert!(state.lastRecord.is_none());
+        let update = packetQuotaUpdate::publish(5, &[]).unwrap();
+        assert!(
+            state
+                .receivePrepared(&owner, Ok((update.encode(), update)), |_| Ok(()))
+                .is_err()
+        );
+        let update = packetQuotaUpdate::publish(6, &[]).unwrap();
+        assert_eq!(
+            state
+                .receivePrepared(&owner, Ok((update.encode(), update)), |_| Ok(8))
+                .unwrap(),
+            Some(8)
+        );
+    }
+    #[test]
+    fn quotaOnlyDeliveryExplicitlyRemovesPreparedPacing() {
+        let mut state = providerState::managed(0);
+        let owner = Arc::new(());
+        assert!(state.begin(&owner));
+        let rate = crate::control::packetPolicy::packetRate::new(
+            1000,
+            2,
+            1000,
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap();
+        let update = packetQuotaUpdate::publishPaced(1, &[], rate).unwrap();
+        let prepared = state
+            .receivePrepared(&owner, Ok((update.encode(), update)), |update| {
+                Ok(update.pacing().cloned())
+            })
+            .unwrap();
+        assert!(prepared.unwrap().is_some());
+        let update = packetQuotaUpdate::publish(2, &[]).unwrap();
+        let prepared = state
+            .receivePrepared(&owner, Ok((update.encode(), update)), |update| {
+                Ok(update.pacing().cloned())
+            })
+            .unwrap();
+        assert_eq!(prepared, Some(None));
+    }
+    #[test]
     fn stopRevocationAndForeignOwnersCannotRestoreAllowance() {
         let mut state = providerState::managed(4);
         let old = Arc::new(());
@@ -223,5 +310,49 @@ mod checks {
             .is_err()
         );
         assert_eq!(state.quota.revision().unwrap(), 6);
+    }
+    #[test]
+    fn pacedReplayCannotDowngradeAtTheSameRevision() {
+        use crate::control::packetPolicy::packetRate;
+        use std::time::Duration;
+        let mut state = providerState::managed(1);
+        let owner = Arc::new(());
+        assert!(state.begin(&owner));
+        let rate = packetRate::new(1024, 4, 4096, Duration::from_secs(1)).unwrap();
+        let paced = packetQuotaUpdate::publishPaced(2, &[], rate.clone()).unwrap();
+        assert_eq!(
+            state
+                .receivePrepared(&owner, Ok((paced.encode(), paced.clone())), |update| Ok(
+                    update.pacing().cloned()
+                ))
+                .unwrap(),
+            Some(Some(rate))
+        );
+        assert!(
+            state
+                .receivePrepared(&owner, Ok((paced.encode(), paced)), |_| -> io::Result<()> {
+                    panic!("replay must preserve the queue")
+                })
+                .unwrap()
+                .is_none()
+        );
+        let downgrade = packetQuotaUpdate::publish(2, &[]).unwrap();
+        assert!(
+            state
+                .receivePrepared(&owner, Ok((downgrade.encode(), downgrade)), |update| Ok(
+                    update.pacing().cloned()
+                ))
+                .is_err()
+        );
+        assert!(!state.quota.isActive());
+        let newer = packetQuotaUpdate::publish(3, &[]).unwrap();
+        assert_eq!(
+            state
+                .receivePrepared(&owner, Ok((newer.encode(), newer)), |update| Ok(update
+                    .pacing()
+                    .cloned()))
+                .unwrap(),
+            Some(None)
+        );
     }
 }

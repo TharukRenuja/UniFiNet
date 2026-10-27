@@ -56,20 +56,7 @@ impl<T> packetPacing<T> {
         maxBytes: u64,
         maxDelay: Duration,
     ) -> io::Result<Self> {
-        if rateBytesPerSecond == 0
-            || rateBytesPerSecond > 1 << 40
-            || maxPackets == 0
-            || maxPackets > 4096
-            || maxBytes == 0
-            || maxBytes > 64 * 1024 * 1024
-            || maxDelay.is_zero()
-            || maxDelay > Duration::from_secs(60)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Pacing limits are outside supported bounds",
-            ));
-        }
+        super::packetPolicy::packetRate::new(rateBytesPerSecond, maxPackets, maxBytes, maxDelay)?;
         let mut queue = VecDeque::new();
         queue
             .try_reserve_exact(maxPackets)
