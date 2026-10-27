@@ -237,16 +237,20 @@ fn quotaChild() {
         .parse::<u16>()
         .unwrap();
     let mut controller = createTransientBlocker().unwrap();
-    controller
-        .replaceQuotas(&[endpointQuota {
-            endpoint: endpointBlock {
-                address: "127.0.0.1".parse().unwrap(),
-                port,
-                protocol: socketProtocol::udp,
-            },
-            budgetBytes: 1,
-        }])
-        .unwrap();
+    let quota = endpointQuota {
+        endpoint: endpointBlock {
+            address: std::env::var("unifinetQuotaAddress").unwrap_or_else(|_| "127.0.0.1".into()).parse().unwrap(),
+            port, protocol: socketProtocol::udp,
+        },
+        budgetBytes: 1,
+    };
+    if std::env::var("unifinetQuotaLease").as_deref() == Ok("yes") {
+        let ledger = unifinet::control::quotaLedger::quotaLedger::new([1;16],1,&[quota]).unwrap();
+        let (_, lease) = ledger.reserve(0,1).unwrap();
+        controller.replaceLease(&lease).unwrap();
+    } else {
+        controller.replaceQuotas(&[quota]).unwrap();
+    }
     use std::io::Write;
     println!("quotaReady");
     std::io::stdout().flush().unwrap();
@@ -366,5 +370,28 @@ fn isolatedQuotaReadback() {
         controller.replace(&[]).unwrap();
         sender.send_to(&[3;100], zero.local_addr().unwrap()).unwrap();
         assert_eq!(zero.recv(&mut bytes).unwrap(),100);
+
+        use std::{io::{BufRead, BufReader}, process::{Command, Stdio}};
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["quotaChild", "--exact", "--ignored", "--nocapture"])
+            .env("unifinetQuotaPort", zero.local_addr().unwrap().port().to_string())
+            .env("unifinetQuotaAddress", zero.local_addr().unwrap().ip().to_string())
+            .env("unifinetQuotaLease", "yes")
+            .stdout(Stdio::piped()).spawn().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        loop {
+            let mut line = String::new();
+            assert_ne!(output.read_line(&mut line).unwrap(),0,"Lease owner exited before readiness");
+            if line.contains("quotaReady") { break; }
+        }
+        match sender.send_to(&[4;100], zero.local_addr().unwrap()) {
+            Ok(sent) => assert_eq!(sent,100),
+            Err(error) => assert_eq!(error.kind(),std::io::ErrorKind::PermissionDenied),
+        }
+        assert!(zero.recv(&mut bytes).is_err());
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        sender.send_to(&[5;100], zero.local_addr().unwrap()).unwrap();
+        assert_eq!(zero.recv(&mut bytes).unwrap(),100,"Killed lease owner must release transient rules");
     }
 }
