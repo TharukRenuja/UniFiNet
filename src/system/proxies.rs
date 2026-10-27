@@ -461,3 +461,134 @@ mod resolutionChecks {
         assert!(proxyTarget("custom://target.invalid/path").is_ok());
     }
 }
+
+/// Raw WinHTTP result; lists use Windows syntax, not portable proxy-candidate URIs.
+#[derive(Clone, PartialEq, Eq)]
+pub struct windowsPacResolution {
+    pub nativeAccessType: u32,
+    pub nativeProxyList: Option<OsString>,
+    pub nativeBypassList: Option<OsString>,
+}
+impl fmt::Debug for windowsPacResolution {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("windowsPacResolution")
+            .field("nativeAccessType", &self.nativeAccessType)
+            .field("lists", &"[redacted]")
+            .finish()
+    }
+}
+#[cfg(feature = "proxyResolve")]
+fn pacTarget(uri: &str) -> io::Result<url::Url> {
+    let target = proxyTarget(uri)?;
+    if !matches!(target.scheme(), "http" | "https") || target.fragment().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "PAC resolution requires HTTP(S) URLs without fragments",
+        ));
+    }
+    Ok(target)
+}
+/// Explicit WinHTTP PAC evaluation, potentially fetching script and performing DNS/network work.
+/// Authorize both target and PAC URL. No WPAD, auto-logon, proxy application or global changes.
+/// Returned native lists retain null/empty/unknown access type; no synthetic direct fallback.
+/// Synchronous native work is not hard-cancellable; positive session timeouts and late-success
+/// rejection are cooperative. Use a supervised worker; native failures retain their OS codes.
+#[cfg(feature = "proxyResolve")]
+pub fn resolveWindowsPacForUri(
+    uri: &str,
+    pacUri: &str,
+    timeout: std::time::Duration,
+) -> io::Result<windowsPacResolution> {
+    let deadline = std::time::Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid PAC resolution deadline",
+            )
+        })?;
+    let target = pacTarget(uri)?;
+    let pac = pacTarget(pacUri)?;
+    super::timeout::remaining(deadline)?;
+    #[cfg(windows)]
+    {
+        crate::platform::windows::resolvePac(target.as_str(), pac.as_str(), deadline)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (target, pac);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows PAC resolution unavailable",
+        ))
+    }
+}
+#[cfg(all(test, feature = "proxyResolve"))]
+mod pacChecks {
+    use super::*;
+    use std::time::Duration;
+    #[test]
+    fn explicitPacValidationAndRawResultsStayPrivate() {
+        assert_eq!(
+            pacTarget("HTTPS://EXAMPLE.invalid:443/pac")
+                .unwrap()
+                .as_str(),
+            "https://example.invalid/pac"
+        );
+        for value in [
+            "file:///private/pac",
+            "ftp://example.invalid/pac",
+            "http://user:secret@example.invalid/pac",
+            "http://example.invalid/pac#private",
+            "relative",
+            "http://example.invalid/\0",
+        ] {
+            for (target, pac) in [
+                (value, "https://example.invalid/pac"),
+                ("https://target.invalid/", value),
+            ] {
+                assert_eq!(
+                    resolveWindowsPacForUri(target, pac, Duration::from_secs(1))
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
+        }
+        for timeout in [Duration::ZERO, Duration::MAX] {
+            assert_eq!(
+                resolveWindowsPacForUri(
+                    "https://target.invalid/",
+                    "https://example.invalid/pac",
+                    timeout
+                )
+                .unwrap_err()
+                .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        let result = windowsPacResolution {
+            nativeAccessType: 999,
+            nativeProxyList: Some("secret:password@private.invalid:8080".into()),
+            nativeBypassList: Some(OsString::new()),
+        };
+        assert_eq!(result.nativeAccessType, 999);
+        assert_eq!(result.nativeBypassList, Some(OsString::new()));
+        for private in ["secret", "password", "private.invalid"] {
+            assert!(!format!("{result:?}").contains(private));
+        }
+        #[cfg(not(windows))]
+        assert_eq!(
+            resolveWindowsPacForUri(
+                "https://target.invalid/",
+                "https://example.invalid/pac",
+                Duration::from_secs(1)
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+}

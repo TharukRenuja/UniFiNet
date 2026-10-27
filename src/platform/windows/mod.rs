@@ -127,3 +127,6 @@ pub(crate) mod divert;
 #[cfg(feature = "windowsPacket")]
 #[path = "divert-model.rs"]
 pub(crate) mod divertModel;
+
+#[cfg(feature = "proxyResolve")]
+pub(crate) use proxies::resolvePac;

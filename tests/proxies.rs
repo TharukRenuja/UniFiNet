@@ -314,3 +314,90 @@ fn dummyResolverChildFixture() {
     assert_eq!(result.candidates[0].nativeUri, "direct://");
     println!("{result:?}");
 }
+
+#[cfg(all(windows, feature = "proxyResolve"))]
+#[test]
+#[ignore = "Explicit native WinHTTP PAC evaluation with a loopback script; no global proxy changes"]
+fn nativeExplicitPacUsesLoopbackScriptWithoutApplyingProxy() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+        time::{Duration, Instant},
+    };
+    use unifinet::system::proxies::resolveWindowsPacForUri;
+    assert_eq!(std::env::var("unifinetPacProof").as_deref(), Ok("loopback"));
+    for (name, directive, access) in [
+        ("direct", "DIRECT", 1),
+        ("named", "PROXY 127.0.0.1:43210", 3),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        listener.set_nonblocking(true).unwrap();
+        let script = format!("function FindProxyForURL(url, host) {{ return \"{directive}\"; }}");
+        let server = thread::spawn(move || -> std::io::Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match listener.accept() {
+                    Ok((mut connection, _)) => {
+                        connection.set_read_timeout(Some(Duration::from_secs(1)))?;
+                        connection.set_write_timeout(Some(Duration::from_secs(1)))?;
+                        let mut request = [0u8; 4096];
+                        let mut used = 0;
+                        while used < request.len()
+                            && !request[..used].windows(4).any(|value| value == b"\r\n\r\n")
+                        {
+                            let count = connection.read(&mut request[used..])?;
+                            if count == 0 {
+                                return Err(std::io::ErrorKind::UnexpectedEof.into());
+                            }
+                            used += count;
+                        }
+                        if !request[..used].windows(4).any(|value| value == b"\r\n\r\n") {
+                            return Err(std::io::ErrorKind::InvalidData.into());
+                        }
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            script.len(),
+                            script
+                        );
+                        connection.write_all(reply.as_bytes())?;
+                        return Ok(());
+                    }
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        });
+        let resolved = resolveWindowsPacForUri(
+            &format!("https://{name}-{unique}.invalid/private"),
+            &format!("http://{address}/{name}-{unique}.pac"),
+            Duration::from_secs(3),
+        );
+        let served = server.join().unwrap();
+        let resolved = resolved.unwrap();
+        served.unwrap();
+        assert_eq!(resolved.nativeAccessType, access);
+        if access == 1 {
+            assert!(resolved.nativeProxyList.is_none());
+        } else {
+            assert!(
+                resolved
+                    .nativeProxyList
+                    .as_ref()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains("127.0.0.1:43210")
+            );
+        }
+    }
+}
