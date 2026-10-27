@@ -63,6 +63,21 @@ impl macosPacketController {
             .reset();
         Ok(())
     }
+    /// Apply one newly committed reservation after acknowledged retirement of the previous scope.
+    /// Zero allowances remain selected. Never retry a grant after uncertain native completion.
+    pub fn publishLease(&self, lease: &crate::control::quotaLedger::quotaLease) -> io::Result<()> {
+        self.requireDirectAuthority()?;
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("Packet quota state poisoned"))?;
+        state.quota.publishLease(lease)?;
+        self.delay
+            .lock()
+            .map_err(|_| io::Error::other("Packet delay state poisoned"))?
+            .reset();
+        Ok(())
+    }
     /// Fail closed at a same-or-newer nonzero revision; packets already allowed cannot be recalled.
     pub fn revoke(&self, revision: u64) -> io::Result<()> {
         self.requireDirectAuthority()?;
@@ -441,27 +456,32 @@ pub fn registerMacosPacketProvider(
     })?;
     let quota = packetQuotaState::new();
     quota.publish(revision, quotas)?;
-    super::claimPacketProviderMode()?;
-    controller
-        .set(macosPacketController {
-            state: Mutex::new(providerState {
-                quota,
-                owner: None,
-                running: false,
-                lastRecord: None,
-            }),
-            delay: Mutex::new(delayState::new()),
-            extensionStarted: AtomicBool::new(false),
-            managedProvider: None,
-        })
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "Packet provider already registered",
-            )
-        })?;
-    let _ = packetQuotaProvider::class();
-    Ok(controller.get().expect("registered packet provider"))
+    registerController(
+        providerState {
+            quota,
+            owner: None,
+            running: false,
+            lastRecord: None,
+        },
+        None,
+    )
+}
+/// Start inactive with independently trusted reservation epoch/revision. Old leases are burned.
+/// The host must durably reserve a newer lease before publishLease; registration grants nothing.
+pub fn registerMacosReservedPacketProvider(
+    epoch: [u8; 16],
+    revisionFloor: u64,
+) -> io::Result<&'static macosPacketController> {
+    let quota = packetQuotaState::forLedger(epoch, revisionFloor)?;
+    registerController(
+        providerState {
+            quota,
+            owner: None,
+            running: false,
+            lastRecord: None,
+        },
+        None,
+    )
 }
 /// Register a packet-only preference authority with an independently trusted revision floor.
 /// A process restart must obtain its floor from the host; configuration bytes alone are not freshness evidence.
@@ -490,13 +510,28 @@ pub fn registerMacosManagedPacketProvider(
             "Packet provider bundle identity mismatch",
         ));
     }
+    registerController(
+        providerState::managed(revisionFloor),
+        Some(expectedProvider.to_owned()),
+    )
+}
+fn registerController(
+    state: providerState,
+    managedProvider: Option<String>,
+) -> io::Result<&'static macosPacketController> {
+    MainThreadMarker::new().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Register packet provider on the main thread",
+        )
+    })?;
     super::claimPacketProviderMode()?;
     controller
         .set(macosPacketController {
-            state: Mutex::new(providerState::managed(revisionFloor)),
+            state: Mutex::new(state),
             delay: Mutex::new(delayState::new()),
             extensionStarted: AtomicBool::new(false),
-            managedProvider: Some(expectedProvider.to_owned()),
+            managedProvider,
         })
         .map_err(|_| {
             io::Error::new(

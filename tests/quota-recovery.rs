@@ -1,0 +1,283 @@
+#![cfg(all(feature = "policyStore", any(target_os = "linux", target_os = "macos")))]
+#![allow(non_snake_case, non_camel_case_types)]
+use std::{cell::Cell, fs, io, os::unix::fs::DirBuilderExt, path::PathBuf};
+use unifinet::{
+    control::{
+        firewall::{endpointBlock, endpointQuota},
+        ledgerStorage::{ledgerFile, openLedgerFile},
+        quotaLedger::quotaLedger,
+        quotaRecovery::{commitQuotaReservation, quotaRecoveryPhase, recoverQuotaLedger},
+    },
+    system::socketProtocol,
+};
+#[allow(non_upper_case_globals)]
+const key: [u8; 32] = [42; 32];
+#[allow(non_upper_case_globals)]
+const epoch: [u8; 16] = [7; 16];
+struct fixture {
+    path: PathBuf,
+    committed: ledgerFile,
+    staged: ledgerFile,
+}
+impl fixture {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "unifinetLedger{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        for name in ["committed", "staged"] {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(path.join(name))
+                .unwrap();
+        }
+        Self {
+            committed: openLedgerFile(&path.join("committed")).unwrap(),
+            staged: openLedgerFile(&path.join("staged")).unwrap(),
+            path,
+        }
+    }
+    fn seed(&mut self) {
+        self.committed
+            .replace(&initial(), &key, b"committed")
+            .unwrap();
+    }
+    fn recover(&self, revision: u64) -> io::Result<quotaLedger> {
+        recoverQuotaLedger(
+            &self.committed,
+            &self.staged,
+            revision,
+            &epoch,
+            &key,
+            b"committed",
+            b"staged",
+        )
+    }
+}
+impl Drop for fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+fn initial() -> quotaLedger {
+    quotaLedger::new(
+        epoch,
+        1,
+        &[endpointQuota {
+            endpoint: endpointBlock {
+                address: "127.0.0.1".parse().unwrap(),
+                port: 443,
+                protocol: socketProtocol::tcp,
+            },
+            budgetBytes: 100,
+        }],
+    )
+    .unwrap()
+}
+fn failure() -> io::Error {
+    io::Error::other("injected failure")
+}
+#[test]
+fn reservationPromotesBeforeGrantAndNeverRefunds() {
+    let mut files = fixture::new();
+    files.seed();
+    let anchor = Cell::new(1);
+    let path = files.path.clone();
+    let next = commitQuotaReservation(
+        &mut files.committed,
+        &mut files.staged,
+        1,
+        &epoch,
+        0,
+        40,
+        &key,
+        b"committed",
+        b"staged",
+        |old, new| {
+            assert_eq!((old, new), (1, 2));
+            anchor.set(new);
+            Ok(())
+        },
+        |lease| {
+            assert_eq!(anchor.get(), 2);
+            assert_eq!(lease.rows()[0].allowanceBytes(), 40);
+            assert!(path.join("committed/policy").exists());
+            let bytes = fs::read(path.join("committed/policy"))?;
+            assert_eq!(
+                quotaLedger::openSealed(&bytes, &key, b"committed")?.revision(),
+                2
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(next.rows()[0].reservedBytes(), 40);
+    assert_eq!(files.recover(2).unwrap().rows()[0].reservedBytes(), 40);
+    let error = commitQuotaReservation(
+        &mut files.committed,
+        &mut files.staged,
+        2,
+        &epoch,
+        0,
+        60,
+        &key,
+        b"committed",
+        b"staged",
+        |_, _| Ok(()),
+        |_| Err(failure()),
+    )
+    .unwrap_err();
+    assert_eq!(error.phase, quotaRecoveryPhase::grant);
+    assert_eq!(files.recover(3).unwrap().rows()[0].reservedBytes(), 100);
+    assert!(files.recover(3).unwrap().reserve(0, 1).is_err());
+}
+#[test]
+fn uncertainAnchorNeverGrantsAndAnchoredStageCannotBeOverwritten() {
+    for advanced in [false, true] {
+        let mut files = fixture::new();
+        files.seed();
+        let granted = Cell::new(false);
+        let error = commitQuotaReservation(
+            &mut files.committed,
+            &mut files.staged,
+            1,
+            &epoch,
+            0,
+            40,
+            &key,
+            b"committed",
+            b"staged",
+            |_, _| Err(failure()),
+            |_| {
+                granted.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.phase, quotaRecoveryPhase::anchor);
+        assert!(!granted.get());
+        let revision = if advanced { 2 } else { 1 };
+        assert_eq!(
+            files.recover(revision).unwrap().rows()[0].reservedBytes(),
+            if advanced { 40 } else { 0 }
+        );
+        if advanced {
+            let error = commitQuotaReservation(
+                &mut files.committed,
+                &mut files.staged,
+                2,
+                &epoch,
+                0,
+                1,
+                &key,
+                b"committed",
+                b"staged",
+                |_, _| panic!(),
+                |_| panic!(),
+            )
+            .unwrap_err();
+            assert_eq!(error.phase, quotaRecoveryPhase::validation);
+            let recovered = files.recover(2).unwrap();
+            files
+                .committed
+                .replace(&recovered, &key, b"committed")
+                .unwrap();
+            assert_eq!(files.recover(2).unwrap().rows()[0].reservedBytes(), 40);
+        }
+    }
+}
+#[test]
+fn stagingAndPromotionFailuresNeverReachGrant() {
+    for promotion in [false, true] {
+        let mut files = fixture::new();
+        files.seed();
+        if !promotion {
+            fs::write(files.path.join("staged/pending"), b"occupied").unwrap();
+        }
+        let path = files.path.clone();
+        let error = commitQuotaReservation(
+            &mut files.committed,
+            &mut files.staged,
+            1,
+            &epoch,
+            0,
+            20,
+            &key,
+            b"committed",
+            b"staged",
+            |_, _| {
+                if promotion {
+                    fs::write(path.join("committed/pending"), b"occupied")?;
+                }
+                Ok(())
+            },
+            |_| panic!("grant before durable promotion"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.phase,
+            if promotion {
+                quotaRecoveryPhase::promotion
+            } else {
+                quotaRecoveryPhase::staging
+            }
+        );
+        assert_eq!(
+            files.recover(if promotion { 2 } else { 1 }).unwrap().rows()[0].reservedBytes(),
+            if promotion { 20 } else { 0 }
+        );
+    }
+}
+#[test]
+fn recoveryRequiresExactAnchorEpochAndAuthenticatedStaleRecords() {
+    let mut files = fixture::new();
+    assert!(files.recover(1).is_err());
+    files.seed();
+    for revision in [0, 2] {
+        assert!(files.recover(revision).is_err());
+    }
+    for wanted in [[0; 16], [8; 16]] {
+        assert!(recoverQuotaLedger(
+            &files.committed,
+            &files.staged,
+            1,
+            &wanted,
+            &key,
+            b"committed",
+            b"staged"
+        )
+        .is_err());
+    }
+    assert!(recoverQuotaLedger(
+        &files.committed,
+        &files.staged,
+        1,
+        &epoch,
+        &key,
+        b"same",
+        b"same"
+    )
+    .is_err());
+    let (reserved, _) = initial().reserve(0, 20).unwrap();
+    files.staged.replace(&reserved, &key, b"staged").unwrap();
+    assert_eq!(files.recover(1).unwrap().revision(), 1);
+    files
+        .committed
+        .replace(&reserved, &key, b"committed")
+        .unwrap();
+    assert!(files.recover(1).is_err());
+    let (conflicting, _) = initial().reserve(0, 30).unwrap();
+    files.staged.replace(&conflicting, &key, b"staged").unwrap();
+    assert!(files.recover(2).is_err());
+    files.staged.replace(&initial(), &key, b"staged").unwrap();
+    let file = files.path.join("staged/policy");
+    let mut bytes = fs::read(&file).unwrap();
+    bytes[20] ^= 1;
+    fs::write(file, bytes).unwrap();
+    assert!(files.recover(2).is_err());
+}

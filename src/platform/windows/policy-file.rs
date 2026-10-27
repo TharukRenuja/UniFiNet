@@ -372,6 +372,9 @@ impl nativePolicyFile {
     pub(crate) fn openQuota(path: &Path) -> io::Result<Self> {
         Self::openBounded(path, 53, 9269)
     }
+    pub(crate) fn openLedger(path: &Path) -> io::Result<Self> {
+        Self::openBounded(path, 73, 9289)
+    }
     fn openBounded(path: &Path, minimumBytes: usize, maximumBytes: usize) -> io::Result<Self> {
         let units: Vec<_> = path.as_os_str().encode_wide().take(32761).collect();
         let components = pathComponents(&units)?;

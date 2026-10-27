@@ -152,7 +152,7 @@ pub mod packetQuota;
 
 #[cfg(all(feature = "macosPacket", target_os = "macos"))]
 pub use crate::platform::macos::packetProvider::{
-    macosPacketController, registerMacosPacketProvider, registerMacosManagedPacketProvider, startMacosPacketExtension,
+    macosPacketController, registerMacosPacketProvider, registerMacosReservedPacketProvider, registerMacosManagedPacketProvider, startMacosPacketExtension,
 };
 
 #[cfg(feature = "packetQuota")]
@@ -165,3 +165,13 @@ pub mod packetFilter;
 #[cfg(feature = "packetPacing")]
 #[path = "packet-pacing.rs"]
 pub mod packetPacing;
+
+#[cfg(feature = "firewall")]
+#[path = "quota-ledger.rs"]
+pub mod quotaLedger;
+#[cfg(feature = "policyStore")]
+#[path = "ledger-storage.rs"]
+pub mod ledgerStorage;
+#[cfg(feature = "policyStore")]
+#[path = "quota-recovery.rs"]
+pub mod quotaRecovery;

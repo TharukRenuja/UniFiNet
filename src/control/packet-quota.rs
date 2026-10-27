@@ -21,6 +21,7 @@ pub enum packetQuotaDecision {
 
 struct quotaState {
     revision: u64,
+    epoch: Option<[u8; 16]>,
     active: bool,
     rows: Vec<quotaUsage>,
 }
@@ -42,10 +43,52 @@ impl packetQuotaState {
         Self {
             state: Mutex::new(quotaState {
                 revision: 0,
+                epoch: None,
                 active: false,
                 rows: Vec::new(),
             }),
         }
+    }
+    /// Inactive reservation receiver pinned to independently trusted epoch/revision authority.
+    /// Recovery burns old leases; only a newly committed strictly newer lease may activate it.
+    pub fn forLedger(epoch: [u8; 16], revisionFloor: u64) -> io::Result<Self> {
+        if epoch == [0; 16] || revisionFloor == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Ledger epoch and revision floor must be nonzero",
+            ));
+        }
+        Ok(Self {
+            state: Mutex::new(quotaState {
+                revision: revisionFloor,
+                epoch: Some(epoch),
+                active: false,
+                rows: Vec::new(),
+            }),
+        })
+    }
+    /// Install the complete newly committed lease, including selected zero allowances.
+    /// Host must quiesce the previous native scope first. This is not durable replay protection.
+    pub fn publishLease(&self, lease: &super::quotaLedger::quotaLease) -> io::Result<()> {
+        let mut state = self.lock()?;
+        if state.epoch != Some(lease.epoch()) || lease.revision() <= state.revision {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Lease does not match pinned authority or advance its revision",
+            ));
+        }
+        state.rows = lease
+            .rows()
+            .iter()
+            .map(|row| quotaUsage {
+                endpoint: row.endpoint().clone(),
+                budgetBytes: row.allowanceBytes(),
+                usedBytes: 0,
+            })
+            .collect();
+        state.revision = lease.revision();
+        state.active = true;
+        Ok(())
     }
     fn lock(&self) -> io::Result<MutexGuard<'_, quotaState>> {
         self.state
@@ -57,6 +100,12 @@ impl packetQuotaState {
     pub fn publish(&self, revision: u64, rules: &[endpointQuota]) -> io::Result<()> {
         validateEndpointQuotas(rules)?;
         let mut state = self.lock()?;
+        if state.epoch.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Ledger receivers require newly committed leases",
+            ));
+        }
         if revision == 0 || revision <= state.revision {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -104,6 +153,7 @@ impl packetQuotaState {
         self.lock().map(|state| state.active).unwrap_or(false)
     }
     /// Snapshots reserved packet bytes, not successful delivery, payload or link-layer bytes.
+    /// Lease receivers retain zero-budget selectors; these are not ordinary quotaCheckpoint rows.
     pub fn usage(&self) -> io::Result<Vec<quotaUsage>> {
         let state = self.lock()?;
         if !state.active {

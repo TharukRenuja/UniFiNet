@@ -245,3 +245,35 @@ fn boundedPublicationAndLargeBudgetStayExact() {
     assert_eq!(state.decide(Some(flowDirection::outbound), &bytes), allow);
     assert_eq!(state.usage().unwrap()[0].usedBytes, bytes.len() as u64);
 }
+
+#[test]
+fn ledgerLeasesKeepZeroSelectorsAndPinnedAuthority() {
+    use unifinet::control::quotaLedger::quotaLedger;
+    let bytes = packet(false, false);
+    let quotas = [rule(false, false, 100), rule(true, false, 100)];
+    let ledger = quotaLedger::new([1; 16], 1, &quotas).unwrap();
+    let (_, lease) = ledger.reserve(0, bytes.len() as u64).unwrap();
+    let state = packetQuotaState::forLedger([1; 16], 1).unwrap();
+    assert_eq!(state.decide(Some(flowDirection::outbound), &bytes), drop);
+    state.publishLease(&lease).unwrap();
+    assert_eq!(
+        state.decide(Some(flowDirection::outbound), &packet(true, false)),
+        drop
+    );
+    assert_eq!(state.decide(Some(flowDirection::outbound), &bytes), allow);
+    assert_eq!(state.decide(Some(flowDirection::outbound), &bytes), drop);
+    assert!(state.publishLease(&lease).is_err());
+    assert!(state.publish(3, &quotas).is_err());
+    let (_, foreign) = quotaLedger::new([2; 16], 9, &quotas)
+        .unwrap()
+        .reserve(0, 1)
+        .unwrap();
+    assert!(state.publishLease(&foreign).is_err());
+    state.stop().unwrap();
+    assert!(state.publishLease(&lease).is_err());
+    let restarted = packetQuotaState::forLedger([1; 16], 2).unwrap();
+    assert!(restarted.publishLease(&lease).is_err());
+    assert!(packetQuotaState::new().publishLease(&lease).is_err());
+    assert!(packetQuotaState::forLedger([0; 16], 1).is_err());
+    assert!(packetQuotaState::forLedger([1; 16], 0).is_err());
+}

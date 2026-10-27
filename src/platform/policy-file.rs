@@ -61,6 +61,9 @@ impl nativePolicyFile {
     pub(crate) fn openQuota(path: &Path) -> io::Result<Self> {
         Self::openBounded(path, 53, 9269)
     }
+    pub(crate) fn openLedger(path: &Path) -> io::Result<Self> {
+        Self::openBounded(path, 73, 9289)
+    }
     fn openBounded(path: &Path, minimumBytes: usize, maximumBytes: usize) -> io::Result<Self> {
         if !path.is_absolute()
             || path.as_os_str().as_bytes().len() > 4096
@@ -236,14 +239,12 @@ mod checks {
             .mode(0o700)
             .create(&path)
             .unwrap();
-        for quota in [false, true] {
-            let mut store = if quota {
-                nativePolicyFile::openQuota(&path)
-            } else {
-                nativePolicyFile::open(&path)
-            }
-            .unwrap();
-            let (minimum, maximum) = if quota { (53, 9269) } else { (49, 5681) };
+        for (profile, minimum, maximum) in [(0, 49, 5681), (1, 53, 9269), (2, 73, 9289)] {
+            let mut store = match profile {
+                0 => nativePolicyFile::open(&path),
+                1 => nativePolicyFile::openQuota(&path),
+                _ => nativePolicyFile::openLedger(&path),
+            }.unwrap();
             for length in [minimum, maximum] {
                 store.replace(&vec![7; length]).unwrap();
                 assert_eq!(store.read().unwrap().len(), length);
