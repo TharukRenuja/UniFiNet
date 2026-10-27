@@ -54,6 +54,14 @@ class handoffChecks(unittest.TestCase):
         self.assertIn("windows::nativePipeTokenRestoresThreadAndRefusesExistingIdentity", runner.plan("windowsIpc", "Windows")[0])
         self.assertEqual(len(runner.plan("macosSdk", "Darwin")), 2)
 
+    def testVpnGroupIncludesPersonalVpnModelsWithoutNativeActions(self):
+        for host in ["Linux", "Windows", "Darwin"]:
+            command = runner.plan("vpn", host, False, True)[0]
+            self.assertIn("vpnControl,macosVpn", command)
+            self.assertIn("--lib", command)
+            for flag in ["--test", "--example", "--ignored", "--include-ignored"]:
+                self.assertNotIn(flag, command)
+
     def testPacketGroupNeverSelectsDriverExecution(self):
         for host in ["Linux", "Windows", "Darwin"]:
             for build in [False, True]:
