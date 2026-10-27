@@ -26,3 +26,7 @@ void checkServiceInventory(void) {
     if (services) CFRelease(services);
     if (preferences) CFRelease(preferences);
 }
+
+typedef Boolean (*pppStopApi)(SCNetworkConnectionRef, Boolean);
+_Static_assert(_Generic(&SCNetworkConnectionStop, pppStopApi: 1, default: 0), "PPP stop ABI");
+_Static_assert(kSCNetworkConnectionDisconnected == 0, "PPP current disconnected status");

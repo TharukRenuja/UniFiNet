@@ -182,6 +182,112 @@ mod native {
         remaining(deadline)?;
         Ok(result)
     }
+    #[cfg(feature = "vpnControl")]
+    #[allow(non_camel_case_types)]
+    pub(crate) struct pppStop {
+        connection: CFType,
+    }
+    #[cfg(feature = "vpnControl")]
+    impl pppStop {
+        pub(crate) fn status(&self, deadline: Instant) -> io::Result<i32> {
+            remaining(deadline)?;
+            let status = unsafe { SCNetworkConnectionGetStatus(self.connection.as_CFTypeRef()) };
+            if status == -1 {
+                return Err(failure());
+            }
+            remaining(deadline)?;
+            Ok(status)
+        }
+    }
+    #[cfg(feature = "vpnControl")]
+    fn prepareStop(
+        deadline: Instant,
+        target: &crate::control::vpn::macosPppTarget,
+    ) -> io::Result<pppStop> {
+        remaining(deadline)?;
+        let name = CFString::new("unifinet");
+        let preferences = owned(unsafe {
+            SCPreferencesCreate(ptr::null(), name.as_concrete_TypeRef(), ptr::null())
+        })?;
+        remaining(deadline)?;
+        let requestedId = CFString::new(&target.nativeServiceId);
+        let service = owned(
+            unsafe {
+                SCNetworkServiceCopy(
+                    preferences.as_CFTypeRef(),
+                    requestedId.as_concrete_TypeRef(),
+                )
+            }
+            .cast(),
+        )?;
+        if service.type_of() != unsafe { SCNetworkServiceGetTypeID() } {
+            return Err(invalid());
+        }
+        let interface = unsafe { SCNetworkServiceGetInterface(service.as_CFTypeRef()) };
+        if interface.is_null() {
+            return Err(failure());
+        }
+        let interface = unsafe { CFType::wrap_under_get_rule(interface) };
+        if interface.type_of() != unsafe { SCNetworkInterfaceGetTypeID() } {
+            return Err(invalid());
+        }
+        let mut budget = 384;
+        let (kind, _) = text(
+            unsafe { SCNetworkInterfaceGetInterfaceType(interface.as_CFTypeRef()) },
+            128,
+            &mut budget,
+        )?;
+        if kind != unsafe { CFString::wrap_under_get_rule(kSCNetworkInterfaceTypePPP) } {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Only configured PPP service stop is supported",
+            ));
+        }
+        let (serviceId, id) = text(
+            unsafe { SCNetworkServiceGetServiceID(service.as_CFTypeRef()) },
+            256,
+            &mut budget,
+        )?;
+        if id != target.nativeServiceId {
+            return Err(invalid());
+        }
+        remaining(deadline)?;
+        let connection = owned(unsafe {
+            SCNetworkConnectionCreateWithServiceID(
+                ptr::null(),
+                serviceId.as_concrete_TypeRef(),
+                None,
+                ptr::null_mut(),
+            )
+        })?;
+        if connection.type_of() != unsafe { SCNetworkConnectionGetTypeID() } {
+            return Err(invalid());
+        }
+        let ready = pppStop { connection };
+        ready.status(deadline)?;
+        Ok(ready)
+    }
+    #[cfg(feature = "vpnControl")]
+    pub(crate) fn beginStop(
+        deadline: Instant,
+        target: &crate::control::vpn::macosPppTarget,
+    ) -> io::Result<(pppStop, bool)> {
+        super::submitStop(
+            deadline,
+            || prepareStop(deadline, target),
+            |connection, force| {
+                if unsafe {
+                    SCNetworkConnectionStop(connection.connection.as_CFTypeRef(), u8::from(force))
+                } == 0
+                {
+                    Err(failure())
+                } else {
+                    Ok(())
+                }
+            },
+            target.forceDisconnect,
+        )
+    }
     #[cfg(test)]
     #[test]
     #[ignore = "explicit read-only native macOS PPP/IPSec service inventory"]
@@ -218,5 +324,124 @@ mod checks {
         for id in ["".into(), "id\n".into(), "a".repeat(257)] {
             assert!(record(id, "PPP".into(), true, Some(0)).is_err());
         }
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "vpnControl"))]
+pub(crate) use native::{beginStop, pppStop};
+#[cfg(feature = "vpnControl")]
+#[allow(non_camel_case_types)]
+fn submitStop<connectionType>(
+    deadline: std::time::Instant,
+    prepare: impl FnOnce() -> io::Result<connectionType>,
+    stop: impl FnOnce(&connectionType, bool) -> io::Result<()>,
+    force: bool,
+) -> io::Result<(connectionType, bool)> {
+    use crate::control::vpn::stopFailure;
+    crate::system::timeout::remaining(deadline)
+        .map_err(|error| stopFailure(deadline, error, false))?;
+    let connection = prepare().map_err(|error| stopFailure(deadline, error, false))?;
+    crate::system::timeout::remaining(deadline)
+        .map_err(|error| stopFailure(deadline, error, false))?;
+    stop(&connection, force).map_err(|error| stopFailure(deadline, error, true))?;
+    Ok((connection, std::time::Instant::now() >= deadline))
+}
+#[cfg(all(test, feature = "vpnControl"))]
+mod stopChecks {
+    use super::*;
+    use crate::{control::vpn::macosPppStopError, system::vpn::macosServiceQueryError};
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+    fn error() -> io::Error {
+        io::Error::other(macosServiceQueryError { nativeCode: 1003 })
+    }
+    #[test]
+    fn stopFailuresKeepPhaseNativeCodeAndExplicitForce() {
+        let end = Instant::now() + Duration::from_secs(2);
+        let failure = submitStop::<u8>(
+            end,
+            || Err(error()),
+            |_, _| panic!("Failed preparation must not stop"),
+            false,
+        )
+        .unwrap_err();
+        let detail = failure
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<macosPppStopError>()
+            .unwrap();
+        assert!(!detail.submissionAttempted);
+        assert_eq!(detail.nativeCode, Some(1003));
+        let failure = submitStop(
+            end,
+            || Ok(7),
+            |connection, force| {
+                assert_eq!(*connection, 7);
+                assert!(force);
+                Err(error())
+            },
+            true,
+        )
+        .unwrap_err();
+        let detail = failure
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<macosPppStopError>()
+            .unwrap();
+        assert!(detail.submissionAttempted);
+        assert!(!detail.nativeAcknowledged);
+        assert_eq!(detail.nativeCode, Some(1003));
+        let expired = crate::control::vpn::stopFailure(Instant::now(), error(), true);
+        assert_eq!(expired.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            expired
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<macosPppStopError>()
+                .unwrap()
+                .nativeCode,
+            Some(1003)
+        );
+        submitStop(
+            end,
+            || Ok(7),
+            |_, force| {
+                assert!(!force);
+                Ok(())
+            },
+            false,
+        )
+        .unwrap();
+    }
+    #[test]
+    fn lateAcceptedStopRetainsStatusResource() {
+        #[allow(non_camel_case_types)]
+        struct resource(Rc<Cell<bool>>);
+        impl Drop for resource {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+        let dropped = Rc::new(Cell::new(false));
+        let end = Instant::now() + Duration::from_secs(1);
+        let (retained, late) = submitStop(
+            end,
+            || Ok(resource(dropped.clone())),
+            |_, _| {
+                std::thread::sleep(
+                    end.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
+                );
+                Ok(())
+            },
+            false,
+        )
+        .unwrap();
+        assert!(late);
+        assert!(!dropped.get());
+        drop(retained);
+        assert!(dropped.get());
     }
 }

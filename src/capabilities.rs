@@ -35,6 +35,7 @@ pub enum nativeScope {
     windowsNetworkPackets,
     networkManagerActiveConnection,
     windowsRasConnection,
+    macosPppService,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct compiledCapability {
@@ -93,9 +94,11 @@ pub fn getCompiledCapability(operation: controlOperation) -> compiledCapability 
         ),
         vpnDeactivation => (
             cfg!(feature = "vpnControl"),
-            linux || windows,
+            linux || windows || mac,
             if windows {
                 nativeScope::windowsRasConnection
+            } else if mac {
+                nativeScope::macosPppService
             } else {
                 nativeScope::networkManagerActiveConnection
             },

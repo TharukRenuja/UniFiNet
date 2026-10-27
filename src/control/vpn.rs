@@ -182,7 +182,7 @@ fn deadline(timeout: Duration) -> io::Result<Instant> {
     Instant::now()
         .checked_add(timeout)
         .filter(|_| !timeout.is_zero())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid RAS deadline"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid VPN control deadline"))
 }
 /// Begin whole-connection RAS VPN hangup after two complete bounded identity enumerations.
 /// Both GUIDs must match exactly one VPN row and its native handle must remain unchanged.
@@ -263,25 +263,186 @@ mod rasChecks {
     }
 }
 
+/// Explicit configured PPP service; PPP is not necessarily VPN or NetworkExtension.
+#[derive(Clone, PartialEq, Eq)]
+pub struct macosPppTarget {
+    pub nativeServiceId: String,
+    /// Explicitly override other applications' connection interest; host must authorize this.
+    pub forceDisconnect: bool,
+}
+impl std::fmt::Debug for macosPppTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("macosPppTarget")
+            .field("forceDisconnect", &self.forceDisconnect)
+            .finish_non_exhaustive()
+    }
+}
+pub(crate) fn validatePpp(target: &macosPppTarget) -> io::Result<()> {
+    if target.nativeServiceId.is_empty()
+        || target.nativeServiceId.encode_utf16().count() > 256
+        || target.nativeServiceId.chars().any(char::is_control)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid explicit PPP service ID",
+        ));
+    }
+    Ok(())
+}
+/// SCError is a SystemConfiguration code, not an errno/Win32 code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct macosPppStopError {
+    pub submissionAttempted: bool,
+    pub nativeAcknowledged: bool,
+    pub nativeCode: Option<i32>,
+}
+impl std::fmt::Display for macosPppStopError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Native PPP stop failed or exceeded its deadline")
+    }
+}
+impl std::error::Error for macosPppStopError {}
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn stopFailure(deadline: Instant, error: io::Error, attempted: bool) -> io::Error {
+    let nativeCode = error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<crate::system::vpn::macosServiceQueryError>())
+        .map(|error| error.nativeCode);
+    io::Error::new(
+        if Instant::now() >= deadline {
+            io::ErrorKind::TimedOut
+        } else {
+            error.kind()
+        },
+        macosPppStopError {
+            submissionAttempted: attempted,
+            nativeAcknowledged: false,
+            nativeCode,
+        },
+    )
+}
+/// Retained status reference after an accepted asynchronous PPP stop.
+#[must_use = "Observe native PPP status; acceptance is not completed disconnection"]
+#[non_exhaustive]
+pub struct macosPppStop {
+    acknowledgementLate: bool,
+    #[cfg(target_os = "macos")]
+    native: crate::platform::macos::vpn::pppStop,
+}
+impl macosPppStop {
+    pub fn acknowledgementLate(&self) -> bool {
+        self.acknowledgementLate
+    }
+    /// Raw current SCNetworkConnectionStatus, preserving unknown values. Zero is currently
+    /// disconnected, not proof of this request's causality or permanent disconnection.
+    /// Native invalid-service status is an error; it never means disconnected.
+    pub fn nativeStatus(&self, timeout: Duration) -> io::Result<i32> {
+        let deadline = deadline(timeout)?;
+        #[cfg(target_os = "macos")]
+        {
+            self.native.status(deadline)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = deadline;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "PPP status unavailable",
+            ))
+        }
+    }
+}
+/// Request an explicit configured PPP service stop without preferences writes or secrets.
+/// Non-PPP services are rejected. forceDisconnect=false preserves native arbitration; true
+/// can disconnect other apps. Host authorization and serialized configuration writers required.
+/// Returns a retained status reference even for late acknowledgement. Drop releases only the
+/// reference, not an automatic stop/retry/rollback. No NetworkExtension/IPSec emulation.
+pub fn beginMacosPppStop(timeout: Duration, target: &macosPppTarget) -> io::Result<macosPppStop> {
+    let deadline = deadline(timeout)?;
+    validatePpp(target)?;
+    #[cfg(target_os = "macos")]
+    {
+        let (native, acknowledgementLate) =
+            crate::platform::macos::vpn::beginStop(deadline, target)?;
+        Ok(macosPppStop {
+            native,
+            acknowledgementLate,
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "macOS PPP control unavailable",
+        ))
+    }
+}
+#[cfg(test)]
+mod pppChecks {
+    use super::*;
+    #[test]
+    fn invalidPppTargetsFailBeforeNativeAndDebugRedactsId() {
+        let target = macosPppTarget {
+            nativeServiceId: "private-service-id".into(),
+            forceDisconnect: false,
+        };
+        validatePpp(&target).unwrap();
+        assert!(!format!("{target:?}").contains("private-service-id"));
+        for timeout in [Duration::ZERO, Duration::MAX] {
+            assert_eq!(
+                beginMacosPppStop(timeout, &target).err().unwrap().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        for id in ["".into(), "bad\0id".into(), "a".repeat(257)] {
+            let invalid = macosPppTarget {
+                nativeServiceId: id,
+                ..target.clone()
+            };
+            assert_eq!(
+                beginMacosPppStop(Duration::from_secs(1), &invalid)
+                    .err()
+                    .unwrap()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(
+            beginMacosPppStop(Duration::from_secs(1), &target)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+}
+
 /// Explicit provider target; no provider guessing, fallback or authorization is supplied.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum vpnDisconnectTarget {
     networkManager(networkManagerVpnTarget),
     windowsRas(windowsRasVpnTarget),
+    macosPpp(macosPppTarget),
 }
 /// Provider acknowledgement preserves native cleanup requirements, not a disconnected flag.
-#[must_use = "Handle pending VPN cleanup before process exit or connection reuse"]
+#[must_use = "Handle provider acknowledgement and pending cleanup requirements"]
 #[non_exhaustive]
 pub enum vpnDisconnectOutcome {
     /// Request accepted; observe provider state separately for teardown completion.
     networkManagerAcknowledged,
     /// Keep the process alive and poll the retained RAS teardown object.
     windowsRasPending(windowsRasDisconnect),
+    /// Accepted arbitrated PPP request; inspect retained current native status.
+    macosPppAccepted(macosPppStop),
 }
 /// Dispatch one explicit provider request without weakening its validation/errors/lifecycle.
 /// NetworkManager acknowledgement is not completed teardown; RAS returns pending cleanup,
-/// including late acknowledgement. Unsupported native providers never trigger a fallback.
+/// including late acknowledgement. PPP retains current native status/arbitration semantics.
+/// Unsupported native providers never trigger a fallback.
 pub fn beginVpnDisconnect(
     timeout: Duration,
     target: &vpnDisconnectTarget,
@@ -291,6 +452,9 @@ pub fn beginVpnDisconnect(
             .map(|()| vpnDisconnectOutcome::networkManagerAcknowledged),
         vpnDisconnectTarget::windowsRas(target) => beginWindowsRasVpnDisconnect(timeout, target)
             .map(vpnDisconnectOutcome::windowsRasPending),
+        vpnDisconnectTarget::macosPpp(target) => {
+            beginMacosPppStop(timeout, target).map(vpnDisconnectOutcome::macosPppAccepted)
+        }
     }
 }
 #[cfg(test)]
@@ -307,6 +471,10 @@ mod dispatchChecks {
                 nativeEntryGuid: "00000001-0002-0003-0404-040404040404".into(),
                 nativeCorrelationId: "00000005-0006-0007-0808-080808080808".into(),
             }),
+            vpnDisconnectTarget::macosPpp(macosPppTarget {
+                nativeServiceId: "private-service-id".into(),
+                forceDisconnect: false,
+            }),
         ];
         for target in targets {
             for timeout in [Duration::ZERO, Duration::MAX] {
@@ -318,6 +486,7 @@ mod dispatchChecks {
             let unsupported = match &target {
                 vpnDisconnectTarget::networkManager(_) => !cfg!(target_os = "linux"),
                 vpnDisconnectTarget::windowsRas(_) => !cfg!(windows),
+                vpnDisconnectTarget::macosPpp(_) => !cfg!(target_os = "macos"),
             };
             if unsupported {
                 assert_eq!(
@@ -329,7 +498,12 @@ mod dispatchChecks {
                 );
             }
             let debug = format!("{target:?}");
-            for private in [":1.23", "/ActiveConnection/7", "00000001-0002"] {
+            for private in [
+                ":1.23",
+                "/ActiveConnection/7",
+                "00000001-0002",
+                "private-service-id",
+            ] {
                 assert!(!debug.contains(private));
             }
         }
