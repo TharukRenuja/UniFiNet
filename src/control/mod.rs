@@ -2,7 +2,7 @@
 #![allow(non_snake_case, non_camel_case_types)]
 #[cfg(any(
     feature = "interfaceControl",
-    all(feature = "vpnControl", target_os = "linux"),
+    all(feature = "vpnControl", any(target_os = "linux", windows, test)),
     all(feature = "wifiControl", not(target_os = "macos")),
     all(feature = "dnsControl", not(target_os = "macos"))
 ))]
@@ -28,7 +28,7 @@ impl std::error::Error for networkChangeError {}
 
 #[cfg(any(
     feature = "interfaceControl",
-    all(feature = "vpnControl", target_os = "linux"),
+    all(feature = "vpnControl", any(target_os = "linux", windows, test)),
     all(feature = "wifiControl", not(target_os = "macos")),
     all(feature = "dnsControl", not(target_os = "macos"))
 ))]

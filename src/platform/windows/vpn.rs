@@ -1,4 +1,4 @@
-//! Bounded RAS enumeration; native handles are borrowed and never closed/hung up.
+//! Bounded RAS inventory and explicit pending VPN teardown; no dial or CloseHandle.
 #![allow(non_snake_case)]
 use crate::system::{
     timeout::remaining,
@@ -6,8 +6,8 @@ use crate::system::{
 };
 use std::{collections::HashSet, io, time::Instant};
 use windows_sys::{
-    core::GUID,
     Win32::NetworkManagement::Rras::{ERROR_BUFFER_TOO_SMALL, HRASCONN, RASCONNSTATUSW, RASCONNW},
+    core::GUID,
 };
 #[cfg(target_pointer_width = "64")]
 const _: () = {
@@ -162,3 +162,133 @@ pub(crate) fn read(deadline: Instant, maxRecords: usize) -> io::Result<windowsRa
 #[cfg(test)]
 #[path = "../../../tests/support/ras.rs"]
 mod checks;
+
+#[cfg(feature = "vpnControl")]
+fn selected(
+    rows: &[RASCONNW],
+    target: &crate::control::vpn::windowsRasVpnTarget,
+) -> io::Result<HRASCONN> {
+    let mut found = None;
+    for row in rows {
+        if guid(row.guidEntry)
+            .is_some_and(|value| value.eq_ignore_ascii_case(&target.nativeEntryGuid))
+            && guid(row.guidCorrelationId)
+                .is_some_and(|value| value.eq_ignore_ascii_case(&target.nativeCorrelationId))
+        {
+            if deviceType(row.szDeviceType)?.as_deref() != Some("vpn") || found.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "RAS target is ambiguous or not a VPN",
+                ));
+            }
+            found = Some(row.hrasconn);
+        }
+    }
+    found.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "RAS VPN target absent"))
+}
+#[cfg(feature = "vpnControl")]
+#[allow(non_camel_case_types)]
+pub(crate) struct pendingDisconnect {
+    handle: HRASCONN,
+    complete: bool,
+}
+#[cfg(feature = "vpnControl")]
+impl pendingDisconnect {
+    fn pollWith(
+        &mut self,
+        deadline: Instant,
+        mut status: impl FnMut(HRASCONN) -> u32,
+    ) -> io::Result<bool> {
+        remaining(deadline)?;
+        if self.complete {
+            return Ok(true);
+        }
+        let result = status(self.handle);
+        if result == windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE {
+            self.complete = true;
+        }
+        if result != 0 && !self.complete {
+            return Err(io::Error::from_raw_os_error(result as i32));
+        }
+        remaining(deadline)?;
+        Ok(self.complete)
+    }
+    #[cfg(windows)]
+    pub(crate) fn poll(&mut self, deadline: Instant) -> io::Result<bool> {
+        self.pollWith(deadline, statusCode)
+    }
+}
+#[cfg(feature = "vpnControl")]
+fn disconnectWith(
+    deadline: Instant,
+    target: &crate::control::vpn::windowsRasVpnTarget,
+    mut enumerateCall: impl FnMut(&mut [RASCONNW], &mut u32, &mut u32) -> u32,
+    mut status: impl FnMut(HRASCONN) -> u32,
+    hangup: impl FnOnce(HRASCONN) -> u32,
+) -> io::Result<(pendingDisconnect, bool)> {
+    crate::control::vpn::validateRas(target)?;
+    let preflight = (|| {
+        let handle = selected(&enumerate(deadline, &mut enumerateCall)?, target)?;
+        remaining(deadline)?;
+        let status = status(handle);
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        remaining(deadline)?;
+        if selected(&enumerate(deadline, &mut enumerateCall)?, target)? != handle {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "RAS target changed during preflight",
+            ));
+        }
+        Ok(handle)
+    })();
+    let handle = match preflight {
+        Ok(handle) => handle,
+        Err(error) => {
+            crate::control::finishChange(deadline, Err(error), false, false)?;
+            unreachable!()
+        }
+    };
+    crate::control::finishChange(deadline, Ok(()), false, false)?;
+    let result = hangup(handle);
+    if result != 0 {
+        crate::control::finishChange(
+            deadline,
+            Err(io::Error::from_raw_os_error(result as i32)),
+            true,
+            false,
+        )?;
+        unreachable!()
+    }
+    // Keep cleanup reachable even when the successful native call returned late.
+    Ok((
+        pendingDisconnect {
+            handle,
+            complete: false,
+        },
+        Instant::now() >= deadline,
+    ))
+}
+#[cfg(all(windows, feature = "vpnControl"))]
+fn statusCode(handle: HRASCONN) -> u32 {
+    let mut status = RASCONNSTATUSW::default();
+    status.dwSize = size_of::<RASCONNSTATUSW>() as u32;
+    unsafe {
+        windows_sys::Win32::NetworkManagement::Rras::RasGetConnectStatusW(handle, &mut status)
+    }
+}
+#[cfg(all(windows, feature = "vpnControl"))]
+pub(crate) fn disconnect(
+    deadline: Instant,
+    target: &crate::control::vpn::windowsRasVpnTarget,
+) -> io::Result<(pendingDisconnect, bool)> {
+    use windows_sys::Win32::NetworkManagement::Rras::{RasEnumConnectionsW, RasHangUpW};
+    disconnectWith(
+        deadline,
+        target,
+        |rows, bytes, count| unsafe { RasEnumConnectionsW(rows.as_mut_ptr(), bytes, count) },
+        statusCode,
+        |handle| unsafe { RasHangUpW(handle) },
+    )
+}

@@ -23,3 +23,9 @@ _Static_assert(offsetof(RASCONNW, guidCorrelationId) == 1372, "modern correlatio
 _Static_assert(sizeof(RASCONNSTATUSW) == 608, "modern RASCONNSTATUSW size");
 _Static_assert(offsetof(RASCONNSTATUSW, rasconnsubstate) == 604, "modern substate offset");
 #endif
+
+typedef DWORD (WINAPI *rasHangupApi)(HRASCONN);
+typedef DWORD (WINAPI *rasStatusApi)(HRASCONN, RASCONNSTATUSW *);
+_Static_assert(_Generic(&RasHangUpW, rasHangupApi: 1, default: 0), "RAS hangup ABI");
+_Static_assert(_Generic(&RasGetConnectStatusW, rasStatusApi: 1, default: 0), "RAS status ABI");
+_Static_assert(ERROR_INVALID_HANDLE == 6, "RAS completion sentinel");

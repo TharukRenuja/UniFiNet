@@ -223,14 +223,151 @@ fn nativeRasInventory() {
         crate::system::vpn::listWindowsRasConnections(Duration::from_secs(5), 128).unwrap();
     assert!(snapshot.connections.len() <= 128);
     for record in &snapshot.connections {
-        assert!(record
-            .nativeDeviceType
-            .as_ref()
-            .is_none_or(|value| value.encode_utf16().count() <= 16));
+        assert!(
+            record
+                .nativeDeviceType
+                .as_ref()
+                .is_none_or(|value| value.encode_utf16().count() <= 16)
+        );
     }
     println!(
         "native RAS records={} truncated={}",
         snapshot.connections.len(),
         snapshot.truncated
     );
+}
+
+#[cfg(feature = "vpnControl")]
+fn target() -> crate::control::vpn::windowsRasVpnTarget {
+    let row = row(1);
+    crate::control::vpn::windowsRasVpnTarget {
+        nativeEntryGuid: guid(row.guidEntry).unwrap(),
+        nativeCorrelationId: guid(row.guidCorrelationId).unwrap(),
+    }
+}
+#[cfg(feature = "vpnControl")]
+#[test]
+fn disconnectSelectionAndCompletionNeverGuessOrRetry() {
+    use std::cell::Cell;
+    let target = target();
+    assert_eq!(selected(&[row(1)], &target).unwrap() as usize, 1);
+    assert!(selected(&[], &target).is_err());
+    assert!(selected(&[row(1), row(2)], &target).is_err());
+    let mut nonVpn = row(1);
+    nonVpn.szDeviceType[0] = b'x' as u16;
+    assert!(selected(&[nonVpn], &target).is_err());
+    let mut wrong = row(1);
+    wrong.guidCorrelationId.data1 += 1;
+    assert!(selected(&[wrong], &target).is_err());
+    let hangups = Cell::new(0);
+    let (mut pending, late) = disconnectWith(
+        deadline(),
+        &target,
+        |rows, bytes, count| {
+            rows[0] = row(1);
+            *bytes = size_of::<RASCONNW>() as u32;
+            *count = 1;
+            0
+        },
+        |_| 0,
+        |handle| {
+            assert_eq!(handle as usize, 1);
+            hangups.set(hangups.get() + 1);
+            0
+        },
+    )
+    .unwrap();
+    assert!(!late);
+    assert!(!pending.pollWith(deadline(), |_| 0).unwrap());
+    assert_eq!(
+        pending
+            .pollWith(deadline(), |_| 5)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(5)
+    );
+    assert!(pending.pollWith(deadline(), |_| 6).unwrap());
+    assert!(
+        pending
+            .pollWith(deadline(), |_| panic!(
+                "Completed handle must never be queried again"
+            ))
+            .unwrap()
+    );
+    assert_eq!(hangups.get(), 1);
+}
+#[cfg(feature = "vpnControl")]
+#[test]
+fn changedRasHandleAndNativeErrorsRetainSubmissionPhase() {
+    use crate::control::networkChangeError;
+    let mut enumerations = 0;
+    let error = disconnectWith(
+        deadline(),
+        &target(),
+        |rows, bytes, count| {
+            enumerations += 1;
+            rows[0] = row(enumerations);
+            *bytes = size_of::<RASCONNW>() as u32;
+            *count = 1;
+            0
+        },
+        |_| 0,
+        |_| panic!("Changed target must not be submitted"),
+    )
+    .err()
+    .unwrap();
+    let detail = error
+        .get_ref()
+        .unwrap()
+        .downcast_ref::<networkChangeError>()
+        .unwrap();
+    assert!(!detail.submissionAttempted);
+    let error = disconnectWith(
+        deadline(),
+        &target(),
+        |rows, bytes, count| {
+            rows[0] = row(1);
+            *bytes = size_of::<RASCONNW>() as u32;
+            *count = 1;
+            0
+        },
+        |_| 0,
+        |_| 5,
+    )
+    .err()
+    .unwrap();
+    let detail = error
+        .get_ref()
+        .unwrap()
+        .downcast_ref::<networkChangeError>()
+        .unwrap();
+    assert!(detail.submissionAttempted);
+    assert!(!detail.nativeAcknowledged);
+    assert_eq!(detail.nativeOsError, Some(5));
+}
+#[cfg(feature = "vpnControl")]
+#[test]
+fn lateHangupAcknowledgementKeepsCleanupReachable() {
+    let end = Instant::now() + Duration::from_secs(1);
+    let (mut pending, late) = disconnectWith(
+        end,
+        &target(),
+        |rows, bytes, count| {
+            rows[0] = row(1);
+            *bytes = size_of::<RASCONNW>() as u32;
+            *count = 1;
+            0
+        },
+        |_| 0,
+        |_| {
+            std::thread::sleep(
+                end.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
+            );
+            0
+        },
+    )
+    .unwrap();
+    assert!(late);
+    assert!(!pending.complete);
+    assert!(pending.pollWith(deadline(), |_| 6).unwrap());
 }

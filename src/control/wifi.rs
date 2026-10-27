@@ -103,16 +103,7 @@ pub struct windowsProfileRequest {
 pub struct windowsProfileReceipt {
     pub nativeInterfaceGuid: String,
 }
-fn validWindowsGuid(value: &str) -> bool {
-    value.len() == 36
-        && value.bytes().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
-}
+use super::manager::validGuid as validWindowsGuid;
 pub(crate) fn validateWindows(request: &windowsProfileRequest) -> io::Result<()> {
     if !validWindowsGuid(&request.nativeInterfaceGuid)
         || request.profileName.is_empty()

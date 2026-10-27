@@ -14,3 +14,13 @@ pub(crate) fn validOwner(value: &str) -> bool {
     });
     owner
 }
+pub(crate) fn validGuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}

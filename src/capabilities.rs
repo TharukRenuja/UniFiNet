@@ -34,6 +34,7 @@ pub enum nativeScope {
     unavailable,
     windowsNetworkPackets,
     networkManagerActiveConnection,
+    windowsRasConnection,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct compiledCapability {
@@ -92,8 +93,12 @@ pub fn getCompiledCapability(operation: controlOperation) -> compiledCapability 
         ),
         vpnDeactivation => (
             cfg!(feature = "vpnControl"),
-            linux,
-            nativeScope::networkManagerActiveConnection,
+            linux || windows,
+            if windows {
+                nativeScope::windowsRasConnection
+            } else {
+                nativeScope::networkManagerActiveConnection
+            },
         ),
         packetDriverQuota => (
             cfg!(feature = "windowsPacket"),

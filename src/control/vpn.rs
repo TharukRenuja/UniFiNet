@@ -117,3 +117,148 @@ mod checks {
         );
     }
 }
+
+/// Whole RAS VPN connection selector, not a capability or exclusive lifetime handle.
+#[derive(Clone, PartialEq, Eq)]
+pub struct windowsRasVpnTarget {
+    pub nativeEntryGuid: String,
+    pub nativeCorrelationId: String,
+}
+impl std::fmt::Debug for windowsRasVpnTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("windowsRasVpnTarget")
+            .finish_non_exhaustive()
+    }
+}
+pub(crate) fn validateRas(target: &windowsRasVpnTarget) -> io::Result<()> {
+    for value in [&target.nativeEntryGuid, &target.nativeCorrelationId] {
+        if !super::manager::validGuid(value)
+            || !value
+                .bytes()
+                .any(|byte| byte.is_ascii_hexdigit() && byte != b'0')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "RAS target requires nonzero explicit GUIDs",
+            ));
+        }
+    }
+    Ok(())
+}
+/// Acknowledged RAS hangup still requiring completion checks before process exit/reuse.
+/// Drop neither waits nor reissues hangup. The host must supervise pending teardown.
+#[must_use = "Poll RAS teardown completion before process exit or connection reuse"]
+#[non_exhaustive]
+pub struct windowsRasDisconnect {
+    acknowledgementLate: bool,
+    #[cfg(windows)]
+    native: crate::platform::windows::vpn::pendingDisconnect,
+}
+impl windowsRasDisconnect {
+    /// Native acknowledgement arrived beyond the requested begin deadline. Cleanup remains due.
+    pub fn acknowledgementLate(&self) -> bool {
+        self.acknowledgementLate
+    }
+    /// One read-only native status check. Only ERROR_INVALID_HANDLE proves teardown completion.
+    /// Other errors retain uncertainty; timeout does not undo hangup. Completed reads stay true.
+    pub fn isComplete(&mut self, timeout: Duration) -> io::Result<bool> {
+        let deadline = deadline(timeout)?;
+        #[cfg(windows)]
+        {
+            self.native.poll(deadline)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = deadline;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "RAS completion unavailable",
+            ))
+        }
+    }
+}
+fn deadline(timeout: Duration) -> io::Result<Instant> {
+    Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid RAS deadline"))
+}
+/// Begin whole-connection RAS VPN hangup after two complete bounded identity enumerations.
+/// Both GUIDs must match exactly one VPN row and its native handle must remain unchanged.
+/// Requires host authorization and serialized native writers; races/reuse remain possible.
+/// Success is pending cleanup, including when acknowledgementLate is true: keep the process
+/// alive and poll isComplete before reuse/exit. Never treat Drop as cleanup acknowledgement.
+/// No CloseHandle, dial, credentials, subentry-only request, automatic retry or elevation.
+pub fn beginWindowsRasVpnDisconnect(
+    timeout: Duration,
+    target: &windowsRasVpnTarget,
+) -> io::Result<windowsRasDisconnect> {
+    let deadline = deadline(timeout)?;
+    validateRas(target)?;
+    #[cfg(windows)]
+    {
+        let (native, acknowledgementLate) =
+            crate::platform::windows::vpn::disconnect(deadline, target)?;
+        Ok(windowsRasDisconnect {
+            native,
+            acknowledgementLate,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows RAS VPN control unavailable",
+        ))
+    }
+}
+#[cfg(test)]
+mod rasChecks {
+    use super::*;
+    #[test]
+    fn malformedAndZeroRasIdsNeverReachNative() {
+        let target = windowsRasVpnTarget {
+            nativeEntryGuid: "00000001-0002-0003-0404-040404040404".into(),
+            nativeCorrelationId: "00000005-0006-0007-0808-080808080808".into(),
+        };
+        validateRas(&target).unwrap();
+        assert!(!format!("{target:?}").contains("00000001"));
+        for value in [
+            "",
+            "00000000-0000-0000-0000-000000000000",
+            "invalid",
+            "00000005-0006-0007-0808-08080808080z",
+        ] {
+            let invalid = windowsRasVpnTarget {
+                nativeCorrelationId: value.into(),
+                ..target.clone()
+            };
+            assert_eq!(
+                beginWindowsRasVpnDisconnect(Duration::from_secs(1), &invalid)
+                    .err()
+                    .unwrap()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        for timeout in [Duration::ZERO, Duration::MAX] {
+            assert_eq!(
+                beginWindowsRasVpnDisconnect(timeout, &target)
+                    .err()
+                    .unwrap()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        #[cfg(not(windows))]
+        assert_eq!(
+            beginWindowsRasVpnDisconnect(Duration::from_secs(1), &target)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+}
