@@ -722,6 +722,43 @@ mod checks {
         assert_eq!(std::fs::read(directory.0.join("policy")).unwrap(), original);
     }
     #[test]
+    fn nativeReservationLedgerUsesPrivateAclAndSurvivesReopen() {
+        use crate::control::{
+            firewall::{endpointBlock, endpointQuota},
+            ledgerStorage::openLedgerFile,
+            quotaLedger::quotaLedger,
+            quotaRecovery::{commitQuotaReservation, recoverQuotaLedger},
+        };
+        let descriptor = privateDescriptor(&currentPrincipal().unwrap()).unwrap();
+        let committedDirectory = fixture::new(&descriptor);
+        let stagedDirectory = fixture::new(&descriptor);
+        let mut committed = openLedgerFile(&committedDirectory.0).unwrap();
+        let mut staged = openLedgerFile(&stagedDirectory.0).unwrap();
+        assert_eq!(openLedgerFile(&committedDirectory.0).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        let epoch = [9;16];
+        let key = [31;32];
+        let ledger = quotaLedger::new(epoch,1,&[endpointQuota {
+            endpoint: endpointBlock { address: "127.0.0.1".parse().unwrap(), port: 443, protocol: crate::system::socketProtocol::tcp },
+            budgetBytes: 100,
+        }]).unwrap();
+        committed.replace(&ledger,&key,b"committed").unwrap();
+        let authority = std::cell::Cell::new(1);
+        let granted = std::cell::Cell::new(false);
+        commitQuotaReservation(&mut committed,&mut staged,1,&epoch,0,40,&key,b"committed",b"staged",
+            |expected,next| { assert_eq!(authority.get(),expected); authority.set(next); Ok(()) },
+            |lease| { assert_eq!(authority.get(),2); assert_eq!(lease.rows()[0].allowanceBytes(),40); granted.set(true); Ok(()) }
+        ).unwrap();
+        assert!(granted.get());
+        drop(committed);
+        drop(staged);
+        let committed = openLedgerFile(&committedDirectory.0).unwrap();
+        let staged = openLedgerFile(&stagedDirectory.0).unwrap();
+        let recovered = recoverQuotaLedger(&committed,&staged,authority.get(),&epoch,&key,b"committed",b"staged").unwrap();
+        assert_eq!(recovered.rows()[0].reservedBytes(),40);
+        assert!(committed.read(&[32;32],b"committed").is_err());
+        assert!(recoverQuotaLedger(&committed,&staged,1,&epoch,&key,b"committed",b"staged").is_err());
+    }
+    #[test]
     fn nativeUnprotectedAndForeignAclRejected() {
         for text in ["D:(A;;FA;;;WD)", "D:P(A;;FA;;;WD)", "D:NO_ACCESS_CONTROL"] {
             let descriptor =
