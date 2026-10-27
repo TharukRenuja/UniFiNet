@@ -242,27 +242,31 @@ fn recoveryRequiresExactAnchorEpochAndAuthenticatedStaleRecords() {
         assert!(files.recover(revision).is_err());
     }
     for wanted in [[0; 16], [8; 16]] {
-        assert!(recoverQuotaLedger(
+        assert!(
+            recoverQuotaLedger(
+                &files.committed,
+                &files.staged,
+                1,
+                &wanted,
+                &key,
+                b"committed",
+                b"staged"
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        recoverQuotaLedger(
             &files.committed,
             &files.staged,
             1,
-            &wanted,
+            &epoch,
             &key,
-            b"committed",
-            b"staged"
+            b"same",
+            b"same"
         )
-        .is_err());
-    }
-    assert!(recoverQuotaLedger(
-        &files.committed,
-        &files.staged,
-        1,
-        &epoch,
-        &key,
-        b"same",
-        b"same"
-    )
-    .is_err());
+        .is_err()
+    );
     let (reserved, _) = initial().reserve(0, 20).unwrap();
     files.staged.replace(&reserved, &key, b"staged").unwrap();
     assert_eq!(files.recover(1).unwrap().revision(), 1);
@@ -280,4 +284,50 @@ fn recoveryRequiresExactAnchorEpochAndAuthenticatedStaleRecords() {
     bytes[20] ^= 1;
     fs::write(file, bytes).unwrap();
     assert!(files.recover(2).is_err());
+}
+
+#[test]
+fn changedAnchorDeniesGrantAndLeavesCommittedLedgerUnchanged() {
+    let mut files = fixture::new();
+    files.seed();
+    let authority = Cell::new(3);
+    let granted = Cell::new(false);
+    let error = commitQuotaReservation(
+        &mut files.committed,
+        &mut files.staged,
+        1,
+        &epoch,
+        0,
+        40,
+        &key,
+        b"committed",
+        b"staged",
+        |expected, next| {
+            if authority.get() != expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "trusted authority changed",
+                ));
+            }
+            authority.set(next);
+            Ok(())
+        },
+        |_| {
+            granted.set(true);
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.phase, quotaRecoveryPhase::anchor);
+    assert_eq!(error.error.kind(), io::ErrorKind::WouldBlock);
+    assert!(!granted.get());
+    assert_eq!(authority.get(), 3);
+    let committed = files.committed.read(&key, b"committed").unwrap();
+    assert_eq!(committed.revision(), 1);
+    assert_eq!(committed.rows()[0].reservedBytes(), 0);
+    assert_eq!(
+        files.staged.read(&key, b"staged").unwrap().rows()[0].reservedBytes(),
+        40
+    );
+    assert!(files.recover(authority.get()).is_err());
 }
