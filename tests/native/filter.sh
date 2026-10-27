@@ -11,6 +11,7 @@ if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; th
 fi
 xcrun --sdk macosx swiftc -typecheck tests/native/filter.swift
 xcrun --sdk macosx clang -fsyntax-only -fmodules -mmacosx-version-min=10.15 tests/native/filter.m
-cargo check --locked --features macosFilter,trafficObserve --lib
-cargo test --locked --features macosFilter,trafficObserve --lib --test flows --test traffic "$@"
+xcrun --sdk macosx clang -fsyntax-only -fblocks -fmodules -mmacosx-version-min=10.15 tests/native/packet-abi.m
+cargo check --locked --features macosPacket,trafficObserve --lib
+cargo test --locked --features macosPacket,trafficObserve --lib --test flows --test packet-quota --test traffic "$@"
 cargo run --locked --offline --features macosFilter --example flows

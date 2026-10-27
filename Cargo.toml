@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [features]
+packetQuota = ["firewall", "packetInfo"]
+macosPacket = ["macosFilter", "packetQuota"]
 topology = ["dep:libc", "dep:windows-sys"]
 policyKeychain = ["policySeal", "dep:security-framework-sys", "dep:core-foundation"]
 policySecret = ["policySeal", "dep:zbus", "dep:async-io", "dep:futures-util"]

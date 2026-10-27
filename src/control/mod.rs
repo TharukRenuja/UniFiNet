@@ -145,3 +145,12 @@ pub mod secret;
 
 #[cfg(feature = "policyKeychain")]
 pub mod keychain;
+
+#[cfg(feature = "packetQuota")]
+#[path = "packet-quota.rs"]
+pub mod packetQuota;
+
+#[cfg(all(feature = "macosPacket", target_os = "macos"))]
+pub use crate::platform::macos::packetProvider::{
+    macosPacketController, registerMacosPacketProvider, startMacosPacketExtension,
+};

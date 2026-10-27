@@ -121,3 +121,38 @@ pub(crate) mod keychain;
 
 #[cfg(feature = "topology")]
 pub(crate) mod topology;
+
+#[cfg(feature = "macosFilter")]
+#[allow(non_upper_case_globals)]
+static filterProviderMode: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(feature = "macosFilter")]
+#[allow(non_snake_case)]
+fn claimFilterProviderMode(mode: u8) -> std::io::Result<()> {
+    filterProviderMode
+        .compare_exchange(
+            0,
+            mode,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .map(|_| ())
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "A filter provider mode is already registered in this process",
+            )
+        })
+}
+#[cfg(feature = "macosFilter")]
+#[allow(non_snake_case)]
+fn claimSocketProviderMode() -> std::io::Result<()> {
+    claimFilterProviderMode(1)
+}
+#[cfg(feature = "macosPacket")]
+#[allow(non_snake_case)]
+fn claimPacketProviderMode() -> std::io::Result<()> {
+    claimFilterProviderMode(2)
+}
+#[cfg(feature = "macosPacket")]
+#[path = "packet-provider.rs"]
+pub(crate) mod packetProvider;

@@ -54,7 +54,7 @@ Paths below are under `tests/native/`. `.sh` scripts use `sh`; `.ps1` scripts us
 | `process-list.sh`, `process-list.ps1`, `process-tcp.sh`, `tcp-connections.sh` | Read-only inventory and own process/child/loopback measurement. Last two require Linux. Process-list includes bounded socket batches. No elevation or process termination outside owned fixtures. |
 | `tcp-info.sh`, `tcp-info.ps1` | Native C layout syntax checks plus loopback queries. Apple SDK/POSIX C compiler or Windows SDK Developer PowerShell. |
 | `dns.sh`, `dns.ps1`, `address.ps1` | Native dictionary/field construction only; no DNS/address setter. |
-| `filter.sh`, `xpc.sh` | macOS SDK/build/setup fixtures. No extension/service activation. `filter.m`, `filter.swift`, `xpc.m`, `xpc.swift` are helper sources, not installers. |
+| `filter.sh`, `xpc.sh` | macOS SDK/build/setup fixtures. No extension/service activation. `filter.m`, `filter.swift`, `packet-abi.m`, `xpc.m`, `xpc.swift` are helper sources, not installers. |
 | `signed.py`, `xpc.rs` | macOS explicit signed synthetic Mach-service proof and its ignored test roles; keychain approval possible. Exact job/process/Rust-state cleanup checked; private retained assets on unresolved cleanup. |
 | `kinds.sh`, `kinds.ps1`, `vpn.sh`, `ras.ps1` | Native read-only type or configured-service inventory. Mac scripts require SDK where specified. No VPN dial/hangup or link change. Results can expose local configuration; keep logs local. |
 | `wifi.sh`, `connection.sh`, `connection.ps1` | Mac exact cached-selection fixture, Mac already-built/signed read-only observer for an explicit interface, Windows explicit-interface callback/observation. No active scan/connect/disconnect. `wifi.entitlements` is signing input, not permission approval. |

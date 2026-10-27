@@ -1643,3 +1643,21 @@ With `policySeal`, `quotaCheckpoint::seal/openSealed` uses authenticated AES-256
 With `policyStore`, `control::quotaStorage::openQuotaFile` opens a separate existing private directory. `replace` encrypts evidence and publishes it through the existing protected native file layer. `read(key,binding,trustedRevision)` requires an exact independently trusted nonzero revision and preserves gap evidence. The same directory cannot host simultaneous flow/quota writers: both retain the same lock/pending/policy filenames. Flow files keep their original49..5681-byte bounds; quota files accept53..9269-byte encrypted records. Filesystem permissions, link checks, credential checks, writer locking and ambiguous-write error rules match private flow storage. Windows directory/power-loss durability remains unproven.
 
 This store creates no directories, saves no key, advances no trusted anchor and installs no native quota. Replacement does not enforce same-revision counter monotonicity; the host must authorize/serialize checkpoint revisions and accounting epochs. An authenticated stale or discontinuous snapshot must never grant a new allowance automatically. Native Windows/macOS permission and crash behavior still require qualification.
+
+
+## Packet quota accounting
+
+Enable `packetQuota` for `control::packetQuota::packetQuotaState`, a synchronized process-local budget state for complete raw IPv4/IPv6 packets. Publish an authorized nonzero revision and up to 256 unique TCP/UDP destination quotas. Concurrent `decide(Some(flowDirection::outbound), bytes)` calls reserve the entire IP packet only when sufficient allowance remains; exact equality passes. Inbound and unselected valid packets do not consume allowance. Usage describes reserved IP bytes, not payload, successful delivery, dropped attempts or physical wire bytes.
+
+Inactive state, unknown direction, malformed or unsupported records and fragments drop. Packet records must contain exactly the declared IP length. TCP/UDP and matching-family ICMP are supported; checksums are not verified. This conservative behavior also rejects unsupported inbound traffic. The state retains no packet contents. Empty published quotas permit supported valid packets; `stop` or `revoke` invalidates allowance instead. Repeated/stale publication cannot reset consumption, and a stopped state requires a newer authorized revision.
+
+This component alone installs no filter. Recreating its process loses the revision barrier: the host must establish trusted restart authority and accounting continuity before authorizing fresh budgets. It does not automatically resume from quota evidence files or make Linux and Apple packet counters equivalent.
+
+
+## macOS packet provider
+
+With `macosPacket` on macOS, `control::registerMacosPacketProvider(revision, quotas)` registers `unifinetPacketQuotaProvider`, a separate `NEFilterPacketProvider` subclass. Call `startMacosPacketExtension` once on the main thread, then keep the native run loop alive. The returned controller supports authorized publication, revocation and usage snapshots. Socket and packet provider modes cannot both register in one process.
+
+The host must supply a correctly signed, entitled system-extension bundle with the `NEProviderClasses` filter-packet entry and explicitly approved packet-filter configuration. Registration performs no installation, preference change, activation or approval. The existing socket-filter preference API deliberately rejects packet configurations; it cannot configure this provider. Managed packet preference delivery remains pending. Do not deploy this source-only integration as a finished product before the SDK and signed native lifecycle gates pass.
+
+The callback borrows packet memory only during the call and returns Allow or Drop. It does not retain payload, schedule delayed packets or attribute packets to processes. Retired callbacks cannot debit a replacement provider's budgets. Native stop invalidates allowance; startup after that requires an explicitly newer publication to allow traffic. A process restart still needs independently trusted authority and continuity; the provider does not recover a fresh budget automatically. Fail-closed callback behavior applies while the provider receives packets, not an OS-wide guarantee after extension termination.

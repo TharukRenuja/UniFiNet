@@ -537,6 +537,7 @@ mod native {
                 "Register filter on the main thread",
             )
         })?;
+        super::super::claimSocketProviderMode()?;
         controller
             .set(macosFilterController {
                 state: Mutex::new(state),
