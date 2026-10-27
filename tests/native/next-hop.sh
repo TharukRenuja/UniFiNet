@@ -7,7 +7,7 @@ set -eu
 case "$1" in /*) ;; *) exit 2;; esac
 [ -x "$1" ] || exit 2
 fixture=${2:-isolatedNextHopRouteControl}
-case "$fixture" in isolatedNextHopRouteControl|isolatedNextHopGroupControl) ;; *) exit 2;; esac
+case "$fixture" in isolatedNextHopRouteControl|isolatedNextHopGroupControl|isolatedResilientNextHopGroupControl) ;; *) exit 2;; esac
 listing=$("$1" --list --ignored --exact "$fixture")
 printf '%s\n' "$listing" | grep -Fxq "$fixture: test" || exit 2
 unifinetNextHopOriginalNet=$(readlink /proc/self/ns/net)

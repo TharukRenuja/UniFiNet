@@ -348,12 +348,33 @@ fn invalidGroupsNeverReachNativeControl() {
 #[test]
 #[ignore = "Explicit mapped-user fresh network namespace only"]
 fn isolatedNextHopGroupControl() {
+    runGroupProof(None);
+}
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "Explicit mapped-user fresh network namespace only"]
+fn isolatedResilientNextHopGroupControl() {
+    runGroupProof(Some(unifinet::control::routes::resilientNextHopOptions {
+        bucketCount: 63,
+        idleTimerClockTicks: 100,
+        unbalancedTimerClockTicks: 200,
+    }));
+}
+#[cfg(target_os = "linux")]
+fn runGroupProof(options: Option<unifinet::control::routes::resilientNextHopOptions>) {
     use unifinet::{
         control::routes::{changeNextHopGroup, nextHopGroupMember, nextHopGroupSpec},
         system::{addressFamily, nexthops::listNextHopObjects},
     };
     requireIsolatedNamespace();
     let timeout = Duration::from_secs(2);
+    let changeGroup = |spec: &nextHopGroupSpec, action| {
+        if let Some(options) = options.as_ref() {
+            unifinet::control::routes::changeResilientNextHopGroup(timeout, spec, options, action)
+        } else {
+            changeNextHopGroup(timeout, spec, action)
+        }
+    };
     let before = listNextHopObjects(timeout, 16384).unwrap();
     assert!(!before.truncated && before.records.is_empty());
     for ipv6 in [false, true] {
@@ -392,8 +413,8 @@ fn isolatedNextHopGroupControl() {
                 },
             ],
         };
-        changeNextHopGroup(timeout, &spec, routeAction::add).unwrap();
-        assert!(changeNextHopGroup(timeout, &spec, routeAction::add).is_err());
+        changeGroup(&spec, routeAction::add).unwrap();
+        assert!(changeGroup(&spec, routeAction::add).is_err());
         let error = changeNextHopObject(timeout, &objects[0], routeAction::delete).unwrap_err();
         let phase = error
             .get_ref()
@@ -402,7 +423,7 @@ fn isolatedNextHopGroupControl() {
         assert!(!phase.submissionAttempted);
         let mut wrong = spec.clone();
         wrong.members[1].weight = 1;
-        let error = changeNextHopGroup(timeout, &wrong, routeAction::delete).unwrap_err();
+        let error = changeGroup(&wrong, routeAction::delete).unwrap_err();
         let phase = error
             .get_ref()
             .and_then(|value| value.downcast_ref::<unifinet::control::networkChangeError>())
@@ -411,18 +432,64 @@ fn isolatedNextHopGroupControl() {
         let mut route = fixture(ipv6);
         route.nextHopId = spec.id;
         changeNextHopRoute(timeout, &route, routeAction::add).unwrap();
-        let error = changeNextHopGroup(timeout, &spec, routeAction::delete).unwrap_err();
+        let error = changeGroup(&spec, routeAction::delete).unwrap_err();
         let phase = error
             .get_ref()
             .and_then(|value| value.downcast_ref::<unifinet::control::networkChangeError>())
             .unwrap();
         assert!(!phase.submissionAttempted);
         changeNextHopRoute(timeout, &route, routeAction::delete).unwrap();
-        changeNextHopGroup(timeout, &spec, routeAction::delete).unwrap();
+        changeGroup(&spec, routeAction::delete).unwrap();
         for object in &objects {
             changeNextHopObject(timeout, object, routeAction::delete).unwrap();
         }
     }
     let after = listNextHopObjects(timeout, 16384).unwrap();
     assert!(!after.truncated && after.records.is_empty());
+}
+
+#[test]
+fn resilientOptionsAreValidatedBeforeNativeWork() {
+    use unifinet::control::routes::{
+        changeResilientNextHopGroup, nextHopGroupMember, nextHopGroupSpec, resilientNextHopOptions,
+    };
+    let spec = nextHopGroupSpec {
+        id: 42,
+        members: vec![nextHopGroupMember { id: 41, weight: 1 }],
+    };
+    let mut options = resilientNextHopOptions {
+        bucketCount: 0,
+        idleTimerClockTicks: 0,
+        unbalancedTimerClockTicks: 0,
+    };
+    assert_eq!(
+        changeResilientNextHopGroup(Duration::from_secs(1), &spec, &options, routeAction::add)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    options.bucketCount = 63;
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            changeResilientNextHopGroup(timeout, &spec, &options, routeAction::add)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    let mut invalid = spec.clone();
+    invalid.members[0].id = 42;
+    assert_eq!(
+        changeResilientNextHopGroup(Duration::from_secs(1), &invalid, &options, routeAction::add)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        changeResilientNextHopGroup(Duration::from_secs(1), &spec, &options, routeAction::add)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
 }

@@ -345,6 +345,19 @@ pub fn changeNextHopGroup(
         .checked_add(timeout)
         .filter(|_| !timeout.is_zero())
         .ok_or_else(invalid)?;
+    validateGroup(spec)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::groups::change(deadline, spec, action)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (deadline, action);
+        Err(unsupported())
+    }
+}
+
+fn validateGroup(spec: &nextHopGroupSpec) -> io::Result<()> {
     if spec.id == 0 || spec.members.is_empty() || spec.members.len() > 4096 {
         return Err(invalid());
     }
@@ -354,9 +367,40 @@ pub fn changeNextHopGroup(
             return Err(invalid());
         }
     }
+    Ok(())
+}
+
+/// Linux resilient-group parameters in native clock_t units, not milliseconds or kernel jiffies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct resilientNextHopOptions {
+    pub bucketCount: u16,
+    pub idleTimerClockTicks: u32,
+    /// Zero permits indefinite imbalance while buckets remain busy.
+    pub unbalancedTimerClockTicks: u32,
+}
+/// Exclusive static resilient-group create or exact unreferenced delete.
+/// Shares member, ownership/race, readback and error-phase rules with changeNextHopGroup.
+/// Bucket count must be nonzero; all timer values are explicit native units. No clock-rate
+/// conversion, bucket migration, live update, hardware-offload or forwarding-ratio guarantee.
+/// Native normalization/rounding can fail readback AFTER acknowledgement; no rollback/retry.
+/// Dynamic unbalanced time is observation only, never compared as configuration.
+pub fn changeResilientNextHopGroup(
+    timeout: Duration,
+    spec: &nextHopGroupSpec,
+    options: &resilientNextHopOptions,
+    action: routeAction,
+) -> io::Result<()> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(invalid)?;
+    validateGroup(spec)?;
+    if options.bucketCount == 0 {
+        return Err(invalid());
+    }
     #[cfg(target_os = "linux")]
     {
-        crate::platform::linux::groups::change(deadline, spec, action)
+        crate::platform::linux::groups::changeResilient(deadline, spec, options, action)
     }
     #[cfg(not(target_os = "linux"))]
     {
