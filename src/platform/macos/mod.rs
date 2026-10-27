@@ -164,3 +164,7 @@ pub(crate) mod packetPolicy;
 #[cfg(feature = "macosPacket")]
 #[path = "packet-state.rs"]
 pub(crate) mod packetState;
+
+#[cfg(feature = "macosPacket")]
+#[path = "packet-delay.rs"]
+pub(crate) mod packetDelay;

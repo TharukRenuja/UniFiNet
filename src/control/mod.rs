@@ -161,3 +161,7 @@ pub mod packetPolicy;
 #[cfg(feature = "macosPacket")]
 #[path = "packet-filter.rs"]
 pub mod packetFilter;
+
+#[cfg(feature = "packetPacing")]
+#[path = "packet-pacing.rs"]
+pub mod packetPacing;

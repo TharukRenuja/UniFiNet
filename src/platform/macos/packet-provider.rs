@@ -1,12 +1,15 @@
 //! Process-local packet quota provider. The signed host owns configuration and approval.
 #![allow(non_snake_case, non_camel_case_types, non_upper_case_globals)]
+use super::packetDelay::{delayState, retainedPacket};
+use crate::control::packetPacing::packetPacingRelease;
 use crate::control::{
     firewall::{endpointQuota, quotaUsage},
     flows::flowDirection,
     packetQuota::{packetQuotaDecision, packetQuotaState},
 };
 use block2::{DynBlock, RcBlock};
-use objc2::rc::{Allocated, Retained};
+use dispatch2::{DispatchQueue, DispatchTime};
+use objc2::rc::{Allocated, Retained, Weak};
 use objc2::runtime::AnyObject;
 use objc2::{ClassType, DefinedClass, MainThreadMarker, define_class, msg_send};
 use objc2_foundation::{
@@ -24,6 +27,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 // NetworkExtension's handler typedef is omitted by objc2-network-extension 0.3.2.
@@ -40,6 +44,7 @@ use super::packetState::providerState;
 /// Counters measure presented IP packet bytes, not delivered payload or physical wire bytes.
 pub struct macosPacketController {
     state: Mutex<providerState>,
+    delay: Mutex<delayState>,
     extensionStarted: AtomicBool,
     managedProvider: Option<String>,
 }
@@ -47,20 +52,66 @@ impl macosPacketController {
     /// A strictly newer explicit policy starts fresh budgets; this is not recovery of old allowance.
     pub fn publish(&self, revision: u64, quotas: &[endpointQuota]) -> io::Result<()> {
         self.requireDirectAuthority()?;
-        self.state
+        let state = self
+            .state
             .lock()
-            .map_err(|_| io::Error::other("Packet quota state poisoned"))?
-            .quota
-            .publish(revision, quotas)
+            .map_err(|_| io::Error::other("Packet quota state poisoned"))?;
+        state.quota.publish(revision, quotas)?;
+        self.delay
+            .lock()
+            .map_err(|_| io::Error::other("Packet delay state poisoned"))?
+            .reset();
+        Ok(())
     }
     /// Fail closed at a same-or-newer nonzero revision; packets already allowed cannot be recalled.
     pub fn revoke(&self, revision: u64) -> io::Result<()> {
         self.requireDirectAuthority()?;
-        self.state
+        let state = self
+            .state
             .lock()
-            .map_err(|_| io::Error::other("Packet quota state poisoned"))?
-            .quota
-            .revoke(revision)
+            .map_err(|_| io::Error::other("Packet quota state poisoned"))?;
+        state.quota.revoke(revision)?;
+        self.delay
+            .lock()
+            .map_err(|_| io::Error::other("Packet delay state poisoned"))?
+            .reset();
+        Ok(())
+    }
+    /// Opt in to one bounded IP-packet byte rate for all quota-allowed packets.
+    /// Reconfiguration drops queued packets without refunding reserved quota. Quota is charged
+    /// before pacing admission, so capacity drops also consume allowance. This is not wire shaping. Managed delivery
+    /// currently supports quotas only; its controller rejects this direct operation.
+    pub fn configurePacing(
+        &self,
+        rateBytesPerSecond: u64,
+        maxPackets: usize,
+        maxBytes: u64,
+        maxDelay: Duration,
+    ) -> io::Result<()> {
+        self.requireDirectAuthority()?;
+        let _state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("Packet quota state poisoned"))?;
+        self.delay
+            .lock()
+            .map_err(|_| io::Error::other("Packet delay state poisoned"))?
+            .configure(rateBytesPerSecond, maxPackets, maxBytes, maxDelay)
+    }
+    /// Drop queued packets and return to immediate quota-only verdicts.
+    pub fn disablePacing(&self) -> io::Result<()> {
+        self.requireDirectAuthority()?;
+        let _state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("Packet quota state poisoned"))?;
+        let mut delay = self
+            .delay
+            .lock()
+            .map_err(|_| io::Error::other("Packet delay state poisoned"))?;
+        delay.reset();
+        delay.queue = None;
+        Ok(())
     }
     fn requireDirectAuthority(&self) -> io::Result<()> {
         if self.managedProvider.is_some() {
@@ -99,9 +150,74 @@ fn validPacketPointer(bytes: *const c_void, length: usize) -> bool {
     // IPv6 jumbograms are unsupported; reject before constructing a borrowed slice.
     !bytes.is_null() && (20..=65_575).contains(&length)
 }
-fn handler(owner: Arc<()>) -> RcBlock<packetHandler> {
+// NEProvider and NEPacket document thread-safe instances; our subclass ivars are mutex protected.
+// This private bridge exposes only native delay/release operations, not a public Send provider.
+struct providerReference(Weak<packetQuotaProvider>);
+unsafe impl Send for providerReference {}
+unsafe impl Sync for providerReference {}
+impl providerReference {
+    fn load(&self) -> Option<Retained<packetQuotaProvider>> {
+        self.0.load()
+    }
+}
+impl Clone for providerReference {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+fn armTimer(
+    value: &'static macosPacketController,
+    delay: &mut delayState,
+    provider: providerReference,
+    owner: Arc<()>,
+) {
+    let Some((generation, duration)) = delay.nextTimer() else {
+        return;
+    };
+    let Ok(when) = DispatchTime::try_from(duration) else {
+        delay.timerPending = false;
+        delay.reset();
+        return;
+    };
+    if DispatchQueue::main()
+        .after(when, move || {
+            boundary((), || {
+                // Release the upgraded provider after guards: its final release may run stopNative.
+                let native = provider.load();
+                let Ok(state) = value.state.lock() else {
+                    return;
+                };
+                let Ok(mut delay) = value.delay.lock() else {
+                    return;
+                };
+                let release = delay.release(&generation, Instant::now());
+                let Some(native) = native.as_ref() else {
+                    delay.reset();
+                    return;
+                };
+                if !state.running || !state.owns(&owner) {
+                    delay.reset();
+                    return;
+                }
+                if let Some(packetPacingRelease::ready(packet)) = release {
+                    // Serialize submission with stop/revoke. A reentrant packet callback try-locks
+                    // and drops; it cannot deadlock while allowPacket advances this packet.
+                    unsafe {
+                        native.allowPacket(&packet.0);
+                    }
+                }
+                armTimer(value, &mut delay, provider, owner);
+            });
+        })
+        .is_err()
+    {
+        delay.timerPending = false;
+        delay.reset();
+    }
+}
+fn handler(owner: Arc<()>, provider: providerReference) -> RcBlock<packetHandler> {
     RcBlock::new(
-        move |_context: *mut NEFilterPacketContext,
+        move |context: *mut NEFilterPacketContext,
               _interface: *mut c_void,
               direction: NETrafficDirection,
               bytes: *const c_void,
@@ -116,13 +232,37 @@ fn handler(owner: Arc<()>) -> RcBlock<packetHandler> {
                 let Some(value) = controller.get() else {
                     return NEFilterPacketProviderVerdict::Drop;
                 };
-                let Ok(mut state) = value.state.lock() else {
+                // Keep the provider alive until after callback locks are released.
+                let Some(native) = provider.load() else {
+                    return NEFilterPacketProviderVerdict::Drop;
+                };
+                let Ok(mut state) = value.state.try_lock() else {
                     return NEFilterPacketProviderVerdict::Drop;
                 };
                 // Native packet memory is valid only during this callback; no pointer is retained.
                 let packet = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), length) };
                 match state.decide(&owner, direction, packet) {
-                    packetQuotaDecision::allow => NEFilterPacketProviderVerdict::Allow,
+                    packetQuotaDecision::allow => {
+                        let Ok(mut delay) = value.delay.lock() else {
+                            return NEFilterPacketProviderVerdict::Drop;
+                        };
+                        let Some(queue) = &mut delay.queue else {
+                            return NEFilterPacketProviderVerdict::Allow;
+                        };
+                        let now = Instant::now();
+                        if queue.canEnqueue(length as u64, now).is_err() || context.is_null() {
+                            return NEFilterPacketProviderVerdict::Drop;
+                        }
+                        // Only the NEPacket is retained; the context and borrowed bytes never escape.
+                        let packet =
+                            retainedPacket(unsafe { native.delayCurrentPacket(&*context) });
+                        if queue.enqueue(packet, length as u64, now).is_ok() {
+                            armTimer(value, &mut delay, provider.clone(), owner.clone());
+                        }
+                        // Releasing a rejected retained packet drops it; a delayed context must
+                        // still return Delay even if enqueue or timer submission failed.
+                        NEFilterPacketProviderVerdict::Delay
+                    }
                     packetQuotaDecision::drop => NEFilterPacketProviderVerdict::Drop,
                 }
             })
@@ -163,7 +303,7 @@ define_class!(
                     self.refreshManaged(&owner);
                     if !value.state.lock().ok().is_some_and(|state| state.quota.isActive()) { return false; }
                 }
-                let block = handler(owner);
+                let block = handler(owner, providerReference(Weak::new(self)));
                 // The strong native property retains this heap block. Captures are thread safe;
                 // block2 cannot express Send/Sync blocks. No provider reference cycle is created.
                 unsafe { let _: () = msg_send![self, setPacketHandler: &*block]; }
@@ -214,7 +354,16 @@ impl packetQuotaProvider {
             },
         );
         if let Ok(mut state) = value.state.lock() {
-            let _ = state.receive(owner, update);
+            if !state.owns(owner) {
+                return;
+            }
+            let previous = state.lastRecord.clone();
+            let result = state.receive(owner, update);
+            if result.is_err() || state.lastRecord != previous {
+                if let Ok(mut delay) = value.delay.lock() {
+                    delay.reset();
+                }
+            }
         }
     }
     fn stopNative(&self) {
@@ -226,7 +375,12 @@ impl packetQuotaProvider {
             .unwrap_or_else(|error| error.into_inner());
         if let Some(value) = controller.get() {
             if let Ok(mut state) = value.state.lock() {
-                state.stop(&owner);
+                if state.owns(&owner) {
+                    state.stop(&owner);
+                    if let Ok(mut delay) = value.delay.lock() {
+                        delay.reset();
+                    }
+                }
             }
         }
         let mut observing = self
@@ -258,8 +412,8 @@ impl Drop for packetQuotaProvider {
 /// Register once on the main thread before starting the signed system extension.
 /// Set the signed bundle's NEProviderClasses filter-packet entry to unifinetPacketQuotaProvider.
 /// This installs no configuration and enables no packet filtering by itself. Use managed
-/// registration for native preference delivery. App identity, persistent allowances and
-/// delayed-packet rate shaping are not provided here.
+/// registration for native preference delivery. App identity and persistent allowances
+/// are not provided here. Direct callers may opt in to bounded pacing.
 pub fn registerMacosPacketProvider(
     revision: u64,
     quotas: &[endpointQuota],
@@ -281,6 +435,7 @@ pub fn registerMacosPacketProvider(
                 running: false,
                 lastRecord: None,
             }),
+            delay: Mutex::new(delayState::new()),
             extensionStarted: AtomicBool::new(false),
             managedProvider: None,
         })
@@ -324,6 +479,7 @@ pub fn registerMacosManagedPacketProvider(
     controller
         .set(macosPacketController {
             state: Mutex::new(providerState::managed(revisionFloor)),
+            delay: Mutex::new(delayState::new()),
             extensionStarted: AtomicBool::new(false),
             managedProvider: Some(expectedProvider.to_owned()),
         })

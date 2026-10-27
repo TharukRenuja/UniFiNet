@@ -11,3 +11,8 @@ void verifyPacketProperty(NEFilterPacketProvider *provider, expectedPacketHandle
     NEFilterPacketHandler readback = provider.packetHandler;
     (void)readback;
 }
+
+void verifyDelayedPacket(NEFilterPacketProvider *provider, NEFilterPacketContext *context) {
+    NEPacket *packet = [provider delayCurrentPacket:context];
+    [provider allowPacket:packet];
+}
