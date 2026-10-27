@@ -477,6 +477,15 @@ impl quotaSession {
             state,
         })
     }
+    pub(crate) fn close(&mut self) -> io::Result<()> {
+        if self.session.handle.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Packet scope was previously closed; acknowledgement unavailable",
+            ));
+        }
+        self.session.closeNow()
+    }
     pub(crate) fn requireOpen(&self) -> io::Result<()> {
         super::firewall::requireNonImpersonated()?;
         if self.session.handle.is_none() {
@@ -667,7 +676,9 @@ mod quotaChecks {
                 while !workerStop.load(Ordering::Acquire) {
                     engine.processNext(Duration::from_millis(10))?;
                 }
-                engine.usage()
+                let usage = engine.usage()?;
+                engine.close()?;
+                Ok(usage)
             });
             let mut guard = pump {
                 stop,

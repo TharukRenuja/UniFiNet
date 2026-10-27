@@ -179,3 +179,5 @@ cargo test --locked --features windowsPacket --lib nativeLedgerQuotaProcessesLoo
 ```
 
 The fixture checks IPv4/IPv6 UDP exact raw-IP allowance, exhaustion, zero allowance, unrelated UDP and future traffic after scope closure. It does not establish TCP/offload/fragment coverage, coexistence, crash cleanup or durable reservation authority. Cancellation drain and synchronous injection can block beyond the receive wait; externally terminate a stalled test and inspect native cleanup. Driver queues are bounded to128 packets,1MiB and1000ms; overflow can drop traffic. Native execution is pending.
+
+The Windows quota traffic fixture now requires explicit `close()` success before checking restored future traffic. This distinguishes native close acknowledgement from silent best-effort Drop cleanup; injected close failures and process-crash cleanup still require separate native qualification.

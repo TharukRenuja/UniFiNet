@@ -122,6 +122,20 @@ impl windowsPacketQuota {
             Err(unsupported())
         }
     }
+    /// Consume the worker and acknowledge native scope closure. Read usage before closing.
+    /// Drop is best-effort; use this result before handing scope ownership to a replacement.
+    /// Failure leaves native closure uncertain: do not infer safe replacement or retry a grant.
+    pub fn close(mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.native.close()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = &mut self;
+            Err(unsupported())
+        }
+    }
     /// Reserved raw-IP packet bytes, including failed sends. Not wire/delivery billing.
     pub fn usage(&self) -> io::Result<Vec<quotaUsage>> {
         #[cfg(windows)]
