@@ -223,3 +223,50 @@ pub fn changeRoutingRule(
         Err(unsupported())
     }
 }
+
+/// Linux static unicast route referring to an existing native next-hop object/group ID.
+/// IDs are namespace-local mutable references, not retained objects or ownership proof.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct nextHopRouteSpec {
+    pub destination: crate::system::routes::routePrefix,
+    pub tableId: u32,
+    pub priority: u32,
+    pub nextHopId: u32,
+}
+/// Add exclusively or delete one matching static next-hop-reference route on Linux.
+/// No inline gateway/interface, object creation/deletion, group expansion or replacement.
+/// Add requires a complete existing reference graph; blackhole/FDB objects reject before
+/// submission. Native compatibility path projections are retained, never sent as inline keys.
+/// Deletion requires a complete bounded snapshot with one exact supported match; callers
+/// must coordinate other writers because snapshots and mutable native IDs can race.
+/// Native authorization is required. No elevation, retries, rollback or persistent ownership.
+/// Changes can interrupt traffic. Acknowledgement is not reachability or completed convergence;
+/// networkChangeError preserves possibly-applied submission/acknowledgement phases.
+/// Windows/macOS return Unsupported; raw Debug exposes the route prefix.
+pub fn changeNextHopRoute(
+    timeout: Duration,
+    route: &nextHopRouteSpec,
+    action: routeAction,
+) -> io::Result<()> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(invalid)?;
+    if route.tableId == 0
+        || route.priority == 0
+        || route.nextHopId == 0
+        || route.destination.scopeId.is_some()
+    {
+        return Err(invalid());
+    }
+    validatePrefix(route.destination.address, route.destination.prefixLength)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::reference::change(deadline, route, action)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (deadline, action);
+        Err(unsupported())
+    }
+}

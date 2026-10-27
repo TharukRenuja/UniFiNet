@@ -152,3 +152,6 @@ pub(crate) mod topology;
 #[cfg(feature = "routeControl")]
 #[path = "rule-control.rs"]
 pub(crate) mod ruleControl;
+
+#[cfg(feature = "routeControl")]
+pub(crate) mod reference;
