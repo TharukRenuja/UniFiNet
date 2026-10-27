@@ -1769,3 +1769,10 @@ With `vpnControl`, `beginWindowsRasVpnDisconnect(timeout, &windowsRasVpnTarget)`
 Success returns a must-use `windowsRasDisconnect`: native hangup was acknowledged but teardown may still be pending. Keep the process alive and call `isComplete(timeout)` until completion before exit or connection reuse. Only the documented native invalid-handle status proves completion; other native errors retain uncertainty. Once completion is known, later checks avoid querying a potentially reused handle. Dropping the object does not wait or reissue hangup. The host must supervise unresolved cleanup and preserve a local recovery path.
 
 If a successful hangup call returns after the begin deadline, the wrapper deliberately returns the pending object with `acknowledgementLate() == true`, keeping cleanup reachable. This is not timely success. Native failure retains attempted/acknowledged error phase/code; do not infer rollback. Status polling has a cooperative deadline and preserves native errors even if the call returns late. There is no hard cancellation of synchronous RAS calls or routing/leak-protection guarantee. The operation is Unsupported outside Windows. Target Debug redacts both GUIDs. Native Windows execution remains pending.
+
+
+## Common VPN disconnect entry point
+
+`control::vpn::beginVpnDisconnect(timeout, &vpnDisconnectTarget)` dispatches an explicit `networkManager(...)` or `windowsRas(...)` target to the same validated native functions above, preserving their error types and submission phase. There is no provider guessing or fallback. It returns `vpnDisconnectOutcome::networkManagerAcknowledged` or `windowsRasPending(pending)`; handle both according to their native lifecycle. Neither is a portable disconnected flag. The outcome is must-use to warn on accidental disposal of a returned RAS cleanup object.
+
+Both target variants remain available in portable code, with redacted Debug. Unsupported providers return Unsupported; malformed targets/deadlines fail validation. macOS control is still absent and is not emulated through service inventory. The ordinary `vpn` validation group never disconnects a real connection.

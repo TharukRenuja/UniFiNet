@@ -262,3 +262,76 @@ mod rasChecks {
         );
     }
 }
+
+/// Explicit provider target; no provider guessing, fallback or authorization is supplied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum vpnDisconnectTarget {
+    networkManager(networkManagerVpnTarget),
+    windowsRas(windowsRasVpnTarget),
+}
+/// Provider acknowledgement preserves native cleanup requirements, not a disconnected flag.
+#[must_use = "Handle pending VPN cleanup before process exit or connection reuse"]
+#[non_exhaustive]
+pub enum vpnDisconnectOutcome {
+    /// Request accepted; observe provider state separately for teardown completion.
+    networkManagerAcknowledged,
+    /// Keep the process alive and poll the retained RAS teardown object.
+    windowsRasPending(windowsRasDisconnect),
+}
+/// Dispatch one explicit provider request without weakening its validation/errors/lifecycle.
+/// NetworkManager acknowledgement is not completed teardown; RAS returns pending cleanup,
+/// including late acknowledgement. Unsupported native providers never trigger a fallback.
+pub fn beginVpnDisconnect(
+    timeout: Duration,
+    target: &vpnDisconnectTarget,
+) -> io::Result<vpnDisconnectOutcome> {
+    match target {
+        vpnDisconnectTarget::networkManager(target) => deactivateNetworkManagerVpn(timeout, target)
+            .map(|()| vpnDisconnectOutcome::networkManagerAcknowledged),
+        vpnDisconnectTarget::windowsRas(target) => beginWindowsRasVpnDisconnect(timeout, target)
+            .map(vpnDisconnectOutcome::windowsRasPending),
+    }
+}
+#[cfg(test)]
+mod dispatchChecks {
+    use super::*;
+    #[test]
+    fn commonDispatchPreservesInvalidAndUnsupportedNativeRequests() {
+        let targets = [
+            vpnDisconnectTarget::networkManager(networkManagerVpnTarget {
+                nativeOwner: ":1.23".into(),
+                activeConnectionPath: "/org/freedesktop/NetworkManager/ActiveConnection/7".into(),
+            }),
+            vpnDisconnectTarget::windowsRas(windowsRasVpnTarget {
+                nativeEntryGuid: "00000001-0002-0003-0404-040404040404".into(),
+                nativeCorrelationId: "00000005-0006-0007-0808-080808080808".into(),
+            }),
+        ];
+        for target in targets {
+            for timeout in [Duration::ZERO, Duration::MAX] {
+                assert_eq!(
+                    beginVpnDisconnect(timeout, &target).err().unwrap().kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
+            let unsupported = match &target {
+                vpnDisconnectTarget::networkManager(_) => !cfg!(target_os = "linux"),
+                vpnDisconnectTarget::windowsRas(_) => !cfg!(windows),
+            };
+            if unsupported {
+                assert_eq!(
+                    beginVpnDisconnect(Duration::from_secs(1), &target)
+                        .err()
+                        .unwrap()
+                        .kind(),
+                    io::ErrorKind::Unsupported
+                );
+            }
+            let debug = format!("{target:?}");
+            for private in [":1.23", "/ActiveConnection/7", "00000001-0002"] {
+                assert!(!debug.contains(private));
+            }
+        }
+    }
+}

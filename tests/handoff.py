@@ -21,7 +21,7 @@ class handoffChecks(unittest.TestCase):
     def testPlansUseExistingTestsAndKeepBuildSeparateFromExecution(self):
         root = Path(__file__).resolve().parent.parent
         for host in ["Linux", "Windows", "Darwin"]:
-            for group in ["core", "system", "protocols", "policy", "windowsPacket"]:
+            for group in ["core", "system", "protocols", "policy", "windowsPacket", "vpn"]:
                 for build in [False, True]:
                     commands = runner.plan(group, host, build, True)
                     for command in commands:
