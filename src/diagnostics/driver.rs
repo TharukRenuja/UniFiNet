@@ -77,3 +77,49 @@ mod checks {
         assert!(validateDriverPath(&vec![65; 32767]).is_err());
     }
 }
+
+/// Explicit false-filter receive/cancel/drain diagnostic. No packets are captured.
+/// wait must be positive and <=60s; cancellation completion/cleanup can exceed that wait.
+/// The trusted DLL/driver requirements of probeWindowsPacketDriver also apply.
+pub fn probeWindowsPacketCancellation(
+    trustedDll: &Path,
+    wait: std::time::Duration,
+) -> io::Result<std::time::Duration> {
+    let milliseconds = cancellationWait(wait)?;
+    #[cfg(windows)]
+    {
+        crate::platform::windows::divert::probeCancellation(trustedDll, milliseconds)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (trustedDll, milliseconds);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows packet cancellation inspection unavailable",
+        ))
+    }
+}
+fn cancellationWait(wait: std::time::Duration) -> io::Result<u32> {
+    if wait.is_zero() || wait > std::time::Duration::from_secs(60) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Cancellation probe wait must be positive and at most60 seconds",
+        ));
+    }
+    Ok(wait.as_nanos().div_ceil(1_000_000) as u32)
+}
+#[cfg(test)]
+mod cancellationChecks {
+    use super::*;
+    use std::time::Duration;
+    #[test]
+    fn cancellationWaitRejectsInvalidBeforeNativeWorkAndRoundsUp() {
+        for value in [Duration::ZERO, Duration::from_secs(61), Duration::MAX] {
+            assert!(probeWindowsPacketCancellation(Path::new("untrusted"), value).is_err());
+            assert!(cancellationWait(value).is_err());
+        }
+        assert_eq!(cancellationWait(Duration::from_nanos(1)).unwrap(), 1);
+        assert_eq!(cancellationWait(Duration::from_micros(1001)).unwrap(), 2);
+        assert_eq!(cancellationWait(Duration::from_secs(60)).unwrap(), 60_000);
+    }
+}
