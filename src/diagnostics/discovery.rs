@@ -1,12 +1,12 @@
 //! Explicit bounded TCP range checks, without application data or service identification.
-use super::{probeTcp, tcpProbe};
+use super::tcpProbe;
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     time::{Duration, Instant},
 };
 
-/// Address order, then caller port order; duplicates remain separate attempts.
+/// Probe results and whole-operation completion evidence. Ordering follows the originating API.
 #[derive(Debug)]
 pub struct tcpDiscovery {
     pub reports: Vec<tcpProbe>,
@@ -80,24 +80,11 @@ pub fn discoverTcpRange(
             return Err(invalid());
         }
     }
-    let mut reports = Vec::with_capacity(plannedTargets);
-    'addresses: for offset in 0..count {
+    let mut targets = Vec::with_capacity(plannedTargets);
+    for offset in 0..count {
         for port in ports {
-            let Some(remaining) = deadline
-                .checked_duration_since(Instant::now())
-                .filter(|remaining| !remaining.is_zero())
-            else {
-                break 'addresses;
-            };
-            reports.push(probeTcp(
-                SocketAddr::new(addressAt(offset), *port),
-                timeout.min(remaining),
-            )?);
+            targets.push(SocketAddr::new(addressAt(offset), *port));
         }
     }
-    Ok(tcpDiscovery {
-        reports,
-        plannedTargets,
-        deadlineReached: Instant::now() >= deadline,
-    })
+    super::probeTcpTargetsUntil(&targets, timeout, deadline)
 }

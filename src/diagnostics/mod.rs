@@ -114,6 +114,34 @@ pub fn probeTcpTargets(targets: &[SocketAddr], timeout: Duration) -> io::Result<
         .map(|target| probeTcp(*target, timeout))
         .collect()
 }
+/// Blocking numeric batch with a caller-owned whole-operation deadline and per-attempt cap.
+/// Validates inputs before traffic; an expired deadline returns an empty partial report.
+/// Each attempt gets min(timeout, remaining budget); stops before the next target when expiry
+/// is observed. Scheduling can delay dispatch after that check; this is not a hard deadline.
+/// Native calls may return late: retain that attempt's actual result and mark deadlineReached.
+/// Order/duplicates are preserved. No retries, DNS, expansion, payload or hard cancellation.
+pub fn probeTcpTargetsUntil(
+    targets: &[SocketAddr],
+    timeout: Duration,
+    deadline: Instant,
+) -> io::Result<discovery::tcpDiscovery> {
+    validateTargets(targets, timeout)?;
+    let mut reports = Vec::with_capacity(targets.len());
+    for target in targets {
+        let Some(remaining) = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|value| !value.is_zero())
+        else {
+            break;
+        };
+        reports.push(probeTcp(*target, timeout.min(remaining))?);
+    }
+    Ok(discovery::tcpDiscovery {
+        reports,
+        plannedTargets: targets.len(),
+        deadlineReached: Instant::now() >= deadline,
+    })
+}
 fn validateTargets(targets: &[SocketAddr], timeout: Duration) -> io::Result<()> {
     if !(1..=256).contains(&targets.len())
         || timeout.is_zero()

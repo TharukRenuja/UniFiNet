@@ -352,3 +352,46 @@ fn blockingBatchRejectsInvalidInputsBeforeAnyConnection() {
         io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+fn wholeBatchDeadlinePreservesPartialEvidenceAndNeverStartsExpiredWork() {
+    use std::time::Instant;
+    use unifinet::diagnostics::probeTcpTargetsUntil;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let expired = Instant::now();
+    let report = probeTcpTargetsUntil(&[target, target], Duration::from_secs(1), expired).unwrap();
+    assert_eq!(report.plannedTargets, 2);
+    assert!(report.reports.is_empty());
+    assert!(report.deadlineReached);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        probeTcpTargetsUntil(&[], Duration::from_secs(1), expired)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    listener.set_nonblocking(false).unwrap();
+    let report = probeTcpTargetsUntil(
+        &[target, target],
+        Duration::from_secs(1),
+        Instant::now() + Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(report.plannedTargets, 2);
+    assert_eq!(report.reports.len(), 2);
+    assert!(!report.deadlineReached);
+    for result in report.reports {
+        assert_eq!(result.target, target);
+        let (mut stream, peer) = listener.accept().unwrap();
+        assert_eq!(result.connection.unwrap(), peer);
+        stream
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        assert_eq!(std::io::Read::read(&mut stream, &mut [0; 1]).unwrap(), 0);
+    }
+}
