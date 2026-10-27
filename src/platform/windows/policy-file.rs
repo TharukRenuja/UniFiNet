@@ -614,7 +614,7 @@ impl nativePolicyFile {
 }
 
 #[cfg(test)]
-mod checks {
+pub(crate) mod checks {
     use super::*;
     #[test]
     fn pathScopeRejectsAliasesStreamsAndTraversal() {
@@ -649,7 +649,12 @@ mod checks {
         );
         assert_ne!(control & SE_DACL_PROTECTED, 0);
     }
-    struct fixture(std::path::PathBuf);
+    pub(crate) struct fixture(pub(crate) std::path::PathBuf);
+    #[cfg(feature = "windowsPacket")]
+    pub(crate) fn privateFixture() -> fixture {
+        let descriptor = privateDescriptor(&currentPrincipal().unwrap()).unwrap();
+        fixture::new(&descriptor)
+    }
     impl fixture {
         fn new(descriptor: &nativeMemory) -> Self {
             use windows_sys::Win32::{

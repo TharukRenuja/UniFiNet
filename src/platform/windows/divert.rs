@@ -666,7 +666,61 @@ mod quotaChecks {
                         return Ok(Vec::new());
                     }
                 };
-                if let Err(error) = engine.installLease(&lease) {
+                #[cfg(feature = "policyStore")]
+                let installation = (|| -> io::Result<()> {
+                    use crate::control::{
+                        ledgerStorage::openLedgerFile,
+                        quotaRecovery::{commitQuotaReservation, recoverQuotaLedger},
+                    };
+                    let committedDirectory = super::super::policyFile::checks::privateFixture();
+                    let stagedDirectory = super::super::policyFile::checks::privateFixture();
+                    let mut committed = openLedgerFile(&committedDirectory.0)?;
+                    let mut staged = openLedgerFile(&stagedDirectory.0)?;
+                    let key = [31; 32];
+                    committed.replace(&initial, &key, b"committed")?;
+                    let authority = std::cell::Cell::new(initial.revision());
+                    let next = commitQuotaReservation(
+                        &mut committed,
+                        &mut staged,
+                        initial.revision(),
+                        &initial.epoch(),
+                        0,
+                        packetBytes,
+                        &key,
+                        b"committed",
+                        b"staged",
+                        |expected, next| {
+                            assert_eq!(authority.get(), expected);
+                            authority.set(next);
+                            Ok(())
+                        },
+                        |committedLease| {
+                            let saved = quotaLedger::openSealed(
+                                &std::fs::read(committedDirectory.0.join("policy"))?,
+                                &key,
+                                b"committed",
+                            )?;
+                            assert_eq!(saved.revision(), authority.get());
+                            assert_eq!(saved.rows()[0].reservedBytes(), packetBytes);
+                            engine.installLease(committedLease)
+                        },
+                    )
+                    .map_err(io::Error::other)?;
+                    let recovered = recoverQuotaLedger(
+                        &committed,
+                        &staged,
+                        authority.get(),
+                        &initial.epoch(),
+                        &key,
+                        b"committed",
+                        b"staged",
+                    )?;
+                    assert_eq!(recovered, next);
+                    Ok(())
+                })();
+                #[cfg(not(feature = "policyStore"))]
+                let installation = engine.installLease(&lease);
+                if let Err(error) = installation {
                     let _ = ready.send(Err(error));
                     return Ok(Vec::new());
                 }
