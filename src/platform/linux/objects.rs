@@ -6,13 +6,13 @@ use crate::{
 };
 use netlink_packet_core::{NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, NLM_F_REQUEST};
 use std::{io, time::Instant};
-fn attribute(bytes: &mut Vec<u8>, kind: u16, value: &[u8]) {
+pub(super) fn attribute(bytes: &mut Vec<u8>, kind: u16, value: &[u8]) {
     bytes.extend_from_slice(&((value.len() + 4) as u16).to_ne_bytes());
     bytes.extend_from_slice(&kind.to_ne_bytes());
     bytes.extend_from_slice(value);
     bytes.resize((bytes.len() + 3) & !3, 0);
 }
-fn request(spec: &nextHopSpec, action: routeAction, port: u32) -> Vec<u8> {
+pub(super) fn envelope(id: u32, action: routeAction, port: u32) -> Vec<u8> {
     // The pinned route-message crate has no nhmsg envelope; Linux UAPI fixes it at8 bytes.
     let mut bytes = vec![0; 24];
     let adding = action == routeAction::add;
@@ -22,15 +22,20 @@ fn request(spec: &nextHopSpec, action: routeAction, port: u32) -> Vec<u8> {
     bytes[8..12].copy_from_slice(&1u32.to_ne_bytes());
     bytes[12..16].copy_from_slice(&port.to_ne_bytes());
     if adding {
+        bytes[18] = 4;
+    }
+    attribute(&mut bytes, 1, &id.to_ne_bytes());
+    bytes
+}
+fn request(spec: &nextHopSpec, action: routeAction, port: u32) -> Vec<u8> {
+    let mut bytes = envelope(spec.id, action, port);
+    let adding = action == routeAction::add;
+    if adding {
         bytes[16] = if spec.family == addressFamily::ipv4 {
             2
         } else {
             10
         };
-        bytes[18] = 4;
-    }
-    attribute(&mut bytes, 1, &spec.id.to_ne_bytes());
-    if adding {
         attribute(&mut bytes, 5, &spec.interfaceIndex.to_ne_bytes());
         if let Some(gateway) = spec.gateway {
             match gateway {
@@ -84,7 +89,7 @@ fn verifyObject(spec: &nextHopSpec, snapshot: &nextHopSnapshot) -> io::Result<()
     }
     Ok(())
 }
-fn verifyRoutes(id: u32, snapshot: &routeSnapshot) -> io::Result<()> {
+pub(super) fn verifyRoutes(id: u32, snapshot: &routeSnapshot) -> io::Result<()> {
     if snapshot.truncated {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

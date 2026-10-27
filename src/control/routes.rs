@@ -316,3 +316,51 @@ pub fn changeNextHopObject(
         Err(unsupported())
     }
 }
+
+/// One Linux hash-threshold next-hop group member. Weight is1..=65535, not a raw byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct nextHopGroupMember {
+    pub id: u32,
+    pub weight: u16,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct nextHopGroupSpec {
+    pub id: u32,
+    pub members: Vec<nextHopGroupMember>,
+}
+/// Create exclusively or delete an exact unreferenced static Linux hash-threshold group.
+/// Members must be distinct existing single-path non-blackhole/non-FDB objects, at most4096.
+/// Add reads back native member order/weights; wide weights need the native reserved-zero
+/// capability flag. A readback failure follows acknowledged creation and does not roll it back.
+/// Delete rejects route/group references using complete bounded snapshots. Coordinate writers:
+/// mutable IDs and separate snapshots cannot provide atomic lifetime/ownership guarantees.
+/// No resilient groups, replace/member-update, retry, persistence or elevation. Windows/macOS
+/// return Unsupported. Native error phases preserve possibly-applied work; never retry blindly.
+pub fn changeNextHopGroup(
+    timeout: Duration,
+    spec: &nextHopGroupSpec,
+    action: routeAction,
+) -> io::Result<()> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(invalid)?;
+    if spec.id == 0 || spec.members.is_empty() || spec.members.len() > 4096 {
+        return Err(invalid());
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for member in &spec.members {
+        if member.id == 0 || member.id == spec.id || member.weight == 0 || !ids.insert(member.id) {
+            return Err(invalid());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::groups::change(deadline, spec, action)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (deadline, action);
+        Err(unsupported())
+    }
+}

@@ -86,31 +86,7 @@ fn nativeIdsAreNotEmulated() {
 #[ignore = "Explicit mapped-user fresh network namespace only"]
 fn isolatedNextHopRouteControl() {
     use unifinet::system::{addressFamily, nexthops::listNextHopObjects, routes::listRoutes};
-    assert_eq!(
-        std::env::var("unifinetNextHopProof").as_deref(),
-        Ok("isolated")
-    );
-    let map = std::fs::read_to_string("/proc/self/uid_map")
-        .unwrap()
-        .split_whitespace()
-        .map(|v| v.parse::<u64>().unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(map.len(), 3);
-    assert_eq!(map[0], 0);
-    assert!(map[1] > 0);
-    assert_eq!(map[2], 1);
-    assert_eq!(unsafe { libc::geteuid() }, 0);
-    assert_ne!(
-        std::fs::read_link("/proc/self/ns/net").unwrap(),
-        std::path::PathBuf::from(std::env::var("unifinetNextHopOriginalNet").unwrap())
-    );
-    assert!(
-        std::process::Command::new("ip")
-            .args(["link", "set", "lo", "up"])
-            .status()
-            .unwrap()
-            .success()
-    );
+    requireIsolatedNamespace();
     let timeout = Duration::from_secs(2);
     let before = listNextHopObjects(timeout, 16384).unwrap();
     assert!(!before.truncated && before.records.is_empty());
@@ -293,4 +269,160 @@ fn invalidObjectsNeverReachNativeControl() {
             .kind(),
         io::ErrorKind::Unsupported
     );
+}
+
+#[cfg(target_os = "linux")]
+fn requireIsolatedNamespace() {
+    assert_eq!(
+        std::env::var("unifinetNextHopProof").as_deref(),
+        Ok("isolated")
+    );
+    let map = std::fs::read_to_string("/proc/self/uid_map")
+        .unwrap()
+        .split_whitespace()
+        .map(|v| v.parse::<u64>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(map.len(), 3);
+    assert_eq!(map[0], 0);
+    assert!(map[1] > 0);
+    assert_eq!(map[2], 1);
+    assert_eq!(unsafe { libc::geteuid() }, 0);
+    assert_ne!(
+        std::fs::read_link("/proc/self/ns/net").unwrap(),
+        std::path::PathBuf::from(std::env::var("unifinetNextHopOriginalNet").unwrap())
+    );
+    assert!(
+        std::process::Command::new("ip")
+            .args(["link", "set", "lo", "up"])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+fn invalidGroupsNeverReachNativeControl() {
+    use unifinet::control::routes::{changeNextHopGroup, nextHopGroupMember, nextHopGroupSpec};
+    let member = nextHopGroupMember { id: 41, weight: 1 };
+    let valid = nextHopGroupSpec {
+        id: 42,
+        members: vec![member],
+    };
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            changeNextHopGroup(timeout, &valid, routeAction::add)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    for field in 0..7 {
+        let mut bad = valid.clone();
+        match field {
+            0 => bad.id = 0,
+            1 => bad.members.clear(),
+            2 => bad.members = vec![member; 4097],
+            3 => bad.members[0].id = 0,
+            4 => bad.members[0].id = 42,
+            5 => bad.members[0].weight = 0,
+            _ => bad.members.push(member),
+        }
+        for action in [routeAction::add, routeAction::delete] {
+            assert_eq!(
+                changeNextHopGroup(Duration::from_secs(1), &bad, action)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        changeNextHopGroup(Duration::from_secs(1), &valid, routeAction::add)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "Explicit mapped-user fresh network namespace only"]
+fn isolatedNextHopGroupControl() {
+    use unifinet::{
+        control::routes::{changeNextHopGroup, nextHopGroupMember, nextHopGroupSpec},
+        system::{addressFamily, nexthops::listNextHopObjects},
+    };
+    requireIsolatedNamespace();
+    let timeout = Duration::from_secs(2);
+    let before = listNextHopObjects(timeout, 16384).unwrap();
+    assert!(!before.truncated && before.records.is_empty());
+    for ipv6 in [false, true] {
+        let family = if ipv6 {
+            addressFamily::ipv6
+        } else {
+            addressFamily::ipv4
+        };
+        let objects = [
+            nextHopSpec {
+                id: 31011,
+                family,
+                interfaceIndex: 1,
+                gateway: None,
+            },
+            nextHopSpec {
+                id: 31012,
+                family,
+                interfaceIndex: 1,
+                gateway: None,
+            },
+        ];
+        for object in &objects {
+            changeNextHopObject(timeout, object, routeAction::add).unwrap();
+        }
+        let spec = nextHopGroupSpec {
+            id: 31013,
+            members: vec![
+                nextHopGroupMember {
+                    id: 31011,
+                    weight: 1,
+                },
+                nextHopGroupMember {
+                    id: 31012,
+                    weight: 65535,
+                },
+            ],
+        };
+        changeNextHopGroup(timeout, &spec, routeAction::add).unwrap();
+        assert!(changeNextHopGroup(timeout, &spec, routeAction::add).is_err());
+        let error = changeNextHopObject(timeout, &objects[0], routeAction::delete).unwrap_err();
+        let phase = error
+            .get_ref()
+            .and_then(|value| value.downcast_ref::<unifinet::control::networkChangeError>())
+            .unwrap();
+        assert!(!phase.submissionAttempted);
+        let mut wrong = spec.clone();
+        wrong.members[1].weight = 1;
+        let error = changeNextHopGroup(timeout, &wrong, routeAction::delete).unwrap_err();
+        let phase = error
+            .get_ref()
+            .and_then(|value| value.downcast_ref::<unifinet::control::networkChangeError>())
+            .unwrap();
+        assert!(!phase.submissionAttempted);
+        let mut route = fixture(ipv6);
+        route.nextHopId = spec.id;
+        changeNextHopRoute(timeout, &route, routeAction::add).unwrap();
+        let error = changeNextHopGroup(timeout, &spec, routeAction::delete).unwrap_err();
+        let phase = error
+            .get_ref()
+            .and_then(|value| value.downcast_ref::<unifinet::control::networkChangeError>())
+            .unwrap();
+        assert!(!phase.submissionAttempted);
+        changeNextHopRoute(timeout, &route, routeAction::delete).unwrap();
+        changeNextHopGroup(timeout, &spec, routeAction::delete).unwrap();
+        for object in &objects {
+            changeNextHopObject(timeout, object, routeAction::delete).unwrap();
+        }
+    }
+    let after = listNextHopObjects(timeout, 16384).unwrap();
+    assert!(!after.truncated && after.records.is_empty());
 }
