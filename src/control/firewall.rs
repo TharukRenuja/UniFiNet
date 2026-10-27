@@ -376,3 +376,16 @@ impl endpointBlocker {
         self.native.replaceSocketCgroup(relativePath, rules)
     }
 }
+
+impl endpointBlocker {
+    /// Linux-only complete replacement with a newly committed reservation lease.
+    /// Zero allowances remain unconditional drops. Host owns durable epoch/revision validation
+    /// and must quiesce previous leases first; this raw installer does not prevent replay.
+    /// Native failure closes the transient scope (fail open). listQuotas rejects lease mode.
+    pub fn replaceLease(&mut self, lease: &super::quotaLedger::quotaLease) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        { self.native.replaceLease(lease) }
+        #[cfg(not(target_os = "linux"))]
+        { let _ = lease; Err(io::Error::new(io::ErrorKind::Unsupported, "Native reservation lease installation unavailable")) }
+    }
+}
