@@ -120,7 +120,7 @@ mod macosNeighborModel;
         feature = "neighborInfo",
         feature = "routeInfo",
         feature = "topology",
-        all(target_os="macos",feature="linkInfo")
+        all(target_os = "macos", feature = "linkInfo")
     )
 ))]
 #[path = "macos/routing.rs"]
@@ -188,28 +188,28 @@ mod macosChangeChecks;
 #[path = "macos/address-changes.rs"]
 mod macosAddressChangeChecks;
 
-#[cfg(all(test,feature="vpnInfo",not(windows)))]
-#[path="windows/vpn.rs"]
+#[cfg(all(test, feature = "vpnInfo", not(windows)))]
+#[path = "windows/vpn.rs"]
 mod windowsRasChecks;
 
-#[cfg(all(test,feature="vpnInfo",not(target_os="macos")))]
-#[path="macos/vpn.rs"]
+#[cfg(all(test, feature = "vpnInfo", not(target_os = "macos")))]
+#[path = "macos/vpn.rs"]
 mod macosVpnChecks;
 
-#[cfg(all(test,feature="linkInfo",not(windows)))]
-#[path="windows/kinds.rs"]
+#[cfg(all(test, feature = "linkInfo", not(windows)))]
+#[path = "windows/kinds.rs"]
 mod windowsKindChecks;
 
-#[cfg(all(test,feature="tunnel",not(target_os="macos")))]
-#[path="macos/tunnel-model.rs"]
+#[cfg(all(test, feature = "tunnel", not(target_os = "macos")))]
+#[path = "macos/tunnel-model.rs"]
 mod macosTunnelChecks;
 
-#[cfg(all(test,feature="tunnel",not(windows)))]
-#[path="windows/tunnel-model.rs"]
+#[cfg(all(test, feature = "tunnel", not(windows)))]
+#[path = "windows/tunnel-model.rs"]
 mod windowsTunnelChecks;
 
-#[cfg(all(feature="tunnel",any(target_os="linux",target_os="macos")))]
-#[path="packet-wait.rs"]
+#[cfg(all(feature = "tunnel", any(target_os = "linux", target_os = "macos")))]
+#[path = "packet-wait.rs"]
 mod packetWait;
 
 #[cfg(feature = "tcpInfo")]
@@ -243,7 +243,12 @@ mod macosProviderChecks;
 #[path = "macos/extensions.rs"]
 mod macosExtensionChecks;
 
-#[cfg(all(test, feature = "trafficObserve", feature = "macosFilter", not(target_os = "macos")))]
+#[cfg(all(
+    test,
+    feature = "trafficObserve",
+    feature = "macosFilter",
+    not(target_os = "macos")
+))]
 #[path = "macos/stream.rs"]
 mod macosStreamChecks;
 
@@ -266,3 +271,7 @@ mod windowsTopologyModel;
 #[cfg(all(test, feature = "macosPacket", not(target_os = "macos")))]
 #[path = "macos/packet-state.rs"]
 mod macosPacketState;
+
+#[cfg(all(test, feature = "windowsPacket", not(windows)))]
+#[path = "windows/divert-model.rs"]
+mod divertModelChecks;

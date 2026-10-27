@@ -53,33 +53,33 @@ pub(crate) mod configure;
 #[cfg(feature = "routeControl")]
 pub(crate) mod changes;
 
-#[cfg(any(feature = "routeControl", feature = "addressControl"))]
-#[path = "native-address.rs"]
-mod nativeAddress;
 #[cfg(feature = "addressControl")]
 #[path = "address-changes.rs"]
 pub(crate) mod addressChanges;
+#[cfg(any(feature = "routeControl", feature = "addressControl"))]
+#[path = "native-address.rs"]
+mod nativeAddress;
 
-#[cfg(feature="dnsControl")]
-#[path="dns-changes.rs"]
+#[cfg(feature = "dnsControl")]
+#[path = "dns-changes.rs"]
 pub(crate) mod dnsChanges;
 
-#[cfg(feature="vpnInfo")]
+#[cfg(feature = "vpnInfo")]
 pub(crate) mod vpn;
 
-#[cfg(feature="linkInfo")]
+#[cfg(feature = "linkInfo")]
 pub(crate) mod kinds;
 
-#[cfg(feature="tunnel")]
-pub(crate) mod tunnels;
-#[cfg(feature="tunnel")]
-#[path="tunnel-model.rs"]
+#[cfg(feature = "tunnel")]
+#[path = "tunnel-model.rs"]
 mod tunnelModel;
+#[cfg(feature = "tunnel")]
+pub(crate) mod tunnels;
 
-#[cfg(feature="queueControl")]
+#[cfg(feature = "queueControl")]
 pub(crate) mod shaping;
 
-#[cfg(feature="firewall")]
+#[cfg(feature = "firewall")]
 pub(crate) mod application;
 
 #[cfg(feature = "processInfo")]
@@ -123,3 +123,7 @@ pub(crate) mod topology;
 
 #[cfg(feature = "windowsPacket")]
 pub(crate) mod divert;
+
+#[cfg(feature = "windowsPacket")]
+#[path = "divert-model.rs"]
+pub(crate) mod divertModel;

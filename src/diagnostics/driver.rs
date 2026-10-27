@@ -99,7 +99,7 @@ pub fn probeWindowsPacketCancellation(
         ))
     }
 }
-fn cancellationWait(wait: std::time::Duration) -> io::Result<u32> {
+pub(crate) fn cancellationWait(wait: std::time::Duration) -> io::Result<u32> {
     if wait.is_zero() || wait > std::time::Duration::from_secs(60) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

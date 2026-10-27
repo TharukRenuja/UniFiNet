@@ -111,7 +111,7 @@ pub mod wifi;
 #[cfg(feature = "tunnel")]
 pub mod tunnels;
 
-#[cfg(feature="queueControl")]
+#[cfg(feature = "queueControl")]
 pub mod queues;
 
 #[cfg(feature = "firewall")]
@@ -152,29 +152,34 @@ pub mod packetQuota;
 
 #[cfg(all(feature = "macosPacket", target_os = "macos"))]
 pub use crate::platform::macos::packetProvider::{
-    macosPacketController, registerMacosLedgerPacketProvider, registerMacosPacketProvider, registerMacosReservedPacketProvider, registerMacosManagedPacketProvider, startMacosPacketExtension,
+    macosPacketController, registerMacosLedgerPacketProvider, registerMacosManagedPacketProvider,
+    registerMacosPacketProvider, registerMacosReservedPacketProvider, startMacosPacketExtension,
 };
 
-#[cfg(feature = "packetQuota")]
-#[path = "packet-policy.rs"]
-pub mod packetPolicy;
 #[cfg(feature = "macosPacket")]
 #[path = "packet-filter.rs"]
 pub mod packetFilter;
+#[cfg(feature = "packetQuota")]
+#[path = "packet-policy.rs"]
+pub mod packetPolicy;
 
 #[cfg(feature = "packetPacing")]
 #[path = "packet-pacing.rs"]
 pub mod packetPacing;
 
-#[cfg(feature = "firewall")]
-#[path = "quota-ledger.rs"]
-pub mod quotaLedger;
 #[cfg(feature = "policyStore")]
 #[path = "ledger-storage.rs"]
 pub mod ledgerStorage;
+#[cfg(feature = "firewall")]
+#[path = "quota-ledger.rs"]
+pub mod quotaLedger;
 #[cfg(feature = "policyStore")]
 #[path = "quota-recovery.rs"]
 pub mod quotaRecovery;
 
 #[cfg(feature = "firewall")]
 pub mod lease;
+
+#[cfg(feature = "windowsPacket")]
+#[path = "windows-packet.rs"]
+pub mod windowsPacket;

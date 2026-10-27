@@ -12,6 +12,7 @@ pub enum controlOperation {
     packetDevice,
     /// Guarded lease receiver; compiled support does not supply durable authority.
     reservedLease,
+    packetDriverQuota,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum capabilityStatus {
@@ -30,6 +31,7 @@ pub enum nativeScope {
     applicationSocket,
     ownedPacketDevice,
     unavailable,
+    windowsNetworkPackets,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct compiledCapability {
@@ -85,6 +87,11 @@ pub fn getCompiledCapability(operation: controlOperation) -> compiledCapability 
             cfg!(feature = "queueControl"),
             windows,
             nativeScope::applicationSocket,
+        ),
+        packetDriverQuota => (
+            cfg!(feature = "windowsPacket"),
+            windows,
+            nativeScope::windowsNetworkPackets,
         ),
         packetDevice => (
             cfg!(feature = "tunnel"),

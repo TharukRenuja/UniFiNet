@@ -21,3 +21,7 @@ typedef BOOL (__cdecl *parameterApi)(HANDLE, WINDIVERT_PARAM, UINT64 *);
 typedef BOOL (__cdecl *closeApi)(HANDLE);
 _Static_assert(_Generic(&WinDivertGetParam, parameterApi: 1, default: 0), "Parameter ABI changed");
 _Static_assert(_Generic(&WinDivertClose, closeApi: 1, default: 0), "Close ABI changed");
+typedef BOOL (__cdecl *sendOneApi)(HANDLE, const void *, UINT, UINT *, const WINDIVERT_ADDRESS *);
+typedef BOOL (__cdecl *setParameterApi)(HANDLE, WINDIVERT_PARAM, UINT64);
+_Static_assert(_Generic(&WinDivertSend, sendOneApi: 1, default: 0), "Single-packet send ABI changed");
+_Static_assert(_Generic(&WinDivertSetParam, setParameterApi: 1, default: 0), "Queue parameter ABI changed");
