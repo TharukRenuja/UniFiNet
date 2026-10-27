@@ -331,3 +331,32 @@ fn changedAnchorDeniesGrantAndLeavesCommittedLedgerUnchanged() {
     );
     assert!(files.recover(authority.get()).is_err());
 }
+
+#[test]
+fn recoveryRejectsAuthenticatedRefundsOrScopeChangesWithinEpoch() {
+    let mut files = fixture::new();
+    let (booked,_) = initial().reserve(0,40).unwrap();
+    files.committed.replace(&booked,&key,b"committed").unwrap();
+    let mut refunded = initial().encode();
+    refunded[12..20].copy_from_slice(&3u64.to_be_bytes());
+    files.staged.replace(&quotaLedger::decode(&refunded).unwrap(),&key,b"staged").unwrap();
+    assert!(files.recover(3).is_err(),"A valid higher-revision record must not refund reservations");
+    assert!(files.recover(2).is_err(),"Even an uncommitted proposal must be consistent with epoch history");
+    for (range,value) in [(60..68,200u64),(68..76,39u64)] {
+        let mut changed = booked.encode();
+        changed[12..20].copy_from_slice(&3u64.to_be_bytes());
+        changed[range].copy_from_slice(&value.to_be_bytes());
+        files.staged.replace(&quotaLedger::decode(&changed).unwrap(),&key,b"staged").unwrap();
+        assert!(files.recover(3).is_err());
+    }
+    let mut changed = booked.encode();
+    changed[12..20].copy_from_slice(&3u64.to_be_bytes());
+    changed[42..44].copy_from_slice(&444u16.to_be_bytes());
+    files.staged.replace(&quotaLedger::decode(&changed).unwrap(),&key,b"staged").unwrap();
+    assert!(files.recover(3).is_err());
+    let (next,_) = booked.reserve(0,20).unwrap();
+    files.staged.replace(&next,&key,b"staged").unwrap();
+    assert_eq!(files.recover(3).unwrap(),next);
+    files.committed.replace(&initial(),&key,b"committed").unwrap();
+    assert_eq!(files.recover(3).unwrap(),next,"Consistent revision gaps remain recoverable");
+}

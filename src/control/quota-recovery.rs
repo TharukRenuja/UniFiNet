@@ -93,6 +93,28 @@ pub fn recoverQuotaLedger(
         if left.revision() == right.revision() && left != right {
             return Err(invalid("Same-revision ledgers conflict"));
         }
+        if left.revision() != right.revision() {
+            let (older, newer) = if left.revision() < right.revision() {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            if older.rows().len() != newer.rows().len()
+                || older
+                    .rows()
+                    .iter()
+                    .zip(newer.rows())
+                    .any(|(before, after)| {
+                        before.endpoint() != after.endpoint()
+                            || before.budgetBytes() != after.budgetBytes()
+                            || before.reservedBytes() > after.reservedBytes()
+                    })
+            {
+                return Err(invalid(
+                    "Ledger history changes scope, budget or decreases reservations within an epoch",
+                ));
+            }
+        }
     }
     committed
         .filter(|ledger| ledger.revision() == trustedRevision)
