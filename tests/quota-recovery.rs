@@ -360,3 +360,29 @@ fn recoveryRejectsAuthenticatedRefundsOrScopeChangesWithinEpoch() {
     files.committed.replace(&initial(),&key,b"committed").unwrap();
     assert_eq!(files.recover(3).unwrap(),next,"Consistent revision gaps remain recoverable");
 }
+
+
+#[test]
+fn promotionRecoversAnchoredReservationWithoutGrantingItAgain() {
+    use unifinet::control::quotaRecovery::promoteQuotaLedger;
+    let mut files = fixture::new(); files.seed();
+    let (booked,_) = initial().reserve(0,40).unwrap();
+    files.staged.replace(&booked,&key,b"staged").unwrap();
+    let granted = Cell::new(false);
+    let denied = commitQuotaReservation(&mut files.committed,&mut files.staged,2,&epoch,0,10,&key,b"committed",b"staged",|_,_|Ok(()), |_| {granted.set(true);Ok(())}).unwrap_err();
+    assert_eq!(denied.phase,quotaRecoveryPhase::validation);
+    assert!(!granted.get());
+    fs::write(files.path.join("committed/pending"),b"unreconciled operation").unwrap();
+    let failed = promoteQuotaLedger(&mut files.committed,&files.staged,2,&epoch,&key,b"committed",b"staged").unwrap_err();
+    assert_eq!(failed.phase,quotaRecoveryPhase::promotion);
+    fs::remove_file(files.path.join("committed/pending")).unwrap();
+    let recovered = promoteQuotaLedger(&mut files.committed,&files.staged,2,&epoch,&key,b"committed",b"staged").unwrap();
+    assert_eq!(recovered,booked);
+    assert!(!granted.get());
+    fs::write(files.path.join("committed/pending"),b"must not touch during no-op promotion").unwrap();
+    assert_eq!(promoteQuotaLedger(&mut files.committed,&files.staged,2,&epoch,&key,b"committed",b"staged").unwrap(),booked);
+    fs::remove_file(files.path.join("committed/pending")).unwrap();
+    let next = commitQuotaReservation(&mut files.committed,&mut files.staged,2,&epoch,0,10,&key,b"committed",b"staged",|old,new| {assert_eq!((old,new),(2,3));Ok(())}, |lease| {assert_eq!(lease.rows()[0].allowanceBytes(),10);granted.set(true);Ok(())}).unwrap();
+    assert!(granted.get());
+    assert_eq!(next.rows()[0].reservedBytes(),50);
+}

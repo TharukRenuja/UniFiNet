@@ -177,3 +177,37 @@ pub fn commitQuotaReservation(
     grant(&lease).map_err(|error| failure(quotaRecoveryPhase::grant, error))?;
     Ok(next)
 }
+
+/// Promote only the exact independently anchored ledger. Never grants or reconstructs a lease.
+/// The host retains both writer locks and serializes trusted authority through completion.
+/// An error may follow a visible replacement; reread authority and reconcile, never infer rollback.
+pub fn promoteQuotaLedger(
+    committed: &mut ledgerFile,
+    staged: &ledgerFile,
+    trustedRevision: u64,
+    expectedEpoch: &[u8; 16],
+    key: &[u8; 32],
+    committedBinding: &[u8],
+    stagedBinding: &[u8],
+) -> Result<quotaLedger, quotaRecoveryError> {
+    let recovered = recoverQuotaLedger(
+        committed,
+        staged,
+        trustedRevision,
+        expectedEpoch,
+        key,
+        committedBinding,
+        stagedBinding,
+    )
+    .map_err(|error| failure(quotaRecoveryPhase::validation, error))?;
+    match committed.read(key, committedBinding) {
+        Ok(current) if current == recovered => return Ok(recovered),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(failure(quotaRecoveryPhase::validation, error)),
+    }
+    committed
+        .replace(&recovered, key, committedBinding)
+        .map_err(|error| failure(quotaRecoveryPhase::promotion, error))?;
+    Ok(recovered)
+}
