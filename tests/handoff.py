@@ -42,6 +42,7 @@ class handoffChecks(unittest.TestCase):
         self.assertIn("recovery", policy)
         self.assertIn("quota-record", policy)
         self.assertIn("packet-quota", policy)
+        self.assertIn("packet-policy", policy)
         self.assertIn("quota-sealed", policy)
         self.assertIn("quota-storage", policy)
         self.assertIn("approval", policy)

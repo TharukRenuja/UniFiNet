@@ -7,8 +7,12 @@ use crate::control::{
 };
 use block2::{DynBlock, RcBlock};
 use objc2::rc::{Allocated, Retained};
+use objc2::runtime::AnyObject;
 use objc2::{ClassType, DefinedClass, MainThreadMarker, define_class, msg_send};
-use objc2_foundation::{NSError, NSObjectProtocol, ns_string};
+use objc2_foundation::{
+    NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions,
+    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSString, ns_string,
+};
 use objc2_network_extension::{
     NEFilterPacketContext, NEFilterPacketProvider, NEFilterPacketProviderVerdict, NEProvider,
     NEProviderStopReason, NETrafficDirection,
@@ -31,53 +35,18 @@ type packetHandler = dyn Fn(
     usize,
 ) -> NEFilterPacketProviderVerdict;
 static controller: OnceLock<macosPacketController> = OnceLock::new();
-struct providerState {
-    quota: packetQuotaState,
-    owner: Option<Arc<()>>,
-    running: bool,
-}
-impl providerState {
-    fn begin(&mut self, owner: &Arc<()>) -> bool {
-        if self.owner.is_some() {
-            return false;
-        }
-        self.owner = Some(owner.clone());
-        self.running = true;
-        true
-    }
-    fn owns(&self, owner: &Arc<()>) -> bool {
-        self.owner
-            .as_ref()
-            .is_some_and(|value| Arc::ptr_eq(value, owner))
-    }
-    fn stop(&mut self, owner: &Arc<()>) {
-        if self.owns(owner) {
-            self.running = false;
-            self.owner = None;
-            let _ = self.quota.stop();
-        }
-    }
-    fn decide(
-        &mut self,
-        owner: &Arc<()>,
-        direction: flowDirection,
-        bytes: &[u8],
-    ) -> packetQuotaDecision {
-        if !self.running || !self.owns(owner) {
-            return packetQuotaDecision::drop;
-        }
-        self.quota.decide(Some(direction), bytes)
-    }
-}
+use super::packetState::providerState;
 /// In-process authority only. Authenticate the host before publishing a fresh allowance.
 /// Counters measure presented IP packet bytes, not delivered payload or physical wire bytes.
 pub struct macosPacketController {
     state: Mutex<providerState>,
     extensionStarted: AtomicBool,
+    managedProvider: Option<String>,
 }
 impl macosPacketController {
     /// A strictly newer explicit policy starts fresh budgets; this is not recovery of old allowance.
     pub fn publish(&self, revision: u64, quotas: &[endpointQuota]) -> io::Result<()> {
+        self.requireDirectAuthority()?;
         self.state
             .lock()
             .map_err(|_| io::Error::other("Packet quota state poisoned"))?
@@ -86,11 +55,21 @@ impl macosPacketController {
     }
     /// Fail closed at a same-or-newer nonzero revision; packets already allowed cannot be recalled.
     pub fn revoke(&self, revision: u64) -> io::Result<()> {
+        self.requireDirectAuthority()?;
         self.state
             .lock()
             .map_err(|_| io::Error::other("Packet quota state poisoned"))?
             .quota
             .revoke(revision)
+    }
+    fn requireDirectAuthority(&self) -> io::Result<()> {
+        if self.managedProvider.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Managed packet policy requires native preferences",
+            ));
+        }
+        Ok(())
     }
     pub fn usage(&self) -> io::Result<Vec<quotaUsage>> {
         self.state
@@ -152,6 +131,7 @@ fn handler(owner: Arc<()>) -> RcBlock<packetHandler> {
 }
 struct providerInstance {
     owner: Mutex<Arc<()>>,
+    observing: Mutex<bool>,
 }
 define_class!(
     #[unsafe(super = NEFilterPacketProvider)]
@@ -162,7 +142,7 @@ define_class!(
     impl packetQuotaProvider {
         #[unsafe(method_id(init))]
         fn init(this: Allocated<Self>) -> Retained<Self> {
-            let this = this.set_ivars(providerInstance { owner: Mutex::new(Arc::new(())) });
+            let this = this.set_ivars(providerInstance { owner: Mutex::new(Arc::new(())), observing: Mutex::new(false) });
             unsafe { msg_send![super(this), init] }
         }
         #[unsafe(method(startFilterWithCompletionHandler:))]
@@ -176,6 +156,13 @@ define_class!(
                 if !state.begin(&owner) { return false; }
                 claimed.set(true);
                 drop(state);
+                if value.managedProvider.is_some() {
+                    let mut observing = self.ivars().observing.lock().unwrap_or_else(|error| error.into_inner());
+                    unsafe { self.addObserver_forKeyPath_options_context(self, ns_string!("filterConfiguration"), NSKeyValueObservingOptions::New, context()); }
+                    *observing = true;
+                    self.refreshManaged(&owner);
+                    if !value.state.lock().ok().is_some_and(|state| state.quota.isActive()) { return false; }
+                }
                 let block = handler(owner);
                 // The strong native property retains this heap block. Captures are thread safe;
                 // block2 cannot express Send/Sync blocks. No provider reference cycle is created.
@@ -190,6 +177,16 @@ define_class!(
                 completion.call((Retained::as_ptr(&error).cast_mut(),));
             }
         }
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn configurationChanged(&self, keyPath: Option<&NSString>, object: Option<&AnyObject>, change: Option<&NSDictionary<NSKeyValueChangeKey, AnyObject>>, nativeContext: *mut c_void) {
+            let ours: &AnyObject = self;
+            if nativeContext == context() && object.is_some_and(|value| std::ptr::eq(value, ours)) && keyPath.is_some_and(|key| key.isEqualToString(ns_string!("filterConfiguration"))) {
+                boundary((), || {
+                    let owner = self.ivars().owner.lock().unwrap_or_else(|error| error.into_inner());
+                    self.refreshManaged(&owner);
+                });
+            } else { unsafe { let _: () = msg_send![super(self), observeValueForKeyPath: keyPath, ofObject: object, change: change, context: nativeContext]; } }
+        }
         #[unsafe(method(stopFilterWithReason:completionHandler:))]
         fn stop(&self, _reason: NEProviderStopReason, completion: &DynBlock<dyn Fn()>) {
             boundary((), || self.stopNative());
@@ -197,7 +194,29 @@ define_class!(
         }
     }
 );
+static policyContext: AtomicBool = AtomicBool::new(false);
+fn context() -> *mut c_void {
+    (&policyContext as *const AtomicBool).cast_mut().cast()
+}
 impl packetQuotaProvider {
+    fn refreshManaged(&self, owner: &Arc<()>) {
+        let Some(value) = controller.get() else {
+            return;
+        };
+        let Some(expected) = &value.managedProvider else {
+            return;
+        };
+        let update = boundary(
+            Err(io::Error::other("Packet configuration callback failed")),
+            || {
+                let configuration = unsafe { self.filterConfiguration() };
+                super::packetPolicy::read(&configuration, expected)
+            },
+        );
+        if let Ok(mut state) = value.state.lock() {
+            let _ = state.receive(owner, update);
+        }
+    }
     fn stopNative(&self) {
         // Invalidate before clearing the property so racing or retained old callbacks drop.
         let mut owner = self
@@ -209,6 +228,21 @@ impl packetQuotaProvider {
             if let Ok(mut state) = value.state.lock() {
                 state.stop(&owner);
             }
+        }
+        let mut observing = self
+            .ivars()
+            .observing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if *observing {
+            unsafe {
+                self.removeObserver_forKeyPath_context(
+                    self,
+                    ns_string!("filterConfiguration"),
+                    context(),
+                );
+            }
+            *observing = false;
         }
         *owner = Arc::new(());
         unsafe {
@@ -223,8 +257,9 @@ impl Drop for packetQuotaProvider {
 }
 /// Register once on the main thread before starting the signed system extension.
 /// Set the signed bundle's NEProviderClasses filter-packet entry to unifinetPacketQuotaProvider.
-/// This installs no configuration and enables no packet filtering by itself. Managed preferences,
-/// app identity, persistent allowances and delayed-packet rate shaping are not provided here.
+/// This installs no configuration and enables no packet filtering by itself. Use managed
+/// registration for native preference delivery. App identity, persistent allowances and
+/// delayed-packet rate shaping are not provided here.
 pub fn registerMacosPacketProvider(
     revision: u64,
     quotas: &[endpointQuota],
@@ -244,8 +279,53 @@ pub fn registerMacosPacketProvider(
                 quota,
                 owner: None,
                 running: false,
+                lastRecord: None,
             }),
             extensionStarted: AtomicBool::new(false),
+            managedProvider: None,
+        })
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Packet provider already registered",
+            )
+        })?;
+    let _ = packetQuotaProvider::class();
+    Ok(controller.get().expect("registered packet provider"))
+}
+/// Register a packet-only preference authority with an independently trusted revision floor.
+/// A process restart must obtain its floor from the host; configuration bytes alone are not freshness evidence.
+pub fn registerMacosManagedPacketProvider(
+    expectedProvider: &str,
+    revisionFloor: u64,
+) -> io::Result<&'static macosPacketController> {
+    MainThreadMarker::new().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Register packet provider on the main thread",
+        )
+    })?;
+    crate::control::filter::validateBundleIdentifier(expectedProvider)?;
+    let bundle = objc2_foundation::NSBundle::mainBundle()
+        .bundleIdentifier()
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Missing packet provider bundle identifier",
+            )
+        })?;
+    if bundle.length() > 255 || bundle.to_string() != expectedProvider {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Packet provider bundle identity mismatch",
+        ));
+    }
+    super::claimPacketProviderMode()?;
+    controller
+        .set(macosPacketController {
+            state: Mutex::new(providerState::managed(revisionFloor)),
+            extensionStarted: AtomicBool::new(false),
+            managedProvider: Some(expectedProvider.to_owned()),
         })
         .map_err(|_| {
             io::Error::new(
@@ -301,30 +381,6 @@ mod checks {
         assert!(!validPacketPointer(pointer, 19));
         assert!(!validPacketPointer(pointer, 65_576));
         assert!(validPacketPointer(pointer, 65_575));
-    }
-    #[test]
-    fn staleOwnerCannotConsumeReplacementAllowance() {
-        let quota = packetQuotaState::new();
-        quota.publish(1, &[]).unwrap();
-        let mut state = providerState {
-            quota,
-            owner: None,
-            running: false,
-        };
-        let old = Arc::new(());
-        let new = Arc::new(());
-        assert!(state.begin(&old));
-        assert!(!state.begin(&new));
-        state.stop(&old);
-        state.quota.publish(2, &[]).unwrap();
-        assert!(state.begin(&new));
-        assert_eq!(
-            state.decide(&old, flowDirection::outbound, &[]),
-            packetQuotaDecision::drop
-        );
-        state.stop(&old);
-        assert!(state.running);
-        assert!(state.owns(&new));
     }
     #[test]
     fn callbackPanicDrops() {

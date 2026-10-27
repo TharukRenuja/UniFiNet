@@ -156,3 +156,11 @@ fn claimPacketProviderMode() -> std::io::Result<()> {
 #[cfg(feature = "macosPacket")]
 #[path = "packet-provider.rs"]
 pub(crate) mod packetProvider;
+
+#[cfg(feature = "macosPacket")]
+#[path = "packet-policy.rs"]
+pub(crate) mod packetPolicy;
+
+#[cfg(feature = "macosPacket")]
+#[path = "packet-state.rs"]
+pub(crate) mod packetState;

@@ -262,3 +262,7 @@ mod macosShapingModel;
 #[cfg(all(test, feature = "topology", not(windows)))]
 #[path = "windows/topology.rs"]
 mod windowsTopologyModel;
+
+#[cfg(all(test, feature = "macosPacket", not(target_os = "macos")))]
+#[path = "macos/packet-state.rs"]
+mod macosPacketState;

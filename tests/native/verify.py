@@ -34,7 +34,7 @@ def plan(group, host, build=False, offline=False):
         commands = [cargoChecks("imap,smtp,mqttTls,framingDuplex,localIpc,transportAsync,diagnosticsAsync,ftps,sftp,websocketAsync,http3", [
             "protocols", "diagnostics", "discovery", "resolve", "asynchronous", "tls", "smtp", "imap", "mqtt", "framing", "framing-duplex", "local", "ssh", "sftp", "ftps", "quic", "http3", "websocket", "wss"])]
     elif group == "policy":
-        commands = [cargoChecks("policyStore,policyKeys,policySecret,policyKeychain,packetQuota", ["flows", "sealed", "storage", "recovery", "quota-record", "packet-quota", "quota-sealed", "quota-storage", "approval", "keys", "secret", "keychain"], True)]
+        commands = [cargoChecks("policyStore,policyKeys,policySecret,policyKeychain,packetQuota", ["flows", "sealed", "storage", "recovery", "quota-record", "packet-quota", "packet-policy", "quota-sealed", "quota-storage", "approval", "keys", "secret", "keychain"], True)]
     elif group == "macosSdk" and host == "Darwin":
         if build:
             raise ValueError("macosSdk executes SDK/setup fixtures; choose --run explicitly")

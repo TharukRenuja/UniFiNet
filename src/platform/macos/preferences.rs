@@ -1,6 +1,22 @@
 //! Native load-before-change/save chain; no app activation or authorization flow.
 #![allow(non_snake_case, non_camel_case_types)]
 use crate::control::filter::macosFilterChange;
+#[cfg(feature = "macosPacket")]
+use crate::control::packetFilter::macosPacketChange;
+enum preferenceChange {
+    socket(macosFilterChange),
+    #[cfg(feature = "macosPacket")]
+    packet(macosPacketChange),
+}
+impl preferenceChange {
+    fn validate(&self) -> io::Result<()> {
+        match self {
+            Self::socket(change) => change.validate(),
+            #[cfg(feature = "macosPacket")]
+            Self::packet(change) => change.validate(),
+        }
+    }
+}
 use block2::RcBlock;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_foundation::{NSError, NSString};
@@ -86,7 +102,7 @@ fn nativeError(error: *mut NSError) -> Option<Retained<NSError>> {
     // Native completion owns a valid NSError for the duration of the callback.
     unsafe { Retained::retain(error) }
 }
-fn loaded(manager: &NEFilterManager, change: &macosFilterChange, state: &Arc<requestState>) {
+fn loaded(manager: &NEFilterManager, change: &preferenceChange, state: &Arc<requestState>) {
     let configuration = unsafe { manager.providerConfiguration() };
     let identifier = configuration
         .as_ref()
@@ -98,49 +114,112 @@ fn loaded(manager: &NEFilterManager, change: &macosFilterChange, state: &Arc<req
     let packet = configuration.as_ref().is_some_and(|value| unsafe {
         value.filterPackets() || value.filterPacketProviderBundleIdentifier().is_some()
     });
-    if !change.admits(
-        current.as_deref(),
-        configuration.is_some() || unsafe { manager.isEnabled() },
-        packet,
-    ) {
+    let hasConfiguration = configuration.is_some() || unsafe { manager.isEnabled() };
+    let admitted = match change {
+        preferenceChange::socket(change) => {
+            change.admits(current.as_deref(), hasConfiguration, packet)
+        }
+        #[cfg(feature = "macosPacket")]
+        preferenceChange::packet(change) => {
+            let packetIdentifier = configuration
+                .as_ref()
+                .and_then(|value| unsafe { value.filterPacketProviderBundleIdentifier() });
+            let packetCurrent = packetIdentifier
+                .as_ref()
+                .filter(|value| value.length() <= 255)
+                .map(|value| value.to_string());
+            let socket = current.is_some()
+                || configuration.as_ref().is_some_and(|value| unsafe {
+                    value.filterSockets() || value.filterDataProviderBundleIdentifier().is_some()
+                });
+            change.admits(packetCurrent.as_deref(), hasConfiguration, socket)
+        }
+    };
+    if !admitted {
         state.finish(Err(macosFilterPreferenceError::ownershipMismatch));
         return;
     }
-    let removal = matches!(change, macosFilterChange::remove { .. });
+    let removal = match change {
+        preferenceChange::socket(change) => matches!(change, macosFilterChange::remove { .. }),
+        #[cfg(feature = "macosPacket")]
+        preferenceChange::packet(change) => matches!(change, macosPacketChange::remove { .. }),
+    };
     match change {
-        macosFilterChange::configure {
-            providerBundleIdentifier,
-            label,
-            enabled,
-        } => {
-            let configuration =
-                configuration.unwrap_or_else(|| unsafe { NEFilterProviderConfiguration::new() });
-            unsafe {
-                configuration.setFilterDataProviderBundleIdentifier(Some(&NSString::from_str(
-                    providerBundleIdentifier,
-                )));
-                configuration.setFilterSockets(true);
-                configuration.setFilterPackets(false);
-                manager.setProviderConfiguration(Some(&configuration));
-                manager.setLocalizedDescription(Some(&NSString::from_str(label)));
-                manager.setEnabled(*enabled);
+        preferenceChange::socket(change) => match change {
+            macosFilterChange::configure {
+                providerBundleIdentifier,
+                label,
+                enabled,
+            } => {
+                let configuration = configuration
+                    .unwrap_or_else(|| unsafe { NEFilterProviderConfiguration::new() });
+                unsafe {
+                    configuration.setFilterDataProviderBundleIdentifier(Some(&NSString::from_str(
+                        providerBundleIdentifier,
+                    )));
+                    configuration.setFilterSockets(true);
+                    configuration.setFilterPackets(false);
+                    manager.setProviderConfiguration(Some(&configuration));
+                    manager.setLocalizedDescription(Some(&NSString::from_str(label)));
+                    manager.setEnabled(*enabled);
+                }
             }
-        }
-        macosFilterChange::publishPolicy { update, .. } => {
-            let Some(configuration) = configuration else {
-                state.finish(Err(macosFilterPreferenceError::ownershipMismatch));
-                return;
-            };
-            if super::policy::write(&configuration, update).is_err() {
-                state.finish(Err(macosFilterPreferenceError::policyRejected));
-                return;
+            macosFilterChange::publishPolicy { update, .. } => {
+                let Some(configuration) = configuration else {
+                    state.finish(Err(macosFilterPreferenceError::ownershipMismatch));
+                    return;
+                };
+                if super::policy::write(&configuration, update).is_err() {
+                    state.finish(Err(macosFilterPreferenceError::policyRejected));
+                    return;
+                }
+                unsafe {
+                    manager.setProviderConfiguration(Some(&configuration));
+                }
             }
-            unsafe {
-                manager.setProviderConfiguration(Some(&configuration));
+            macosFilterChange::setEnabled { enabled, .. } => unsafe {
+                manager.setEnabled(*enabled)
+            },
+            macosFilterChange::remove { .. } => (),
+        },
+        #[cfg(feature = "macosPacket")]
+        preferenceChange::packet(change) => match change {
+            macosPacketChange::configure {
+                providerBundleIdentifier,
+                label,
+                enabled,
+            } => {
+                let configuration = configuration
+                    .unwrap_or_else(|| unsafe { NEFilterProviderConfiguration::new() });
+                unsafe {
+                    configuration.setFilterPacketProviderBundleIdentifier(Some(
+                        &NSString::from_str(providerBundleIdentifier),
+                    ));
+                    configuration.setFilterPackets(true);
+                    configuration.setFilterSockets(false);
+                    manager.setProviderConfiguration(Some(&configuration));
+                    manager.setLocalizedDescription(Some(&NSString::from_str(label)));
+                    manager.setEnabled(*enabled);
+                }
             }
-        }
-        macosFilterChange::setEnabled { enabled, .. } => unsafe { manager.setEnabled(*enabled) },
-        macosFilterChange::remove { .. } => (),
+            macosPacketChange::publishPolicy { update, .. } => {
+                let Some(configuration) = configuration else {
+                    state.finish(Err(macosFilterPreferenceError::ownershipMismatch));
+                    return;
+                };
+                if super::packetPolicy::write(&configuration, update).is_err() {
+                    state.finish(Err(macosFilterPreferenceError::policyRejected));
+                    return;
+                }
+                unsafe {
+                    manager.setProviderConfiguration(Some(&configuration));
+                }
+            }
+            macosPacketChange::setEnabled { enabled, .. } => unsafe {
+                manager.setEnabled(*enabled)
+            },
+            macosPacketChange::remove { .. } => (),
+        },
     }
     let state = state.clone();
     let completion = RcBlock::new(move |error: *mut NSError| {
@@ -175,6 +254,21 @@ fn loaded(manager: &NEFilterManager, change: &macosFilterChange, state: &Arc<req
 /// Rust callback panics are contained; host panic hooks may still log. No service/bundle installed.
 pub fn requestMacosFilterChange(
     change: macosFilterChange,
+    completion: impl FnOnce(Result<(), macosFilterPreferenceError>) + Send + 'static,
+) -> io::Result<()> {
+    requestChange(preferenceChange::socket(change), completion)
+}
+/// Explicit packet-only preference mutation. Shares serialization and completion semantics with
+/// requestMacosFilterChange; rejects socket, foreign and ambiguous configurations.
+#[cfg(feature = "macosPacket")]
+pub fn requestMacosPacketChange(
+    change: macosPacketChange,
+    completion: impl FnOnce(Result<(), macosFilterPreferenceError>) + Send + 'static,
+) -> io::Result<()> {
+    requestChange(preferenceChange::packet(change), completion)
+}
+fn requestChange(
+    change: preferenceChange,
     completion: impl FnOnce(Result<(), macosFilterPreferenceError>) + Send + 'static,
 ) -> io::Result<()> {
     change.validate()?;

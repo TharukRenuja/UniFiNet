@@ -13,5 +13,5 @@ xcrun --sdk macosx swiftc -typecheck tests/native/filter.swift
 xcrun --sdk macosx clang -fsyntax-only -fmodules -mmacosx-version-min=10.15 tests/native/filter.m
 xcrun --sdk macosx clang -fsyntax-only -fblocks -fmodules -mmacosx-version-min=10.15 tests/native/packet-abi.m
 cargo check --locked --features macosPacket,trafficObserve --lib
-cargo test --locked --features macosPacket,trafficObserve --lib --test flows --test packet-quota --test traffic "$@"
+cargo test --locked --features macosPacket,trafficObserve --lib --test flows --test packet-quota --test packet-policy --test traffic "$@"
 cargo run --locked --offline --features macosFilter --example flows
