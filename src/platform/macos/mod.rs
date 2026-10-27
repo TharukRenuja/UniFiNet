@@ -168,3 +168,6 @@ pub(crate) mod packetState;
 #[cfg(feature = "macosPacket")]
 #[path = "packet-delay.rs"]
 pub(crate) mod packetDelay;
+
+#[cfg(feature = "macosVpn")]
+pub(crate) mod personal;

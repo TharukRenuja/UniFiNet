@@ -275,3 +275,7 @@ mod macosPacketState;
 #[cfg(all(test, feature = "windowsPacket", not(windows)))]
 #[path = "windows/divert-model.rs"]
 mod divertModelChecks;
+
+#[cfg(all(test, feature = "macosVpn", not(target_os = "macos")))]
+#[path = "macos/personal.rs"]
+mod personalChecks;

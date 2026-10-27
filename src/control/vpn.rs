@@ -509,3 +509,59 @@ mod dispatchChecks {
         }
     }
 }
+
+/// Scalar view of the calling app's Personal VPN manager, not all system tunnels.
+/// Native status retains Apple's NEVPNStatus value, including unknown future values.
+#[cfg(feature = "macosVpn")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct macosPersonalVpnStatus {
+    pub configured: bool,
+    pub enabled: bool,
+    pub onDemandEnabled: bool,
+    pub nativeStatus: isize,
+}
+#[cfg(all(feature = "macosVpn", target_os = "macos"))]
+pub use crate::platform::macos::personal::macosPersonalVpnError;
+#[cfg(all(feature = "macosVpn", not(target_os = "macos")))]
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum macosPersonalVpnError {
+    callbackFailure,
+}
+/// Load current app-owned Personal VPN preferences on the macOS main thread.
+/// Requires native entitlement/signing policy and a live main run loop. No settings,
+/// credentials, connection start/stop, activation or elevation are performed.
+/// Only one wrapper request may be pending; hosts must serialize direct singleton use too.
+/// Completion has no hard deadline/cancellation; do not retry unacknowledged work.
+/// Early Err does not call completion. Callback panics are contained (panic hooks may log).
+/// Flags/status are a non-atomic view, not route, encryption or Internet reachability proof.
+#[cfg(feature = "macosVpn")]
+pub fn requestMacosPersonalVpnStatus(
+    completion: impl FnOnce(Result<macosPersonalVpnStatus, macosPersonalVpnError>) + Send + 'static,
+) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::personal::request(completion)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = completion;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Personal VPN manager unavailable",
+        ))
+    }
+}
+
+#[cfg(all(test, feature = "macosVpn", not(target_os = "macos")))]
+mod personalChecks {
+    #[test]
+    fn unavailableDoesNotInvokeCompletion() {
+        let result = super::requestMacosPersonalVpnStatus(|_| panic!("unexpected completion"));
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Unsupported);
+        let value = super::macosPersonalVpnStatus {
+            configured: false, enabled: false, onDemandEnabled: false, nativeStatus: 12345,
+        };
+        assert_eq!(value.nativeStatus, 12345);
+    }
+}
