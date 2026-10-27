@@ -395,3 +395,54 @@ fn isolatedQuotaReadback() {
         assert_eq!(zero.recv(&mut bytes).unwrap(),100,"Killed lease owner must release transient rules");
     }
 }
+
+#[cfg(feature = "policyStore")]
+#[test]
+#[ignore = "Fresh mapped-user/network namespace only; encrypted reservation and native grant"]
+fn isolatedReservationCommit() {
+    use std::{cell::Cell, fs, os::unix::fs::DirBuilderExt};
+    use unifinet::control::{ledgerStorage::openLedgerFile, quotaLedger::quotaLedger, quotaRecovery::{commitQuotaReservation,recoverQuotaLedger}};
+    requireNamespace();
+    assert_eq!(std::env::var("unifinetQuotaProof").as_deref(),Ok("isolated"));
+    assert!(std::process::Command::new("ip").args(["link","set","lo","up"]).status().unwrap().success());
+    struct directory(std::path::PathBuf);
+    impl Drop for directory { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+    for bind in ["127.0.0.1:0","[::1]:0"] {
+        let receiver = UdpSocket::bind(bind).unwrap();
+        receiver.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let sender = UdpSocket::bind(bind).unwrap();
+        let endpoint = endpointBlock { address: receiver.local_addr().unwrap().ip(), port: receiver.local_addr().unwrap().port(), protocol: socketProtocol::udp };
+        let root = directory(std::env::temp_dir().join(format!("unifinetReservation{}-{}",std::process::id(),receiver.local_addr().unwrap().port())));
+        fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
+        for slot in ["committed","staged"] { fs::DirBuilder::new().mode(0o700).create(root.0.join(slot)).unwrap(); }
+        let mut committed = openLedgerFile(&root.0.join("committed")).unwrap();
+        let mut staged = openLedgerFile(&root.0.join("staged")).unwrap();
+        let epoch = [5;16]; let key = [6;32];
+        committed.replace(&quotaLedger::new(epoch,1,&[endpointQuota{endpoint:endpoint.clone(),budgetBytes:1024}]).unwrap(),&key,b"committed").unwrap();
+        let authority = Cell::new(1);
+        let mut controller = createTransientBlocker().unwrap();
+        for expected in [1,2] {
+            controller.replace(&[endpoint.clone()]).unwrap();
+            match sender.send_to(&[1;100],receiver.local_addr().unwrap()) { Ok(sent)=>assert_eq!(sent,100), Err(error)=>assert_eq!(error.kind(),std::io::ErrorKind::PermissionDenied) }
+            let mut bytes = [0;256];
+            assert!(receiver.recv(&mut bytes).is_err());
+            let next = commitQuotaReservation(&mut committed,&mut staged,expected,&epoch,0,512,&key,b"committed",b"staged",
+                |old,new| { assert_eq!(authority.get(),old); authority.set(new); Ok(()) },
+                |lease| {
+                    let encrypted = fs::read(root.0.join("committed/policy"))?;
+                    let saved = quotaLedger::openSealed(&encrypted,&key,b"committed")?;
+                    assert_eq!(saved.revision(),authority.get());
+                    assert_eq!(saved.rows()[0].reservedBytes(),512*expected);
+                    controller.replaceLease(lease)
+                }).unwrap();
+            sender.send_to(&[2;100],receiver.local_addr().unwrap()).unwrap();
+            assert_eq!(receiver.recv(&mut bytes).unwrap(),100);
+            let recovered = recoverQuotaLedger(&committed,&staged,authority.get(),&epoch,&key,b"committed",b"staged").unwrap();
+            assert_eq!(recovered,next);
+        }
+        let spent = recoverQuotaLedger(&committed,&staged,3,&epoch,&key,b"committed",b"staged").unwrap();
+        assert_eq!(spent.rows()[0].reservedBytes(),1024);
+        assert!(spent.reserve(0,1).is_err(),"Unused previous allowance must never be refunded");
+        controller.replace(&[]).unwrap();
+    }
+}
