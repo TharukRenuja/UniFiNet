@@ -342,5 +342,29 @@ fn isolatedQuotaReadback() {
         );
         controller.replace(&[]).unwrap();
         assert!(controller.listQuotas().unwrap().is_empty());
+
+        use unifinet::control::quotaLedger::quotaLedger;
+        let zero = UdpSocket::bind(bind).unwrap();
+        zero.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let rows = [receiver.local_addr().unwrap(), zero.local_addr().unwrap()].map(|address| endpointQuota {
+            endpoint: endpointBlock { address: address.ip(), port: address.port(), protocol: socketProtocol::udp },
+            budgetBytes: 4096,
+        });
+        let (_, lease) = quotaLedger::new([1;16], 1, &rows).unwrap().reserve(0, 1024).unwrap();
+        controller.replaceLease(&lease).unwrap();
+        sender.send_to(&[1;100], receiver.local_addr().unwrap()).unwrap();
+        assert_eq!(receiver.recv(&mut bytes).unwrap(),100);
+        for (address, count) in [(zero.local_addr().unwrap(),100), (receiver.local_addr().unwrap(),2000)] {
+            match sender.send_to(&vec![2;count], address) {
+                Ok(sent) => assert_eq!(sent,count),
+                Err(error) => assert_eq!(error.kind(),std::io::ErrorKind::PermissionDenied),
+            }
+        }
+        assert!(zero.recv(&mut bytes).is_err());
+        assert!(receiver.recv(&mut bytes).is_err());
+        assert_eq!(controller.listQuotas().unwrap_err().kind(),std::io::ErrorKind::InvalidInput);
+        controller.replace(&[]).unwrap();
+        sender.send_to(&[3;100], zero.local_addr().unwrap()).unwrap();
+        assert_eq!(zero.recv(&mut bytes).unwrap(),100);
     }
 }
