@@ -35,6 +35,7 @@ queueControl = ["interfaceControl", "windows-sys?/Win32_NetworkManagement_QoS", 
 queueInfo = ["dep:netlink-sys", "dep:netlink-packet-core", "dep:netlink-packet-route", "dep:libc"]
 tunnel = ["dep:libc", "dep:windows-sys", "windows-sys?/Win32_System_LibraryLoader"]
 linkInfo = ["dep:netlink-sys", "dep:netlink-packet-core", "dep:netlink-packet-route", "dep:libc", "dep:windows-sys"]
+vpnControl = ["vpnInfo"]
 vpnInfo = ["dep:system-configuration", "dep:zbus", "dep:async-io", "dep:futures-util", "dep:windows-sys", "windows-sys?/Win32_NetworkManagement_Rras"]
 dnsControl = ["dep:system-configuration", "dep:zbus", "dep:async-io", "dep:futures-util", "dep:windows-sys", "windows-sys?/Win32_System_LibraryLoader"]
 addressControl = ["interfaceControl", "interfaces"]

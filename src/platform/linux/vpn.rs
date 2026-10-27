@@ -6,8 +6,8 @@ use crate::system::{
 };
 use std::{collections::HashSet, io, time::Instant};
 use zbus::{
-    zvariant::{OwnedObjectPath, OwnedValue},
     Connection,
+    zvariant::{OwnedObjectPath, OwnedValue},
 };
 #[allow(non_upper_case_globals)]
 const service: &str = "org.freedesktop.NetworkManager";
@@ -24,7 +24,9 @@ fn failure(error: zbus::Error) -> io::Error {
         zbus::Error::MethodError(name, _, _)
             if matches!(
                 name.as_str(),
-                "org.freedesktop.DBus.Error.AccessDenied" | "org.freedesktop.DBus.Error.AuthFailed"
+                "org.freedesktop.DBus.Error.AccessDenied"
+                    | "org.freedesktop.DBus.Error.AuthFailed"
+                    | "org.freedesktop.NetworkManager.PermissionDenied"
             ) =>
         {
             io::ErrorKind::PermissionDenied
@@ -253,3 +255,89 @@ async fn run(
 #[cfg(test)]
 #[path = "../../../tests/support/vpn.rs"]
 mod checks;
+
+#[cfg(feature = "vpnControl")]
+pub(crate) fn deactivate(
+    deadline: Instant,
+    target: &crate::control::vpn::networkManagerVpnTarget,
+) -> io::Result<()> {
+    async_io::block_on(deactivateRun(deadline, target, async {
+        Connection::system().await.map_err(failure)
+    }))
+}
+#[cfg(feature = "vpnControl")]
+async fn deactivateRun(
+    deadline: Instant,
+    target: &crate::control::vpn::networkManagerVpnTarget,
+    connection: impl std::future::Future<Output = io::Result<Connection>>,
+) -> io::Result<()> {
+    let mut attempted = false;
+    let mut acknowledged = false;
+    let result = {
+        let work = async {
+            crate::control::vpn::validate(target)?;
+            remaining(deadline)?;
+            let connection = connection.await?;
+            let snapshot = query(&connection, deadline, 4096).await?;
+            if snapshot.nativeOwner != target.nativeOwner || snapshot.truncated {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "VPN owner or inventory changed",
+                ));
+            }
+            if !snapshot
+                .connections
+                .iter()
+                .any(|row| row.activeConnectionPath == target.activeConnectionPath)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "VPN target absent from current provider inventory",
+                ));
+            }
+            remaining(deadline)?;
+            let path = zbus::zvariant::ObjectPath::try_from(target.activeConnectionPath.as_str())
+                .map_err(|_| invalid())?;
+            attempted = true;
+            let reply = connection
+                .call_method(
+                    Some(target.nativeOwner.as_str()),
+                    "/org/freedesktop/NetworkManager",
+                    Some(service),
+                    "DeactivateConnection",
+                    &(path,),
+                )
+                .await
+                .map_err(failure)?;
+            acknowledged = true;
+            if reply.data().len() > 4096 {
+                return Err(invalid());
+            }
+            reply.body().deserialize::<()>().map_err(|_| invalid())?;
+            let bus = zbus::fdo::DBusProxy::new(&connection)
+                .await
+                .map_err(failure)?;
+            let owner = bus
+                .get_name_owner(zbus::names::BusName::try_from(service).map_err(|_| invalid())?)
+                .await
+                .map_err(|error| failure(error.into()))?;
+            if owner.as_str() != target.nativeOwner {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "VPN provider changed after submission",
+                ));
+            }
+            Ok(())
+        };
+        let timer = async_io::Timer::at(deadline);
+        futures_util::pin_mut!(work, timer);
+        match futures_util::future::select(work, timer).await {
+            futures_util::future::Either::Left((result, _)) => result,
+            futures_util::future::Either::Right(_) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "VPN deactivation deadline expired",
+            )),
+        }
+    };
+    crate::control::finishChange(deadline, result, attempted, acknowledged)
+}

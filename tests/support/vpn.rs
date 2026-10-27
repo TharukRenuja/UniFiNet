@@ -16,6 +16,21 @@ impl Drop for privateBus {
 struct rootFixture(Arc<Mutex<Vec<OwnedObjectPath>>>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager")]
 impl rootFixture {
+    #[zbus(name = "DeactivateConnection")]
+    fn deactivateConnection(&self, target: OwnedObjectPath) -> zbus::fdo::Result<()> {
+        if target == path(2) {
+            return Err(zbus::fdo::Error::AccessDenied(
+                "private control denial".into(),
+            ));
+        }
+        let mut paths = self.0.lock().unwrap();
+        let index = paths
+            .iter()
+            .position(|path| *path == target)
+            .ok_or_else(|| zbus::fdo::Error::InvalidArgs("Unknown target".into()))?;
+        paths.remove(index);
+        Ok(())
+    }
     #[zbus(property, name = "ActiveConnections")]
     fn activeConnections(&self) -> Vec<OwnedObjectPath> {
         self.0.lock().unwrap().clone()
@@ -190,6 +205,86 @@ fn privateVpnInventoryKeepsProviderScopeBoundsAndNativeUnknowns() {
         assert!(!snapshot.connections[1].nativeVpnFlag);
         assert!(snapshot.connections[1].defaultIpv4);
         assert!(!snapshot.connections[1].defaultIpv6);
+        #[cfg(feature = "vpnControl")]
+        {
+            use crate::control::{networkChangeError, vpn::networkManagerVpnTarget};
+            let owner = provider.unique_name().unwrap().to_string();
+            let target = networkManagerVpnTarget {
+                nativeOwner: owner.clone(),
+                activeConnectionPath: path(1).to_string(),
+            };
+            for invalid in [
+                networkManagerVpnTarget {
+                    nativeOwner: ":1.99999".into(),
+                    ..target.clone()
+                },
+                networkManagerVpnTarget {
+                    activeConnectionPath: path(3).to_string(),
+                    ..target.clone()
+                },
+            ] {
+                let error = deactivateRun(
+                    Instant::now() + Duration::from_secs(3),
+                    &invalid,
+                    std::future::ready(Ok(client.clone())),
+                )
+                .await
+                .unwrap_err();
+                let detail = error
+                    .get_ref()
+                    .unwrap()
+                    .downcast_ref::<networkChangeError>()
+                    .unwrap();
+                assert!(!detail.submissionAttempted);
+                assert!(!detail.nativeAcknowledged);
+                assert_eq!(paths.lock().unwrap().len(), 3);
+            }
+            let denied = networkManagerVpnTarget {
+                activeConnectionPath: path(2).to_string(),
+                ..target.clone()
+            };
+            let error = deactivateRun(
+                Instant::now() + Duration::from_secs(3),
+                &denied,
+                std::future::ready(Ok(client.clone())),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            let detail = error
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<networkChangeError>()
+                .unwrap();
+            assert!(detail.submissionAttempted);
+            assert!(!detail.nativeAcknowledged);
+            assert_eq!(paths.lock().unwrap().len(), 3);
+            deactivateRun(
+                Instant::now() + Duration::from_secs(3),
+                &target,
+                std::future::ready(Ok(client.clone())),
+            )
+            .await
+            .unwrap();
+            assert!(!paths.lock().unwrap().contains(&path(1)));
+            *paths.lock().unwrap() = vec![path(1), path(2), path(3)];
+            let error = deactivateRun(
+                Instant::now() + Duration::from_millis(10),
+                &target,
+                std::future::pending(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            assert!(
+                !error
+                    .get_ref()
+                    .unwrap()
+                    .downcast_ref::<networkChangeError>()
+                    .unwrap()
+                    .submissionAttempted
+            );
+        }
         for limit in [0, 1] {
             let snapshot = query(&client, Instant::now() + Duration::from_secs(3), limit)
                 .await
@@ -228,9 +323,11 @@ fn privateVpnInventoryKeepsProviderScopeBoundsAndNativeUnknowns() {
         assert_eq!(malformed.kind(), io::ErrorKind::InvalidData);
         assert!(!format!("{malformed:?}").contains("private"));
         *paths.lock().unwrap() = vec![path(88)];
-        assert!(query(&client, Instant::now() + Duration::from_secs(3), 10)
-            .await
-            .is_err());
+        assert!(
+            query(&client, Instant::now() + Duration::from_secs(3), 10)
+                .await
+                .is_err()
+        );
         *paths.lock().unwrap() = vec![path(4)];
         let error = query(&client, Instant::now() + Duration::from_secs(3), 10)
             .await
