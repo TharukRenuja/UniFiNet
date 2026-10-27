@@ -67,26 +67,81 @@ impl changes {
 struct context {
     changes: Mutex<changes>,
     failed: AtomicBool,
+    #[cfg(windows)]
+    ready: std::os::windows::io::OwnedHandle,
+    #[cfg(windows)]
+    eventError: std::sync::atomic::AtomicI32,
 }
 
 impl context {
-    fn new() -> Self {
-        Self {
+    fn new() -> io::Result<Self> {
+        #[cfg(windows)]
+        let ready = {
+            use std::os::windows::io::FromRawHandle;
+            let raw = unsafe {
+                windows_sys::Win32::System::Threading::CreateEventW(
+                    std::ptr::null(),
+                    1,
+                    1,
+                    std::ptr::null(),
+                )
+            };
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) }
+        };
+        Ok(Self {
             changes: Mutex::new(changes::new()),
             failed: AtomicBool::new(false),
+            #[cfg(windows)]
+            ready,
+            #[cfg(windows)]
+            eventError: std::sync::atomic::AtomicI32::new(0),
+        })
+    }
+    fn signal(&self) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            if unsafe {
+                windows_sys::Win32::System::Threading::SetEvent(self.ready.as_raw_handle())
+            } == 0
+            {
+                self.eventError.store(
+                    io::Error::last_os_error().raw_os_error().unwrap_or(0),
+                    Ordering::Release,
+                );
+                self.failed.store(true, Ordering::Release);
+            }
         }
+    }
+    fn fail(&self) {
+        self.failed.store(true, Ordering::Release);
+        self.signal();
+    }
+    fn failure(&self) -> io::Error {
+        #[cfg(windows)]
+        {
+            let code = self.eventError.load(Ordering::Acquire);
+            if code != 0 {
+                return io::Error::from_raw_os_error(code);
+            }
+        }
+        callbackFailure()
     }
     /// Called only from native notification callbacks. A poisoned or failed state
     /// is terminal and must not be converted into an empty successful read.
     fn push(&self, domain: topologyDomain, kind: notificationKind) {
         let Ok(mut changes) = self.changes.lock() else {
-            self.failed.store(true, Ordering::Release);
+            self.fail();
             return;
         };
         if self.failed.load(Ordering::Acquire) {
             return;
         }
         changes.push(domain, kind);
+        self.signal();
     }
 }
 
@@ -101,11 +156,11 @@ fn callbackFailure() -> io::Error {
 /// available for later reads even when the output limit was smaller than the queue.
 fn drain(context: &context, initial: bool, limit: usize) -> io::Result<topologyBatch> {
     if context.failed.load(Ordering::Acquire) {
-        return Err(callbackFailure());
+        return Err(context.failure());
     }
-    let mut changes = context.changes.lock().map_err(|_| callbackFailure())?;
+    let mut changes = context.changes.lock().map_err(|_| context.failure())?;
     if context.failed.load(Ordering::Acquire) {
-        return Err(callbackFailure());
+        return Err(context.failure());
     }
     let mut batch = topologyBatch {
         changes: Vec::new(),
@@ -120,6 +175,22 @@ fn drain(context: &context, initial: bool, limit: usize) -> io::Result<topologyB
         batch.changes.push(change);
     }
     batch.budgetExhausted = !changes.entries.is_empty();
+    #[cfg(windows)]
+    if !batch.budgetExhausted {
+        use std::os::windows::io::AsRawHandle;
+        // Reset under the producer lock so a new callback cannot lose its wakeup.
+        if unsafe {
+            windows_sys::Win32::System::Threading::ResetEvent(context.ready.as_raw_handle())
+        } == 0
+        {
+            context.eventError.store(
+                io::Error::last_os_error().raw_os_error().unwrap_or(0),
+                Ordering::Release,
+            );
+            context.fail();
+            return Err(context.failure());
+        }
+    }
     Ok(batch)
 }
 
@@ -209,7 +280,7 @@ fn deliver(
     if let Err(payload) = outcome {
         // A custom panic payload destructor could itself unwind across the FFI boundary.
         std::mem::forget(payload);
-        context.failed.store(true, Ordering::Release);
+        context.fail();
     }
 }
 
@@ -259,7 +330,7 @@ pub(crate) struct nativeWatcher {
 #[cfg(windows)]
 impl nativeWatcher {
     pub(crate) fn open() -> io::Result<Self> {
-        let context = Box::new(context::new());
+        let context = Box::new(context::new()?);
         let callerContext = (&*context as *const context).cast::<c_void>();
         let mut watcher = Self {
             initial: true,
@@ -436,7 +507,7 @@ mod checks {
 
     #[test]
     fn queueIsBoundedAndOverflowRequiresOneResync() {
-        let context = context::new();
+        let context = context::new().unwrap();
         for _ in 0..queueCapacity {
             context.push(topologyDomain::link, notificationKind::add);
         }
@@ -455,7 +526,7 @@ mod checks {
 
     #[test]
     fn initialAndUnknownNotificationsOnlyRequestResync() {
-        let context = context::new();
+        let context = context::new().unwrap();
         context.push(topologyDomain::address, notificationKind::initial);
         context.push(topologyDomain::route, notificationKind::unknown);
         let batch = drain(&context, false, 1).unwrap();
@@ -468,7 +539,7 @@ mod checks {
 
     #[test]
     fn firstReadResyncsEvenWhenTheQueueIsEmpty() {
-        let context = context::new();
+        let context = context::new().unwrap();
         let first = drain(&context, true, 4).unwrap();
         assert!(first.resyncRequired);
         assert!(first.changes.is_empty());
@@ -480,7 +551,7 @@ mod checks {
 
     #[test]
     fn limitLeavesPendingQueuedChangesForTheNextRead() {
-        let context = context::new();
+        let context = context::new().unwrap();
         context.push(topologyDomain::link, notificationKind::add);
         context.push(topologyDomain::address, notificationKind::delete);
         context.push(topologyDomain::route, notificationKind::parameter);
@@ -504,14 +575,14 @@ mod checks {
 
     #[test]
     fn failedOrPoisonedCallbackStateNeverReadsAsEmptySuccess() {
-        let failed = context::new();
+        let failed = context::new().unwrap();
         failed.failed.store(true, Ordering::Release);
         assert_eq!(
             drain(&failed, false, 1).unwrap_err().kind(),
             io::ErrorKind::BrokenPipe
         );
 
-        let poisoned = context::new();
+        let poisoned = context::new().unwrap();
         let _ = catch_unwind(AssertUnwindSafe(|| {
             let _guard = poisoned.changes.lock().unwrap();
             panic!("fixture panic poisons callback queue");
@@ -591,5 +662,45 @@ mod checks {
             routeCallback(std::ptr::null(), std::ptr::null(), MibParameterNotification);
             addressCallback(std::ptr::null(), std::ptr::null(), MibParameterNotification);
         }
+    }
+}
+
+#[cfg(windows)]
+impl std::os::windows::io::AsHandle for nativeWatcher {
+    fn as_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
+        std::os::windows::io::AsHandle::as_handle(
+            &self.context.as_ref().expect("live topology watcher").ready,
+        )
+    }
+}
+#[cfg(all(test, windows))]
+mod readinessChecks {
+    use super::*;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::WaitForSingleObject,
+    };
+    #[test]
+    fn manualReadinessStaysSignaledUntilQueueDrains() {
+        let context = context::new().unwrap();
+        let wait = || unsafe { WaitForSingleObject(context.ready.as_raw_handle(), 0) };
+        assert_eq!(wait(), WAIT_OBJECT_0);
+        drain(&context, true, 1).unwrap();
+        assert_eq!(wait(), WAIT_TIMEOUT);
+        context.push(topologyDomain::link, notificationKind::add);
+        context.push(topologyDomain::route, notificationKind::delete);
+        assert_eq!(wait(), WAIT_OBJECT_0);
+        assert!(drain(&context, false, 1).unwrap().budgetExhausted);
+        assert_eq!(wait(), WAIT_OBJECT_0);
+        drain(&context, false, 1).unwrap();
+        assert_eq!(wait(), WAIT_TIMEOUT);
+        context.push(topologyDomain::route, notificationKind::unknown);
+        assert_eq!(wait(), WAIT_OBJECT_0);
+        assert!(drain(&context, false, 1).unwrap().resyncRequired);
+        assert_eq!(wait(), WAIT_TIMEOUT);
+        context.fail();
+        assert_eq!(wait(), WAIT_OBJECT_0);
+        assert!(drain(&context, false, 1).is_err());
     }
 }

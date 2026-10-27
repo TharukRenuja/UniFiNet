@@ -12,6 +12,16 @@ use unifinet::system::topology::openTopologyWatcher;
 #[test]
 fn nativeLifecycleInitialResyncAndBoundedRead() {
     let mut watcher = openTopologyWatcher().expect("open Windows topology registrations");
+    {
+        use std::os::windows::io::{AsHandle, AsRawHandle};
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+        };
+        assert_eq!(
+            unsafe { WaitForSingleObject(watcher.as_handle().as_raw_handle(), 0) },
+            WAIT_OBJECT_0
+        );
+    }
     for limit in [0, 257] {
         assert_eq!(
             watcher.readChanges(limit).unwrap_err().kind(),

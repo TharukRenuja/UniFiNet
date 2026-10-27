@@ -122,3 +122,11 @@ impl std::os::fd::AsFd for topologyWatcher {
         self.native.as_fd()
     }
 }
+
+#[cfg(windows)]
+impl std::os::windows::io::AsHandle for topologyWatcher {
+    /// Borrowed manual-reset readiness event; wait only, never close/reset/set this handle.
+    fn as_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
+        self.native.as_handle()
+    }
+}
