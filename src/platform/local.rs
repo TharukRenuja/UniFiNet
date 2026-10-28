@@ -308,3 +308,60 @@ pub(crate) fn inspectClientToken(
     drop(guard);
     result
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn bindPrivate(path: &Path) -> io::Result<tokio::net::UnixListener> {
+    use std::{
+        fs::{self, OpenOptions},
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        },
+        path::Component,
+    };
+    let bytes = path.as_os_str().as_bytes();
+    if !path.is_absolute()
+        || bytes.len() > 100
+        || bytes.contains(&0)
+        || bytes.ends_with(b"/")
+        || path.file_name().is_none()
+        || path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid private socket pathname",
+        ));
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing socket directory"))?;
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(parent)?;
+    let metadata = directory.metadata()?;
+    let uid = unsafe { libc::geteuid() };
+    let private = |entry: &fs::Metadata| {
+        entry.is_dir() && entry.uid() == uid && entry.mode() & 0o7777 == 0o700
+    };
+    if !private(&metadata) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Socket directory is not private to the effective user",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    crate::platform::macosPrivacy::validate(&directory)?;
+    // bind itself refuses occupied names; never remove an entry in preparation for binding.
+    let listener = tokio::net::UnixListener::bind(path)?;
+    let current = fs::symlink_metadata(parent)?;
+    if !private(&current) || current.dev() != metadata.dev() || current.ino() != metadata.ino() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Socket directory changed during binding; pathname may remain",
+        ));
+    }
+    Ok(listener)
+}

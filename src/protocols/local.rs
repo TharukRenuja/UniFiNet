@@ -207,3 +207,16 @@ pub fn inspectWindowsLocalClientToken(
 ) -> io::Result<std::os::windows::io::OwnedHandle> {
     crate::platform::local::inspectClientToken(stream)
 }
+
+/// Bind a new Unix listener inside an existing effective-user-owned 0700 directory.
+/// The embedding host controls the entire directory hierarchy and serializes its mutation.
+/// Final parent symlinks and occupied endpoints are rejected; nothing is unlinked/chmodded.
+/// Requires the caller's Tokio I/O runtime. Socket mode follows umask; the private directory
+/// is the access boundary. Use native peer admission separately. Same-UID/privileged mutation
+/// is outside this boundary. Dropping closes the listener but leaves its filesystem pathname;
+/// explicit host-owned stale-path reconciliation is required. A failed post-bind directory
+/// recheck can also leave the created pathname: do not blindly retry or delete it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn bindPrivateLocal(path: &Path) -> io::Result<UnixListener> {
+    crate::platform::local::bindPrivate(path)
+}

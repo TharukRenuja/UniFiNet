@@ -43,7 +43,7 @@ mod unix {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
-    #[cfg(all(feature = "firewall", feature = "framing"))]
+    #[cfg(all(feature = "firewall", feature = "framing", any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn nativeUidBoundPolicyFramesRejectReplay() {
         use std::os::unix::fs::MetadataExt;
@@ -53,13 +53,13 @@ mod unix {
             },
             protocols::{
                 framing::newFramedStream,
-                local::{acceptLocalUser, connectLocalUser},
+                local::{acceptLocalUser, connectLocalUser, bindPrivateLocal},
             },
         };
         runtime().block_on(async {
             let directory = fixtureDirectory::create();
             let path = directory.endpoint();
-            let listener = UnixListener::bind(&path).unwrap();
+            let listener = bindPrivateLocal(&path).unwrap();
             let uid = fs::metadata(&directory.0).unwrap().uid();
             let timeout = Duration::from_secs(2);
             let clientPath = path.clone();
@@ -117,6 +117,40 @@ mod unix {
             };
             server.await;
             client.await.unwrap();
+        });
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn privateListenerRefusesOccupiedOrNonprivateDirectories() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        use unifinet::protocols::local::bindPrivateLocal;
+        runtime().block_on(async {
+            let directory = fixtureDirectory::create();
+            let path = directory.endpoint();
+            let listener = bindPrivateLocal(&path).unwrap();
+            let mut stream = connectLocal(&path, Duration::from_secs(1)).await.unwrap();
+            let (mut peer, _) = listener.accept().await.unwrap();
+            stream.write_all(b"x").await.unwrap();
+            let mut bytes = [0; 1];
+            peer.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"x");
+            assert!(bindPrivateLocal(&path).is_err());
+            drop(listener);
+            assert!(path.exists(), "Drop does not unlink a potentially shared pathname");
+            assert!(bindPrivateLocal(&path).is_err());
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, b"foreign entry").unwrap();
+            assert!(bindPrivateLocal(&path).is_err());
+            assert_eq!(fs::read(&path).unwrap(), b"foreign entry");
+            fs::remove_file(&path).unwrap();
+            fs::set_permissions(&directory.0, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(bindPrivateLocal(&path).is_err());
+            assert!(!path.exists());
+            fs::set_permissions(&directory.0, fs::Permissions::from_mode(0o700)).unwrap();
+            let link = directory.0.join("link");
+            symlink(&directory.0, &link).unwrap();
+            assert!(bindPrivateLocal(&link.join("socket")).is_err());
+            assert!(!directory.0.join("socket").exists());
         });
     }
     #[test]
