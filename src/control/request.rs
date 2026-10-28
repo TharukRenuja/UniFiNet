@@ -94,6 +94,18 @@ pub struct policyRequestSession {
     approval: policyApproval,
 }
 impl policyRequestSession {
+    /// Generate a fresh OS-random challenge for one already authenticated connection.
+    /// Send the returned ID only through that connection after server authentication.
+    /// Entropy failure is an error; never fall back to time, process IDs or fixed challenges.
+    #[cfg(feature = "policySeal")]
+    pub fn newRandom(nativePrincipal: &[u8], trustedScope: &[u8]) -> io::Result<(Self, [u8; 32])> {
+        use aes_gcm::aead::Generate;
+        let sessionId = <[u8; 32]>::try_generate().map_err(io::Error::other)?;
+        Ok((
+            Self::new(sessionId, nativePrincipal, trustedScope)?,
+            sessionId,
+        ))
+    }
     pub fn new(
         sessionId: [u8; 32],
         nativePrincipal: &[u8],

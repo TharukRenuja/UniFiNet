@@ -417,3 +417,30 @@ fn crossTaskRevocationDeniesPromptCompletionAndExistingTicket() {
         );
     }
 }
+
+#[test]
+#[cfg(feature = "policySeal")]
+fn generatedChallengeAdmitsOnlyItsOwnConnection() {
+    use unifinet::control::flows::{policyRequest, policyRequestSession};
+    let (mut first, firstId) = policyRequestSession::newRandom(b"peer", b"scope").unwrap();
+    let (mut second, secondId) = policyRequestSession::newRandom(b"peer", b"scope").unwrap();
+    assert_ne!(firstId, [0; 32]);
+    assert_ne!(secondId, [0; 32]);
+    assert_ne!(firstId, secondId);
+    let request = policyRequest::new(firstId, 1, update(1))
+        .unwrap()
+        .encode()
+        .unwrap();
+    assert!(first.admit(&request).is_ok());
+    assert!(second.admit(&request).is_err());
+    let ownRequest = policyRequest::new(secondId, 1, update(1))
+        .unwrap()
+        .encode()
+        .unwrap();
+    assert!(
+        second.admit(&ownRequest).is_err(),
+        "Cross-session input closes the gate"
+    );
+    assert!(policyRequestSession::newRandom(b"", b"scope").is_err());
+    assert!(policyRequestSession::newRandom(b"peer", b"").is_err());
+}

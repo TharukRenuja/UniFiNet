@@ -89,11 +89,16 @@ mod unix {
                     panic!("Wrong native basis");
                 };
                 let principal = userId.to_be_bytes();
-                // Fixed challenge is fixture-only; production hosts must use fresh CSPRNG bytes.
-                let mut gate =
-                    policyRequestSession::new([1; 32], &principal, b"isolatedProof").unwrap();
+                #[cfg(feature = "policySeal")]
+                let (mut gate, challenge) =
+                    policyRequestSession::newRandom(&principal, b"isolatedProof").unwrap();
+                #[cfg(not(feature = "policySeal"))]
+                let (mut gate, challenge) = (
+                    policyRequestSession::new([1; 32], &principal, b"isolatedProof").unwrap(),
+                    [1; 32], // Fixed fixture-only challenge without the optional entropy feature.
+                );
                 let mut frames = newFramedStream(stream, 5696).unwrap();
-                frames.writeFrame(&[1; 32], timeout).await.unwrap();
+                frames.writeFrame(&challenge, timeout).await.unwrap();
                 let request = gate
                     .admit(&frames.readFrame(timeout).await.unwrap())
                     .unwrap();
