@@ -405,3 +405,79 @@ fn nativeExplicitPacUsesLoopbackScriptWithoutApplyingProxy() {
         }
     }
 }
+
+#[cfg(all(feature = "proxyResolve", target_os = "linux"))]
+#[test]
+#[ignore = "Requires installed GIO libproxy module with KDE provider; isolated synthetic configuration"]
+fn nativeKdeProxySettingsThroughGio() {
+    let folder = std::env::temp_dir().join(format!(
+        "unifinet-kde-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&folder).unwrap();
+    for reversed in [false, true] {
+        std::fs::write(folder.join("kioslaverc"), format!(
+            "[Proxy Settings]\nProxyType=1\nhttpProxy=http://127.0.0.1 3128\nhttpsProxy=http://127.0.0.1 3128\nNoProxyFor=bypass.invalid\nReversedException={}\n", u8::from(reversed)
+        )).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "kdeResolverChildFixture",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env(
+                "unifinetProxyProof",
+                if reversed { "kdeReverse" } else { "kdeManual" },
+            )
+            .env("GIO_USE_PROXY_RESOLVER", "libproxy")
+            .env("GIO_USE_NETWORK_MONITOR", "base")
+            .env("PX_FORCE_CONFIG", "config-kde")
+            .env("XDG_CURRENT_DESKTOP", "KDE")
+            .env("XDG_CONFIG_HOME", &folder)
+            .env("HOME", &folder)
+            .output()
+            .unwrap();
+        if !output.status.success() {
+            std::fs::remove_dir_all(&folder).unwrap();
+            panic!(
+                "Isolated KDE provider check failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[cfg(all(feature = "proxyResolve", target_os = "linux"))]
+#[test]
+#[ignore = "Internal fixture, run only by nativeKdeProxySettingsThroughGio"]
+fn kdeResolverChildFixture() {
+    use unifinet::system::proxies::{readProxyResolverType, resolveProxyForUri};
+    let mode = std::env::var("unifinetProxyProof").unwrap();
+    assert!(matches!(mode.as_str(), "kdeManual" | "kdeReverse"));
+    assert_eq!(readProxyResolverType().unwrap(), "GLibproxyResolver");
+    for bypass in [false, true] {
+        let target = if bypass {
+            "https://bypass.invalid/"
+        } else {
+            "https://target.invalid/"
+        };
+        let result = resolveProxyForUri(target, std::time::Duration::from_secs(3)).unwrap();
+        let direct = bypass != (mode == "kdeReverse");
+        assert_eq!(result.candidates.len(), 1);
+        assert_eq!(
+            result.candidates[0].nativeUri,
+            if direct {
+                "direct://"
+            } else {
+                "http://127.0.0.1:3128"
+            }
+        );
+    }
+}
