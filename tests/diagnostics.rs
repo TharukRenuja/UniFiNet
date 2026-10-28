@@ -395,3 +395,53 @@ fn wholeBatchDeadlinePreservesPartialEvidenceAndNeverStartsExpiredWork() {
         assert_eq!(std::io::Read::read(&mut stream, &mut [0; 1]).unwrap(), 0);
     }
 }
+
+#[cfg(feature = "diagnosticsAsync")]
+#[test]
+fn asyncSharedDeadlineRetainsCompletedReports() {
+    use std::time::Instant;
+    use unifinet::diagnostics::probeTcpTargetsUntilAsync;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target = listener.local_addr().unwrap();
+            let expired = Instant::now();
+            let report = probeTcpTargetsUntilAsync(&[target], Duration::from_secs(1), expired)
+                .await
+                .unwrap();
+            assert_eq!(report.plannedTargets, 1);
+            assert!(report.reports.is_empty());
+            assert!(report.deadlineReached);
+            assert_eq!(
+                probeTcpTargetsUntilAsync(&[], Duration::from_secs(1), expired)
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), listener.accept())
+                    .await
+                    .is_err()
+            );
+            let report = probeTcpTargetsUntilAsync(
+                &[target, target],
+                Duration::from_secs(1),
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            assert_eq!(report.plannedTargets, 2);
+            assert_eq!(report.reports.len(), 2);
+            assert!(!report.deadlineReached);
+            for row in report.reports {
+                let (stream, peer) = listener.accept().await.unwrap();
+                assert_eq!(row.target, target);
+                assert_eq!(row.connection.unwrap(), peer);
+                drop(stream);
+            }
+        });
+}

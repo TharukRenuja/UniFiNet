@@ -142,6 +142,38 @@ pub fn probeTcpTargetsUntil(
         deadlineReached: Instant::now() >= deadline,
     })
 }
+/// Async batch with a shared deadline, retaining completed attempt evidence.
+/// An attempt interrupted by the batch deadline is omitted; plannedTargets exposes incompleteness.
+/// Cancellation drops the active connection attempt; already emitted packets cannot be undone.
+/// Deadline checks are cooperative and runtime stalls can delay completion.
+#[cfg(feature = "diagnosticsAsync")]
+pub async fn probeTcpTargetsUntilAsync(
+    targets: &[SocketAddr],
+    timeout: Duration,
+    deadline: Instant,
+) -> io::Result<discovery::tcpDiscovery> {
+    validateTargets(targets, timeout)?;
+    let mut reports = Vec::with_capacity(targets.len());
+    for target in targets {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let attempt = tokio::time::timeout_at(
+            tokio::time::Instant::from_std(deadline),
+            probeTcpAsync(*target, timeout),
+        )
+        .await;
+        match attempt {
+            Ok(report) => reports.push(report?),
+            Err(_) => break,
+        }
+    }
+    Ok(discovery::tcpDiscovery {
+        reports,
+        plannedTargets: targets.len(),
+        deadlineReached: Instant::now() >= deadline,
+    })
+}
 fn validateTargets(targets: &[SocketAddr], timeout: Duration) -> io::Result<()> {
     if !(1..=256).contains(&targets.len())
         || timeout.is_zero()
