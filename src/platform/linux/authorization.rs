@@ -55,7 +55,7 @@ pub(crate) async fn check(
             )
             .await
             .map_err(failure)?;
-        let result = decode(&reply)?;
+        let result = decode(&reply, uid)?;
         if bus.get_name_owner(name).await.map_err(failure)? != owner
             || bus
                 .get_connection_unix_user(subject)
@@ -78,7 +78,7 @@ pub(crate) async fn check(
     }
 }
 
-fn decode(reply: &zbus::Message) -> io::Result<actionAuthorization> {
+fn decode(reply: &zbus::Message, callerUid: u32) -> io::Result<actionAuthorization> {
     if reply.data().len() > 16384 || reply.body().signature().to_string() != "(bba{ss})" {
         return Err(failure("Oversized reply"));
     }
@@ -90,6 +90,7 @@ fn decode(reply: &zbus::Message) -> io::Result<actionAuthorization> {
     Ok(actionAuthorization {
         authorized,
         challenge,
+        callerUid,
     })
 }
 #[cfg(test)]
@@ -107,10 +108,11 @@ mod checks {
                 .build(&((authorized, challenge, HashMap::<String, String>::new()),))
                 .unwrap();
             assert_eq!(
-                decode(&reply).unwrap(),
+                decode(&reply, 1000).unwrap(),
                 actionAuthorization {
                     authorized,
-                    challenge
+                    challenge,
+                    callerUid: 1000,
                 }
             );
         }
@@ -118,18 +120,18 @@ mod checks {
             .unwrap()
             .build(&(true, false))
             .unwrap();
-        assert!(decode(&reply).is_err());
+        assert!(decode(&reply, 1000).is_err());
         let reply = zbus::Message::method_return(&call.header())
             .unwrap()
             .build(&((true, true, HashMap::<String, String>::new()),))
             .unwrap();
-        assert!(decode(&reply).is_err());
+        assert!(decode(&reply, 1000).is_err());
         let mut details = HashMap::new();
         details.insert("large", "x".repeat(16384));
         let reply = zbus::Message::method_return(&call.header())
             .unwrap()
             .build(&((true, false, details),))
             .unwrap();
-        assert!(decode(&reply).is_err());
+        assert!(decode(&reply, 1000).is_err());
     }
 }

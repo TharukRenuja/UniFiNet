@@ -46,11 +46,12 @@ fn nativeNoninteractiveOwnBusName() {
         #[cfg(feature = "firewall")]
         {
             use unifinet::control::{
-                authorization::linuxPolicyActions,
+                authorization::{linuxBusPrincipal, linuxPolicyActions},
                 flows::{flowPolicyState, flowPolicyUpdate, policyRequest, policyRequestSession},
             };
+            let principal = linuxBusPrincipal(sender, result.callerUid).unwrap();
             let mut session =
-                policyRequestSession::new([7; 32], sender.as_bytes(), b"native-proof").unwrap();
+                policyRequestSession::new([7; 32], &principal, b"native-proof").unwrap();
             let bytes = policyRequest::new([7; 32], 1, flowPolicyUpdate::revoke { revision: 1 })
                 .unwrap()
                 .encode()
@@ -66,7 +67,7 @@ fn nativeNoninteractiveOwnBusName() {
                 .approveRequest(
                     &session,
                     &request,
-                    sender.as_bytes(),
+                    result.callerUid,
                     &state,
                     sender,
                     Duration::from_secs(3),
@@ -76,7 +77,7 @@ fn nativeNoninteractiveOwnBusName() {
             {
                 Ok(ticket) => {
                     session
-                        .applyApproved(request, &ticket, sender.as_bytes(), &mut state)
+                        .applyApproved(request, &ticket, &principal, &mut state)
                         .unwrap();
                     assert_eq!(state.revision(), 1);
                 }
@@ -106,12 +107,17 @@ fn nativeNoninteractiveOwnBusName() {
 #[cfg(feature = "firewall")]
 fn invalidRequestCannotReachNativeAuthorization() {
     use unifinet::control::{
-        authorization::linuxPolicyActions,
+        authorization::{linuxBusPrincipal, linuxPolicyActions},
         flows::{flowPolicyState, flowPolicyUpdate, policyRequest, policyRequestSession},
     };
     async_io::block_on(async {
         for revoked in [false, true] {
-            let mut session = policyRequestSession::new([1; 32], b"peer", b"scope").unwrap();
+            let mut session = policyRequestSession::new(
+                [1; 32],
+                &linuxBusPrincipal(":1.2", 1000).unwrap(),
+                b"scope",
+            )
+            .unwrap();
             let bytes = policyRequest::new([1; 32], 1, flowPolicyUpdate::revoke { revision: 1 })
                 .unwrap()
                 .encode()
@@ -125,18 +131,14 @@ fn invalidRequestCannotReachNativeAuthorization() {
                 revoke: "",
                 authorityUid: 0,
             };
-            let principal = if revoked {
-                b"peer".as_slice()
-            } else {
-                b"wrong".as_slice()
-            };
+            let callerUid = if revoked { 1000 } else { 1001 };
             let result = actions
                 .approveRequest(
                     &session,
                     &request,
-                    principal,
+                    callerUid,
                     &flowPolicyState::default(),
-                    "invalid",
+                    ":1.2",
                     Duration::ZERO,
                     Duration::from_secs(1),
                 )
@@ -146,4 +148,23 @@ fn invalidRequestCannotReachNativeAuthorization() {
             );
         }
     });
+}
+
+#[test]
+#[cfg(feature = "firewall")]
+fn canonicalBusPrincipalsSeparateConnectionsAndUsers() {
+    use unifinet::control::authorization::linuxBusPrincipal;
+    assert_ne!(
+        linuxBusPrincipal(":1.2", 1000).unwrap(),
+        linuxBusPrincipal(":1.3", 1000).unwrap()
+    );
+    assert_ne!(
+        linuxBusPrincipal(":1.2", 1000).unwrap(),
+        linuxBusPrincipal(":1.2", 1001).unwrap()
+    );
+    for sender in ["", "org.client", ":", ":12", ":1..2", ":.1", ":1.", ":1.é"] {
+        assert!(linuxBusPrincipal(sender, 1000).is_err());
+    }
+    assert!(linuxBusPrincipal(":1.2", u32::MAX).is_err());
+    assert!(linuxBusPrincipal(&format!(":1.{}", "2".repeat(256)), 1000).is_err());
 }

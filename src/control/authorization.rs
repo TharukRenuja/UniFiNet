@@ -8,6 +8,8 @@ use std::{
 pub struct actionAuthorization {
     pub authorized: bool,
     pub challenge: bool,
+    /// System-bus supplied UID of the checked unique sender, rechecked after authorization.
+    pub callerUid: u32,
 }
 /// Noninteractive polkit check for a unique sender copied from a trusted SYSTEM bus header.
 /// Never accept a client-supplied sender/action. Uses the ambient system-bus connection;
@@ -21,12 +23,7 @@ pub async fn checkLinuxAction(
     expectedAuthorityUid: u32,
     timeout: Duration,
 ) -> io::Result<actionAuthorization> {
-    if !sender.starts_with(':')
-        || sender.len() > 255
-        || sender.len() < 4
-        || !sender[1..]
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    if !validSender(sender)
         || action.is_empty()
         || action.len() > 255
         || !action
@@ -55,6 +52,33 @@ pub async fn checkLinuxAction(
     }
 }
 
+fn validSender(sender: &str) -> bool {
+    let Some(name) = sender.strip_prefix(':') else {
+        return false;
+    };
+    sender.len() <= 255
+        && name.contains('.')
+        && name
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+/// Canonical connection principal encoding for a trusted system-bus sender and native UID.
+/// This encoding is not authentication. Initialize the gate from trusted bus credentials;
+/// approveRequest confirms the UID against the live bus before issuing an exact ticket.
+#[cfg(feature = "firewall")]
+pub fn linuxBusPrincipal(sender: &str, callerUid: u32) -> io::Result<Vec<u8>> {
+    if !validSender(sender) || callerUid == u32::MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid native bus principal",
+        ));
+    }
+    let mut bytes = b"unifinet.linux.bus.v1\0".to_vec();
+    bytes.extend_from_slice(&callerUid.to_be_bytes());
+    bytes.extend_from_slice(sender.as_bytes());
+    Ok(bytes)
+}
+
 /// Trusted deployment action IDs for exact publish/revoke operations, never request fields.
 #[cfg(feature = "firewall")]
 pub struct linuxPolicyActions<'a> {
@@ -65,21 +89,22 @@ pub struct linuxPolicyActions<'a> {
 #[cfg(feature = "firewall")]
 impl linuxPolicyActions<'_> {
     /// Noninteractive native authorization joined to one exact admitted request ticket.
-    /// Host must prove sender and nativePrincipal name the SAME system-bus connection,
-    /// deriving both from trusted headers/credentials, and retain grant/scope coordination.
+    /// Initialize session with linuxBusPrincipal(sender, callerUid) from trusted bus evidence.
+    /// Native authorization confirms that UID; host retains grant/scope coordination.
     /// A challenge alone never grants a ticket. Revocation is checked before and after await.
     /// No policy installation or prompt; apply/commit the returned ticket using existing APIs.
     pub async fn approveRequest(
         &self,
         session: &super::flows::policyRequestSession,
         request: &super::flows::policyRequest,
-        nativePrincipal: &[u8],
+        callerUid: u32,
         current: &super::flows::flowPolicyState,
         sender: &str,
         timeout: Duration,
         lifetime: Duration,
     ) -> io::Result<super::flows::policyTicket> {
-        session.check(request, nativePrincipal)?;
+        let nativePrincipal = linuxBusPrincipal(sender, callerUid)?;
+        session.check(request, &nativePrincipal)?;
         if lifetime.is_zero() || lifetime > Duration::from_secs(300) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -88,13 +113,13 @@ impl linuxPolicyActions<'_> {
         }
         let action = self.action(request.update());
         let result = checkLinuxAction(sender, action, self.authorityUid, timeout).await?;
-        if !result.authorized {
+        if !result.authorized || result.callerUid != callerUid {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Native action not authorized",
             ));
         }
-        session.approve(request, nativePrincipal, current, lifetime)
+        session.approve(request, &nativePrincipal, current, lifetime)
     }
     fn action(&self, update: &super::flows::flowPolicyUpdate) -> &str {
         match update {
