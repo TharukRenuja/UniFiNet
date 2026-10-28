@@ -210,4 +210,4 @@ pub use approval::{policyApproval, policyTicket};
 
 #[path = "request.rs"]
 mod request;
-pub use request::{policyRequest, policyRequestSession};
+pub use request::{policyRequest, policyRequestRevocation, policyRequestSession};

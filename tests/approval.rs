@@ -364,3 +364,56 @@ mod requests {
         }
     }
 }
+
+#[test]
+fn crossTaskRevocationDeniesPromptCompletionAndExistingTicket() {
+    use unifinet::control::flows::{policyRequest, policyRequestRevocation, policyRequestSession};
+    fn requireSendSync<T: Send + Sync>() {}
+    requireSendSync::<policyRequestRevocation>();
+    for approvedBeforeRevocation in [false, true] {
+        let mut session = policyRequestSession::new([7; 32], b"peer", b"scope").unwrap();
+        let bytes = policyRequest::new([7; 32], 1, update(1))
+            .unwrap()
+            .encode()
+            .unwrap();
+        let request = session.admit(&bytes).unwrap();
+        let mut state = flowPolicyState::default();
+        let ticket = if approvedBeforeRevocation {
+            Some(
+                session
+                    .approve(&request, b"peer", &state, Duration::from_secs(30))
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        let handle = session.revocationHandle();
+        let watcher = handle.clone();
+        std::thread::spawn(move || watcher.revoke()).join().unwrap();
+        handle.revoke();
+        assert!(
+            session
+                .approve(&request, b"peer", &state, Duration::from_secs(30))
+                .is_err()
+        );
+        if let Some(ticket) = ticket {
+            assert!(
+                session
+                    .applyApproved(request, &ticket, b"peer", &mut state)
+                    .is_err()
+            );
+        }
+        assert_eq!(state.revision(), 0);
+        assert!(state.snapshot().is_none());
+        assert!(session.admit(&bytes).is_err());
+        let mut fresh = policyRequestSession::new([8; 32], b"peer", b"scope").unwrap();
+        let bytes = policyRequest::new([8; 32], 1, update(1))
+            .unwrap()
+            .encode()
+            .unwrap();
+        assert!(
+            fresh.admit(&bytes).is_ok(),
+            "Revocation is scoped to its connection"
+        );
+    }
+}

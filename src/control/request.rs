@@ -1,6 +1,13 @@
 //! Connection-scoped request admission after native transport authentication.
 use super::{flowPolicyState, flowPolicyUpdate, policyApproval, policyTicket};
-use std::{io, time::Duration};
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 /// Bounded request bytes are unauthenticated and sensitive; use an authenticated transport.
 /// The session ID is server-issued, never chosen or trusted from a client's identity claims.
@@ -56,6 +63,20 @@ impl policyRequest {
     }
 }
 
+/// Cloneable revoke-only connection handle for trusted grant/disconnect watchers.
+/// Revocation is permanent and checked at admission, approval and application checkpoints.
+/// It does not interrupt a native prompt, close transport, erase tickets immediately or
+/// roll back an operation already past its final check. Host serialization remains required.
+#[derive(Clone)]
+pub struct policyRequestRevocation {
+    closed: Arc<AtomicBool>,
+}
+impl policyRequestRevocation {
+    pub fn revoke(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+}
+
 /// Host-owned, sequential gate for ONE already authenticated connection and authority scope.
 /// Host must generate a fresh unpredictable32-byte session ID for every connection/restart,
 /// authenticate server identity before sending that ID, and authenticate the native client.
@@ -68,7 +89,7 @@ pub struct policyRequestSession {
     principal: Vec<u8>,
     scope: Vec<u8>,
     lastId: u64,
-    closed: bool,
+    closed: Arc<AtomicBool>,
     pending: bool,
     approval: policyApproval,
 }
@@ -87,15 +108,21 @@ impl policyRequestSession {
             principal: nativePrincipal.to_vec(),
             scope: trustedScope.to_vec(),
             lastId: 0,
-            closed: false,
+            closed: Arc::new(AtomicBool::new(false)),
             pending: false,
             approval,
         })
     }
+    /// The handle can invalidate this connection from another task, but cannot approve/reopen it.
+    pub fn revocationHandle(&self) -> policyRequestRevocation {
+        policyRequestRevocation {
+            closed: Arc::clone(&self.closed),
+        }
+    }
     /// Strictly increasing IDs; one outstanding request. Admission invalidates prior tickets.
     /// Malformed, replayed or wrong-session input permanently closes this gate and revokes tickets.
     pub fn admit(&mut self, bytes: &[u8]) -> io::Result<policyRequest> {
-        if self.closed {
+        if self.closed.load(Ordering::Acquire) {
             return Err(denied());
         }
         let mut request = match policyRequest::decode(bytes) {
@@ -116,7 +143,7 @@ impl policyRequestSession {
         Ok(request)
     }
     fn check(&self, request: &policyRequest, nativePrincipal: &[u8]) -> io::Result<()> {
-        if self.closed
+        if self.closed.load(Ordering::Acquire)
             || !self.pending
             || !request.admitted
             || request.sessionId != self.sessionId
@@ -181,7 +208,7 @@ impl policyRequestSession {
     }
     /// Permanently closes admission and revokes every ticket on disconnect or grant change.
     pub fn revoke(&mut self) -> io::Result<()> {
-        self.closed = true;
+        self.closed.store(true, Ordering::Release);
         self.pending = false;
         self.approval.revokeAll()
     }
