@@ -44,6 +44,63 @@ mod unix {
         }
     }
     #[test]
+    fn verifiedServerUidRejectsBeforeReturningTransport() {
+        use std::os::unix::fs::MetadataExt;
+        use unifinet::protocols::local::connectLocalUser;
+        runtime().block_on(async {
+            let directory = fixtureDirectory::create();
+            let path = directory.endpoint();
+            let listener = UnixListener::bind(&path).unwrap();
+            let uid = fs::metadata(&directory.0).unwrap().uid();
+            for (userId, timeout) in [
+                (u32::MAX, Duration::from_secs(1)),
+                (uid, Duration::ZERO),
+                (uid, Duration::MAX),
+            ] {
+                assert_eq!(
+                    connectLocalUser(&path, userId, timeout)
+                        .await
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), listener.accept())
+                    .await
+                    .is_err()
+            );
+            let otherUid = if uid == 0 { 1 } else { 0 };
+            assert_eq!(
+                connectLocalUser(&path, otherUid, Duration::from_secs(1))
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            let (mut rejected, _) = listener.accept().await.unwrap();
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), rejected.read(&mut [0]))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                0
+            );
+            let (mut client, peer) = connectLocalUser(&path, uid, Duration::from_secs(1))
+                .await
+                .unwrap();
+            assert!(matches!(peer, localPeer::unixCredentials { userId, .. } if userId == uid));
+            let (mut server, _) = listener.accept().await.unwrap();
+            client.write_all(&[42]).await.unwrap();
+            let mut byte = [0];
+            tokio::time::timeout(Duration::from_secs(1), server.read_exact(&mut byte))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(byte, [42]);
+        });
+    }
+    #[test]
     fn nativeUidAdmissionRejectsAndListenerRemainsReusable() {
         use unifinet::protocols::local::acceptLocalUser;
         runtime().block_on(async {

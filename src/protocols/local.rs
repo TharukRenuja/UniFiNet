@@ -49,6 +49,45 @@ pub async fn connectLocal(path: &Path, timeout: Duration) -> io::Result<localStr
     result.map_err(|_| expired())?
 }
 
+/// Connects to a Unix local server and checks its native UID before returning the stream.
+/// expectedUserId must come from trusted deployment policy, never a server/request claim.
+/// Root is allowed only when explicitly selected. No payload is sent or received here.
+/// One cooperative deadline spans connection and inspection; mismatches/late results drop
+/// the owned stream. Credentials identify the socket peer in its native namespace, not its
+/// executable/signature or every future writer. Same-UID malware and transferred sockets
+/// require stronger host policy. This does not secure endpoint installation or authorize actions.
+#[cfg(unix)]
+pub async fn connectLocalUser(
+    path: &Path,
+    expectedUserId: u32,
+    timeout: Duration,
+) -> io::Result<(localStream, localPeer)> {
+    if expectedUserId == u32::MAX || timeout.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid local server UID or deadline",
+        ));
+    }
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Local verification deadline is not representable",
+        )
+    })?;
+    let stream = connectLocal(path, crate::system::timeout::remaining(deadline)?).await?;
+    let peer = inspectLocalPeer(&stream)?;
+    crate::system::timeout::remaining(deadline)?;
+    match &peer {
+        localPeer::unixCredentials { userId, .. } if *userId == expectedUserId => {
+            Ok((stream, peer))
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Native local server UID does not match trusted policy",
+        )),
+    }
+}
+
 /// Native evidence on an established local transport, not action authorization,
 /// a retained process identity, the current writer's credentials, or executable identity.
 /// Credentials can describe connection/listener creation; transferred handles and PID reuse

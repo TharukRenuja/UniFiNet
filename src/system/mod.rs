@@ -11,6 +11,7 @@ pub mod sockets;
 
 #[cfg(any(
     all(feature = "policySecret", target_os = "linux"),
+    all(feature = "localIpc", unix),
     feature = "tcpInfo",
     feature = "processInfo",
     feature = "interfaceControl",
