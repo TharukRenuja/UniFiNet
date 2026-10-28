@@ -29,6 +29,31 @@ pub fn discoverTcpRange(
     timeout: Duration,
     deadline: Instant,
 ) -> io::Result<tcpDiscovery> {
+    let targets = rangeTargets(firstAddress, lastAddress, ports, timeout)?;
+    super::probeTcpTargetsUntil(&targets, timeout, deadline)
+}
+
+/// Async numeric range discovery with the same validation and ordering as discoverTcpRange.
+/// Retains completed attempts at the shared deadline; an interrupted attempt is omitted.
+/// Dropping the future discards collected results and cannot undo emitted traffic.
+#[cfg(feature = "diagnosticsAsync")]
+pub async fn discoverTcpRangeAsync(
+    firstAddress: IpAddr,
+    lastAddress: IpAddr,
+    ports: &[u16],
+    timeout: Duration,
+    deadline: Instant,
+) -> io::Result<tcpDiscovery> {
+    let targets = rangeTargets(firstAddress, lastAddress, ports, timeout)?;
+    super::probeTcpTargetsUntilAsync(&targets, timeout, deadline).await
+}
+
+fn rangeTargets(
+    firstAddress: IpAddr,
+    lastAddress: IpAddr,
+    ports: &[u16],
+    timeout: Duration,
+) -> io::Result<Vec<SocketAddr>> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -86,5 +111,5 @@ pub fn discoverTcpRange(
             targets.push(SocketAddr::new(addressAt(offset), *port));
         }
     }
-    super::probeTcpTargetsUntil(&targets, timeout, deadline)
+    Ok(targets)
 }

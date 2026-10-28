@@ -160,3 +160,69 @@ fn inclusiveRangePreservesAddressThenPortOrder() {
             .all(|attempt| attempt.connection.is_ok())
     );
 }
+
+#[cfg(feature = "diagnosticsAsync")]
+#[test]
+fn asyncRangePreservesValidationOrderingAndDeadlineEvidence() {
+    use unifinet::diagnostics::discovery::discoverTcpRangeAsync;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for address in [
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                IpAddr::V6(Ipv6Addr::LOCALHOST),
+            ] {
+                let listener = tokio::net::TcpListener::bind((address, 0)).await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let expired = discoverTcpRangeAsync(
+                    address,
+                    address,
+                    &[port, port],
+                    Duration::from_secs(1),
+                    Instant::now(),
+                )
+                .await
+                .unwrap();
+                assert!(expired.reports.is_empty());
+                assert_eq!(expired.plannedTargets, 2);
+                assert!(expired.deadlineReached);
+                assert_eq!(
+                    discoverTcpRangeAsync(
+                        address,
+                        address,
+                        &[port, 0],
+                        Duration::from_secs(1),
+                        Instant::now()
+                    )
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                    io::ErrorKind::InvalidInput
+                );
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(20), listener.accept())
+                        .await
+                        .is_err()
+                );
+                let report = discoverTcpRangeAsync(
+                    address,
+                    address,
+                    &[port, port],
+                    Duration::from_secs(1),
+                    Instant::now() + Duration::from_secs(5),
+                )
+                .await
+                .unwrap();
+                assert_eq!(report.reports.len(), 2);
+                assert!(!report.deadlineReached);
+                for attempt in report.reports {
+                    let (_, peer) = listener.accept().await.unwrap();
+                    assert_eq!(attempt.target.ip(), address);
+                    assert_eq!(attempt.target.port(), port);
+                    assert_eq!(attempt.connection.unwrap(), peer);
+                }
+            }
+        });
+}
