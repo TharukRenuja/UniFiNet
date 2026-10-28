@@ -77,6 +77,12 @@ fn isolatedNativeObjectRoundtrip() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    #[cfg(feature = "topology")]
+    let mut watcher = {
+        let mut watcher = unifinet::system::topology::openNextHopWatcher().unwrap();
+        assert!(watcher.readChanges(256).unwrap().resyncRequired);
+        watcher
+    };
     run(&["link", "set", "lo", "up"]);
     run(&["-4", "nexthop", "add", "id", "100", "dev", "lo"]);
     run(&["-4", "nexthop", "add", "id", "102", "dev", "lo"]);
@@ -202,6 +208,28 @@ fn isolatedNativeObjectRoundtrip() {
     let limited = listNextHopObjects(Duration::from_secs(2), 1).unwrap();
     assert_eq!(limited.records.len(), 1);
     assert!(limited.truncated);
+    #[cfg(feature = "topology")]
+    {
+        use unifinet::system::topology::{topologyWatcher, topologyDomain, topologyChangeKind};
+        fn waitFor(watcher: &mut topologyWatcher, kind: topologyChangeKind) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                let batch = watcher.readChanges(256).unwrap();
+                assert!(!batch.resyncRequired);
+                if batch.changes.iter().any(|event| event.domain == topologyDomain::nextHop && event.kind == kind) { return; }
+                assert!(std::time::Instant::now() < deadline, "Missing next-hop notification");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        waitFor(&mut watcher, topologyChangeKind::changed);
+        run(&["nexthop", "replace", "id", "200", "group", "100,2/102,7", "type", "mpath"]);
+        waitFor(&mut watcher, topologyChangeKind::changed);
+        let changed = listNextHopObjects(Duration::from_secs(2), 16384).unwrap();
+        let group = changed.records.iter().find(|row| row.id == 200).unwrap();
+        assert_eq!(group.members.iter().map(|member| (member.id, member.nativeWeightLow)).collect::<Vec<_>>(), vec![(100, 1), (102, 6)]);
+        run(&["nexthop", "del", "id", "101"]);
+        waitFor(&mut watcher, topologyChangeKind::removed);
+    }
 }
 
 #[test]

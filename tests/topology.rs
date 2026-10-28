@@ -53,3 +53,19 @@ fn borrowedDescriptorRetainsNonblockingCloseOnExec() {
     assert_ne!(flags & libc::O_NONBLOCK, 0);
     assert_ne!(descriptorFlags & libc::FD_CLOEXEC, 0);
 }
+
+#[test]
+fn nextHopWatchIsExplicitAndInitiallyRequiresSnapshots() {
+    let result = unifinet::system::topology::openNextHopWatcher();
+    #[cfg(target_os = "linux")]
+    {
+        let mut watcher = result.unwrap();
+        assert!(watcher.readChanges(1).unwrap().resyncRequired);
+        assert_eq!(
+            watcher.readChanges(0).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::Unsupported));
+}

@@ -12,6 +12,18 @@ pub(crate) struct nativeWatcher {
 }
 impl nativeWatcher {
     pub(crate) fn open() -> io::Result<Self> {
+        Self::openGroups(
+            (libc::RTMGRP_LINK
+                | libc::RTMGRP_IPV4_IFADDR
+                | libc::RTMGRP_IPV6_IFADDR
+                | libc::RTMGRP_IPV4_ROUTE
+                | libc::RTMGRP_IPV6_ROUTE) as u32,
+        )
+    }
+    pub(crate) fn openNextHops() -> io::Result<Self> {
+        Self::openGroups(1u32 << (libc::RTNLGRP_NEXTHOP - 1))
+    }
+    fn openGroups(groups: u32) -> io::Result<Self> {
         let raw = unsafe {
             libc::socket(
                 libc::AF_NETLINK,
@@ -25,11 +37,7 @@ impl nativeWatcher {
         let socket = unsafe { OwnedFd::from_raw_fd(raw) };
         let mut address: libc::sockaddr_nl = unsafe { mem::zeroed() };
         address.nl_family = libc::AF_NETLINK as u16;
-        address.nl_groups = (libc::RTMGRP_LINK
-            | libc::RTMGRP_IPV4_IFADDR
-            | libc::RTMGRP_IPV6_IFADDR
-            | libc::RTMGRP_IPV4_ROUTE
-            | libc::RTMGRP_IPV6_ROUTE) as u32;
+        address.nl_groups = groups;
         if unsafe {
             libc::bind(
                 socket.as_raw_fd(),
@@ -118,6 +126,7 @@ fn decode(data: &[u8], batch: &mut topologyBatch, limit: usize) {
             16 | 17 => Some((topologyDomain::link, 16)),
             20 | 21 => Some((topologyDomain::address, 8)),
             24 | 25 => Some((topologyDomain::route, 12)),
+            104 | 105 | 116 | 117 => Some((topologyDomain::nextHop, 8)),
             1 => None,
             _ => {
                 batch.resyncRequired = true;
@@ -132,7 +141,7 @@ fn decode(data: &[u8], batch: &mut topologyBatch, limit: usize) {
             } else {
                 batch.changes.push(topologyChange {
                     domain,
-                    kind: if [17, 21, 25].contains(&kind) {
+                    kind: if [17, 21, 25, 105, 117].contains(&kind) {
                         topologyChangeKind::removed
                     } else {
                         topologyChangeKind::changed
@@ -229,6 +238,35 @@ mod checks {
         decode(&bytes, &mut result, 1);
         assert!(!result.resyncRequired);
         assert_eq!(result.changes.len(), 1);
+    }
+    #[test]
+    fn nextHopObjectsAndBucketsInvalidateWithBoundedLoss() {
+        for (kind, removed) in [(104, false), (105, true), (116, false), (117, true)] {
+            let bytes = frame(kind, 24);
+            let mut result = batch();
+            decode(&bytes, &mut result, 1);
+            assert!(!result.resyncRequired);
+            assert_eq!(result.changes.len(), 1);
+            assert_eq!(result.changes[0].domain, topologyDomain::nextHop);
+            assert_eq!(
+                result.changes[0].kind,
+                if removed {
+                    topologyChangeKind::removed
+                } else {
+                    topologyChangeKind::changed
+                }
+            );
+            let mut truncated = batch();
+            decode(&bytes[..23], &mut truncated, 1);
+            assert!(truncated.resyncRequired);
+            assert!(truncated.changes.is_empty());
+        }
+        let mut bytes = frame(104, 24);
+        bytes.extend(frame(105, 24));
+        let mut result = batch();
+        decode(&bytes, &mut result, 1);
+        assert_eq!(result.changes.len(), 1);
+        assert!(result.resyncRequired);
     }
     #[test]
     fn descriptorFlagsAreAtomic() {

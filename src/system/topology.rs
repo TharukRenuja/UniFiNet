@@ -7,6 +7,8 @@ pub enum topologyDomain {
     link,
     address,
     route,
+    /// Next-hop objects/groups or bucket assignments need fresh snapshots.
+    nextHop,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum topologyChangeKind {
@@ -77,6 +79,28 @@ pub fn openTopologyWatcher() -> io::Result<topologyWatcher> {
         ))
     }
 }
+/// Subscribe only to Linux next-hop object/group and emitted bucket invalidations.
+/// Uses RTNLGRP_NEXTHOP; native unsupported-kernel/permission errors propagate. Other OSes
+/// return Unsupported, with no polling fallback. Shares existing read bounds/loss semantics.
+/// Subscribe before reading next-hop snapshots; initial/loss batches require rereading objects
+/// and buckets. Notifications may coalesce and do not include exact member history or promise
+/// every autonomous bucket migration is emitted. Periodic reconciliation remains necessary.
+pub fn openNextHopWatcher() -> io::Result<topologyWatcher> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(topologyWatcher {
+            native: nativeBackend::openNextHops()?,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native next-hop notifications unavailable",
+        ))
+    }
+}
+
 impl topologyWatcher {
     /// Explicit teardown. Windows cancellation can block for in-flight native callbacks.
     /// Failure is conservative: Drop retries cancellation and retains live callback memory
