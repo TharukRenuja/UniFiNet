@@ -350,7 +350,7 @@ fn privateBinaryTransfersUseControlPeerAndConsumeFinalReplies() {
                     }
                     let dataListener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let port = dataListener.local_addr().unwrap().port();
-                    for upload in [false, true] {
+                    for (upload, offset) in [(false, 0), (false, 513), (true, 0)] {
                         command.clear();
                         control.read_line(&mut command).await.unwrap();
                         assert_eq!(command, "PASV\r\n");
@@ -367,6 +367,16 @@ fn privateBinaryTransfersUseControlPeerAndConsumeFinalReplies() {
                             )
                             .await
                             .unwrap();
+                        if offset > 0 {
+                            command.clear();
+                            control.read_line(&mut command).await.unwrap();
+                            assert_eq!(command, format!("REST {offset}\r\n"));
+                            control
+                                .get_mut()
+                                .write_all(b"350 Restart accepted\r\n")
+                                .await
+                                .unwrap();
+                        }
                         command.clear();
                         control.read_line(&mut command).await.unwrap();
                         assert_eq!(
@@ -401,7 +411,7 @@ fn privateBinaryTransfersUseControlPeerAndConsumeFinalReplies() {
                             assert_eq!(received, expected);
                             data.shutdown().await.unwrap();
                         } else {
-                            data.write_all(&expected).await.unwrap();
+                            data.write_all(&expected[offset..]).await.unwrap();
                             data.shutdown().await.unwrap();
                             assert_eq!(data.read(&mut [0]).await.unwrap(), 0);
                         }
@@ -441,6 +451,13 @@ fn privateBinaryTransfersUseControlPeerAndConsumeFinalReplies() {
                 let mut received = Vec::new();
                 bounded.read_to_end(&mut received).await.unwrap();
                 assert_eq!(received, payload);
+                bounded.into_inner().finish().await.unwrap();
+                client.resume_transfer(513).await.unwrap();
+                let transfer = client.retr_as_stream("fixture-download").await.unwrap();
+                let mut bounded = transfer.take(1025);
+                let mut suffix = Vec::new();
+                bounded.read_to_end(&mut suffix).await.unwrap();
+                assert_eq!(suffix, payload[513..]);
                 bounded.into_inner().finish().await.unwrap();
                 let mut transfer = client.put_with_stream("fixture-upload").await.unwrap();
                 transfer.write_all(&payload).await.unwrap();
