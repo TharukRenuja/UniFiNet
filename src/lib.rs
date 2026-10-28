@@ -8,9 +8,9 @@ pub mod protocols;
 pub mod system;
 
 // Preserve the first API while new consumers can use the responsibility-based modules.
-pub use observe::accounting::{
-    counterSample, measurementContext, observationCore, validateSessionId, validateUtcTimestamp,
-};
+pub use observe::measurement::{counterSample, measurementContext, validateSessionId, validateUtcTimestamp};
+#[cfg(feature = "legacyAccounting")]
+pub use observe::accounting::observationCore;
 #[cfg(feature = "interfaces")]
 pub use system::interfaces;
 

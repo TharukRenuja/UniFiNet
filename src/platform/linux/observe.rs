@@ -2,7 +2,7 @@
 #![allow(non_snake_case, non_camel_case_types)]
 use crate::observe::traffic::{peerOperation, requestedPeerSample, requestedPeerSnapshot};
 use crate::observe::{
-    accounting::{counterSample, measurementContext},
+    measurement::{counterSample, measurementContext},
     traffic::{flowSample, flowSnapshot, observationLosses, trafficIdentity, trafficSnapshot},
 };
 use libbpf_rs::{Link, MapCore, MapFlags, MapType, Object, ObjectBuilder};

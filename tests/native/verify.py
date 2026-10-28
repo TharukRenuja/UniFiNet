@@ -29,7 +29,7 @@ def plan(group, host, build=False, offline=False):
     if host not in ["Linux", "Windows", "Darwin"]:
         raise ValueError("Supported hosts: Linux, Windows, macOS")
     if group == "core":
-        commands = [cargoChecks("", [], True)]
+        commands = [cargoChecks("", [], True), cargoChecks("legacyAccounting", ["resolve"], True)]
     elif group == "system":
         commands = [cargoChecks("routeInfo,neighborInfo,counterInfo,processSockets,tcpInfo,topology", [
             "routes", "neighbors", "topology", "counters", "processes", "process-sockets", "descriptors", "socket", "tcp-info"])]

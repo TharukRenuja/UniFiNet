@@ -25,6 +25,7 @@ fn literalAddressesAndInvalidInput() {
 }
 
 #[test]
+#[cfg(feature = "legacyAccounting")]
 fn originalEngineExportsStillComposeWithNewModules() {
     let engine = unifinet::observationCore::new(
         "compatibility-check".into(),

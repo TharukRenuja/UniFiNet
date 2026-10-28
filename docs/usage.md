@@ -1,6 +1,6 @@
 # Use unifinet
 
-`unifinet` is the working name for a reusable Rust networking foundation. Its first version contains Aura's existing bounded observation accounting engine. It has no Aura, GUI, SQLite, D-Bus or OS-service dependency. It does not install services. Packet capture and transient firewall operations require explicit optional features and calls.
+`unifinet` is a standalone Rust networking foundation. Its default normal dependency graph is empty; selected features add the native/protocol dependencies they need. It has no Aura, GUI or SQLite dependency and installs no services. Native collection and changes require explicit features, calls and OS permissions. The original JSON observation engine is available through legacyAccounting.
 
 From another Rust application, add a path dependency pointing to the `unifinet` directory:
 
@@ -9,14 +9,16 @@ From another Rust application, add a path dependency pointing to the `unifinet` 
 unifinet = { path = "/path/to/unifinet" }
 ```
 
+Add `features = ["legacyAccounting"]` to the dependency only when using the JSON observation engine described below. Other networking consumers can select their own features independently.
+
 Run the self-checking synthetic example from this project's root:
 
 ```sh
-cargo run --example usage --offline
+cargo run --example usage --features legacyAccounting --offline
 cargo test --offline
 ```
 
-The example feeds two cumulative counter samples into `observationCore`, which produces a 20-byte sent delta and a 40-byte received delta. Those values are synthetic, not device traffic.
+The opt-in legacyAccounting example feeds two cumulative counter samples into `observationCore`, which produces a 20-byte sent delta and a 40-byte received delta. Those values are synthetic, not device traffic.
 
 ## Current API
 

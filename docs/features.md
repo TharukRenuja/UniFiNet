@@ -15,3 +15,20 @@ Enable `hostPolicy` to use `policyApproval`, `policyTicket`, `policyRequest`, `p
 Consumers previously using the request/ticket helpers through `firewall` or `policyStore` must explicitly add `hostPolicy` to their Cargo dependency features. The request format, operation validation, caller checks, expiry, revocation and one-use behavior are unchanged. Applications using their own authorization or IPC do not need this feature.
 
 No security checks are optional inside an enabled helper. Host integration is optional; validation and cleanup are not.
+
+## Legacy JSON accounting
+
+Enable `legacyAccounting` for `observationCore`, its original root re-export, and `observe::accounting`. The JSON methods and record behavior are unchanged. Run the example with `cargo run --locked --offline --features legacyAccounting --example usage`.
+
+Typed `counterSample`, `measurementContext`, timestamp/session validators, and their root names remain available without this feature under `observe::measurement`. Native collectors use those typed models and do not enable the JSON engine. With legacyAccounting enabled, `observe::accounting` re-exports the same types for compatibility.
+
+The default build has no normal external dependencies. Optional Linux firewall support still selects serde_json because libnftables uses JSON; JSON is not removed from operations that need it. Tests also use serde_json as a development dependency, which does not add it to a consumer's default normal dependency graph.
+
+## Existing opt-in helpers
+
+- Native authorization/prompt adapters: `actionAuth`; request orchestration additionally requires `hostPolicy`.
+- macOS report transport/server: explicit `macosXpc,macosFilter` combination and explicit constructor calls. Basic XPC can be used separately.
+- Encrypted policy files: `policyStore`.
+- Native key custody/wrapping: `policyKeys`, `policySecret`, or `policyKeychain`.
+
+These helpers do not prescribe a service installer, global user roles, product storage retention or approval UI. Keep native permissions, resource cleanup and validation intact when selecting features. Moving service deployment to consumer guidance does not waive qualification of native code shipped by the SDK.

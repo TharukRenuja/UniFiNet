@@ -33,6 +33,7 @@ class handoffChecks(unittest.TestCase):
                         for index, word in enumerate(command):
                             if word == "--test":
                                 self.assertTrue((root / "tests" / (command[index + 1] + ".rs")).is_file())
+        self.assertIn("legacyAccounting", runner.plan("core", "Linux")[1])
         policy = runner.plan("policy", "Linux")[0]
         self.assertIn("policyStore,policyKeys,policySecret,policyKeychain,packetPacing,actionAuth,hostPolicy", policy)
         self.assertIn("policySeal,hostPolicy,localIpc,framing", runner.plan("policy", "Linux")[1])

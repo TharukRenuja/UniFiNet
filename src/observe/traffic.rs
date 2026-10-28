@@ -1,6 +1,6 @@
 //! Explicit native traffic collection, separate from accounting, storage and IPC authorization.
 #![allow(non_snake_case, non_camel_case_types)]
-use super::accounting::{counterSample, measurementContext};
+use super::measurement::{counterSample, measurementContext};
 use std::{fmt, fs::File, io};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct observationLosses {

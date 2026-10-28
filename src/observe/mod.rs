@@ -1,4 +1,7 @@
 //! Passive observation processing; this module does not start native capture.
+pub mod measurement;
+
+#[cfg(feature = "legacyAccounting")]
 pub mod accounting;
 
 #[cfg(feature = "capture")]

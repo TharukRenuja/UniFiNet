@@ -71,7 +71,7 @@ unifinet/
 
 `system` reads OS state. `observe` processes passive observations. `control` will own authorized changes. `protocols` provides standard socket operations and optional reqwest/tungstenite integrations. `diagnostics` contains explicitly requested active checks. `platform` holds private native backends; consumers should use responsibility-based public modules. `native` holds required BPF, driver or extension source when implemented. Neither directory is a replacement for service installation or native permissions.
 
-The existing engine lives in `observe::accounting`; address-bearing interface snapshots live in `system::interfaces` behind the interfaces feature. Root engine exports and the original `unifinet::interfaces` module path remain compatible. Native POSIX/Windows interface calls are currently supplied by if-addrs rather than copied into local OS files.
+Typed counter evidence lives in `observe::measurement`; the existing JSON engine lives in `observe::accounting` only with legacyAccounting enabled. Existing root engine exports remain available with that feature. Address-bearing interface snapshots live in `system::interfaces` behind interfaces; the original `unifinet::interfaces` path remains compatible. Native POSIX/Windows interface calls are currently supplied by if-addrs rather than copied into local OS files.
 
 Empty planned directories use .gitkeep files so they survive checkout. They contain no fake providers or no-op APIs. Shared error/capability modules and further files are added when real implementations establish their contracts. The library does not start a daemon, elevate privileges or change OS settings at initialization.
 
@@ -118,3 +118,5 @@ Mac routeInfo reads NET_RT_DUMP with the shared checked routing buffer/sockaddr 
 
 
 Optional raw capture is `observe::capture`; private `platform::capture` delegates native handle and buffer ownership to the maintained pcap binding. The public session exposes borrowed packet views and native statistics, with explicit device/filter selection and validated bounds. It carries no process attribution, storage or authorization policy. Native permissions and provider prompts remain platform responsibilities; broker authorization must precede opening.
+
+SDK boundaries and feature migration are described in [features](features.md). Consumers own service executables, installation/update/uninstall, approval UX and application-specific grant/deployment policy. These are guidance topics, not mandatory SDK runtime behavior.
