@@ -216,3 +216,151 @@ fn sameRevisionChangedArgumentsAndBoundsAreRejected() {
             .is_err()
     );
 }
+
+mod requests {
+    use super::*;
+    use unifinet::control::flows::{policyRequest, policyRequestSession};
+    fn bytes(session: u8, id: u64) -> Vec<u8> {
+        policyRequest::new([session; 32], id, update(1))
+            .unwrap()
+            .encode()
+            .unwrap()
+    }
+    fn host() -> policyRequestSession {
+        policyRequestSession::new([1; 32], b"nativePeer", b"scope").unwrap()
+    }
+    #[test]
+    fn strictEnvelopeAndFailClosedAdmission() {
+        let original = bytes(1, 1);
+        let parsed = policyRequest::decode(&original).unwrap();
+        assert_eq!(parsed.requestId(), 1);
+        assert_eq!(
+            parsed.update().encode().unwrap(),
+            update(1).encode().unwrap()
+        );
+        assert_eq!(parsed.encode().unwrap(), original);
+        let mut invalids = Vec::new();
+        for length in 0..original.len() {
+            invalids.push(original[..length].to_vec());
+        }
+        for offset in [0, 4, 5, 6, 7, 48] {
+            let mut invalid = original.clone();
+            invalid[offset] = 255;
+            invalids.push(invalid);
+        }
+        let mut zeroSession = original.clone();
+        zeroSession[8..40].fill(0);
+        invalids.push(zeroSession);
+        let mut zeroId = original.clone();
+        zeroId[40..48].fill(0);
+        invalids.push(zeroId);
+        let mut trailing = original.clone();
+        trailing.push(0);
+        invalids.push(trailing);
+        invalids.push(vec![0; 5697]);
+        for invalid in invalids {
+            assert!(policyRequest::decode(&invalid).is_err());
+            let mut session = host();
+            assert!(session.admit(&invalid).is_err());
+            assert!(session.admit(&original).is_err());
+        }
+        assert!(policyRequest::new([0; 32], 1, update(1)).is_err());
+        assert!(policyRequest::new([1; 32], 0, update(1)).is_err());
+        assert!(policyRequestSession::new([1; 32], &[], b"scope").is_err());
+        assert!(policyRequestSession::new([1; 32], &[0; 983], b"scope").is_err());
+    }
+    #[test]
+    fn nativeIdentityExactRequestAndOneShotApplication() {
+        let mut session = host();
+        let mut state = flowPolicyState::default();
+        let request = session.admit(&bytes(1, 1)).unwrap();
+        let forged = policyRequest::decode(&bytes(1, 1)).unwrap();
+        assert!(
+            session
+                .approve(&forged, b"nativePeer", &state, Duration::from_secs(1))
+                .is_err()
+        );
+        assert!(
+            session
+                .approve(&request, b"claimedPeer", &state, Duration::from_secs(1))
+                .is_err()
+        );
+        let ticket = session
+            .approve(&request, b"nativePeer", &state, Duration::from_secs(1))
+            .unwrap();
+        session
+            .applyApproved(request, &ticket, b"nativePeer", &mut state)
+            .unwrap();
+        assert_eq!(state.revision(), 1);
+        assert!(state.snapshot().is_some());
+        assert!(session.admit(&bytes(1, 1)).is_err());
+        assert!(session.admit(&bytes(1, 2)).is_err());
+    }
+    #[test]
+    fn supersededTicketsDoNotAuthorizeIdenticalLaterOperations() {
+        let mut session = host();
+        let mut state = flowPolicyState::default();
+        let first = session.admit(&bytes(1, 1)).unwrap();
+        let ticket = session
+            .approve(&first, b"nativePeer", &state, Duration::from_secs(1))
+            .unwrap();
+        let second = session.admit(&bytes(1, 2)).unwrap();
+        assert!(
+            session
+                .approve(&first, b"nativePeer", &state, Duration::from_secs(1))
+                .is_err()
+        );
+        assert!(
+            session
+                .applyApproved(second, &ticket, b"nativePeer", &mut state)
+                .is_err()
+        );
+        assert!(state.snapshot().is_none());
+        let third = session.admit(&bytes(1, 3)).unwrap();
+        let ticket = session
+            .approve(&third, b"nativePeer", &state, Duration::from_secs(1))
+            .unwrap();
+        session
+            .applyApproved(third, &ticket, b"nativePeer", &mut state)
+            .unwrap();
+        assert_eq!(state.revision(), 1);
+    }
+    #[test]
+    fn wrongSessionCallerRevocationAndOutOfOrderRequestsDeny() {
+        for failure in 0..4 {
+            let mut session = host();
+            let mut state = flowPolicyState::default();
+            let request = session.admit(&bytes(1, 2)).unwrap();
+            let ticket = session
+                .approve(&request, b"nativePeer", &state, Duration::from_secs(1))
+                .unwrap();
+            match failure {
+                0 => {
+                    assert!(session.admit(&bytes(2, 3)).is_err());
+                }
+                1 => {
+                    assert!(session.admit(&bytes(1, 1)).is_err());
+                }
+                2 => {
+                    session.revoke().unwrap();
+                }
+                _ => {
+                    assert!(
+                        session
+                            .applyApproved(request, &ticket, b"differentNativePeer", &mut state)
+                            .is_err()
+                    );
+                    assert!(session.admit(&bytes(1, 3)).is_err());
+                    continue;
+                }
+            }
+            assert!(
+                session
+                    .applyApproved(request, &ticket, b"nativePeer", &mut state)
+                    .is_err()
+            );
+            assert!(state.snapshot().is_none());
+            assert!(session.admit(&bytes(1, 3)).is_err());
+        }
+    }
+}

@@ -207,3 +207,7 @@ mod sealed;
 #[path = "approval.rs"]
 mod approval;
 pub use approval::{policyApproval, policyTicket};
+
+#[path = "request.rs"]
+mod request;
+pub use request::{policyRequest, policyRequestSession};

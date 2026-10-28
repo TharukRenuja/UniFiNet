@@ -43,6 +43,77 @@ mod unix {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+    #[cfg(all(feature = "firewall", feature = "framing"))]
+    #[test]
+    fn nativeUidBoundPolicyFramesRejectReplay() {
+        use std::os::unix::fs::MetadataExt;
+        use unifinet::{
+            control::flows::{
+                flowPolicy, flowPolicyState, flowPolicyUpdate, policyRequest, policyRequestSession,
+            },
+            protocols::{
+                framing::newFramedStream,
+                local::{acceptLocalUser, connectLocalUser},
+            },
+        };
+        runtime().block_on(async {
+            let directory = fixtureDirectory::create();
+            let path = directory.endpoint();
+            let listener = UnixListener::bind(&path).unwrap();
+            let uid = fs::metadata(&directory.0).unwrap().uid();
+            let timeout = Duration::from_secs(2);
+            let clientPath = path.clone();
+            let client = tokio::spawn(async move {
+                let (stream, _) = connectLocalUser(&clientPath, uid, timeout).await.unwrap();
+                let mut frames = newFramedStream(stream, 5696).unwrap();
+                let challenge: [u8; 32] =
+                    frames.readFrame(timeout).await.unwrap().try_into().unwrap();
+                let request = policyRequest::new(
+                    challenge,
+                    1,
+                    flowPolicyUpdate::publish {
+                        policy: flowPolicy::new(1, &[]).unwrap(),
+                    },
+                )
+                .unwrap()
+                .encode()
+                .unwrap();
+                frames.writeFrame(&request, timeout).await.unwrap();
+                assert_eq!(frames.readFrame(timeout).await.unwrap(), b"applied");
+                frames.writeFrame(&request, timeout).await.unwrap();
+                assert!(frames.readFrame(timeout).await.is_err());
+            });
+            let server = async {
+                let (stream, peer) = acceptLocalUser(&listener, &[uid], timeout).await.unwrap();
+                let localPeer::unixCredentials { userId, .. } = peer else {
+                    panic!("Wrong native basis");
+                };
+                let principal = userId.to_be_bytes();
+                // Fixed challenge is fixture-only; production hosts must use fresh CSPRNG bytes.
+                let mut gate =
+                    policyRequestSession::new([1; 32], &principal, b"isolatedProof").unwrap();
+                let mut frames = newFramedStream(stream, 5696).unwrap();
+                frames.writeFrame(&[1; 32], timeout).await.unwrap();
+                let request = gate
+                    .admit(&frames.readFrame(timeout).await.unwrap())
+                    .unwrap();
+                let mut state = flowPolicyState::default();
+                // Fixture host approval changes memory only; no native admin prompt or enforcement.
+                let ticket = gate.approve(&request, &principal, &state, timeout).unwrap();
+                gate.applyApproved(request, &ticket, &principal, &mut state)
+                    .unwrap();
+                frames.writeFrame(b"applied", timeout).await.unwrap();
+                assert!(
+                    gate.admit(&frames.readFrame(timeout).await.unwrap())
+                        .is_err()
+                );
+                assert_eq!(state.revision(), 1);
+                drop(frames);
+            };
+            server.await;
+            client.await.unwrap();
+        });
+    }
     #[test]
     fn verifiedServerUidRejectsBeforeReturningTransport() {
         use std::os::unix::fs::MetadataExt;
