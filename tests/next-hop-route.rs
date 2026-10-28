@@ -455,6 +455,26 @@ fn runGroupProof(options: Option<unifinet::control::routes::resilientNextHopOpti
             assert_eq!(group.members.len(), 1);
             assert_eq!((group.members[0].id, group.members[0].nativeWeightLow), (31012, 6));
             spec = replacement;
+        } else if let Some(options) = options.as_ref() {
+            use unifinet::control::routes::replaceResilientNextHopGroup;
+            let mut replacement = spec.clone();
+            replacement.members = vec![nextHopGroupMember { id: 31012, weight: 7 }];
+            let mut updatedOptions = *options;
+            updatedOptions.idleTimerClockTicks = 200;
+            updatedOptions.unbalancedTimerClockTicks = 300;
+            let error = replaceResilientNextHopGroup(timeout, &wrong, options, &replacement, &updatedOptions).unwrap_err();
+            let phase = error.get_ref().unwrap().downcast_ref::<unifinet::control::networkChangeError>().unwrap();
+            assert!(!phase.submissionAttempted);
+            replaceResilientNextHopGroup(timeout, &spec, options, &replacement, &updatedOptions).unwrap();
+            let snapshot = listNextHopObjects(timeout, 16384).unwrap();
+            let group = snapshot.records.iter().find(|row| row.id == spec.id).unwrap();
+            assert_eq!(group.members.len(), 1);
+            assert_eq!((group.members[0].id, group.members[0].nativeWeightLow), (31012, 6));
+            let configuration = group.resilient.as_ref().unwrap();
+            assert_eq!(configuration.bucketCount, Some(options.bucketCount));
+            assert_eq!(configuration.idleTimerClockTicks, Some(200));
+            assert_eq!(configuration.unbalancedTimerClockTicks, Some(300));
+            replaceResilientNextHopGroup(timeout, &replacement, &updatedOptions, &spec, options).unwrap();
         }
         changeNextHopRoute(timeout, &route, routeAction::delete).unwrap();
         changeGroup(&spec, routeAction::delete).unwrap();
@@ -527,4 +547,18 @@ fn groupReplacementRejectsInvalidOrDifferentIdsBeforeNativeAccess() {
     }
     #[cfg(not(target_os = "linux"))]
     assert_eq!(replaceNextHopGroup(Duration::from_secs(1), &group, &group).unwrap_err().kind(), io::ErrorKind::Unsupported);
+}
+
+#[test]
+fn resilientReplacementRejectsBucketResizeBeforeNativeWork() {
+    use unifinet::control::routes::{replaceResilientNextHopGroup, nextHopGroupSpec, nextHopGroupMember, resilientNextHopOptions};
+    let group = nextHopGroupSpec { id: 42, members: vec![nextHopGroupMember { id: 41, weight: 1 }] };
+    let options = resilientNextHopOptions { bucketCount: 8, idleTimerClockTicks: 100, unbalancedTimerClockTicks: 0 };
+    for buckets in [0, 16] {
+        let mut replacement = options; replacement.bucketCount = buckets;
+        assert_eq!(replaceResilientNextHopGroup(Duration::from_secs(1), &group, &options, &group, &replacement).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+    assert_eq!(replaceResilientNextHopGroup(Duration::ZERO, &group, &options, &group, &options).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(replaceResilientNextHopGroup(Duration::from_secs(1), &group, &options, &group, &options).unwrap_err().kind(), io::ErrorKind::Unsupported);
 }

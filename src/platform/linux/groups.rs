@@ -48,8 +48,12 @@ fn request(
     bytes[..4].copy_from_slice(&length.to_ne_bytes());
     bytes
 }
-fn replacementRequest(spec: &nextHopGroupSpec, port: u32) -> Vec<u8> {
-    let mut bytes = request(spec, routeAction::add, port, None);
+fn replacementRequest(
+    spec: &nextHopGroupSpec,
+    port: u32,
+    options: Option<&resilientNextHopOptions>,
+) -> Vec<u8> {
+    let mut bytes = request(spec, routeAction::add, port, options);
     let flags = netlink_packet_core::NLM_F_REQUEST
         | netlink_packet_core::NLM_F_ACK
         | netlink_packet_core::NLM_F_REPLACE;
@@ -61,15 +65,41 @@ pub(crate) fn replace(
     expected: &nextHopGroupSpec,
     replacement: &nextHopGroupSpec,
 ) -> io::Result<()> {
+    replaceGroup(deadline, expected, None, replacement, None)
+}
+pub(crate) fn replaceResilient(
+    deadline: Instant,
+    expected: &nextHopGroupSpec,
+    expectedOptions: &resilientNextHopOptions,
+    replacement: &nextHopGroupSpec,
+    replacementOptions: &resilientNextHopOptions,
+) -> io::Result<()> {
+    replaceGroup(
+        deadline,
+        expected,
+        Some(expectedOptions),
+        replacement,
+        Some(replacementOptions),
+    )
+}
+fn replaceGroup(
+    deadline: Instant,
+    expected: &nextHopGroupSpec,
+    expectedOptions: Option<&resilientNextHopOptions>,
+    replacement: &nextHopGroupSpec,
+    replacementOptions: Option<&resilientNextHopOptions>,
+) -> io::Result<()> {
     let preflight = (|| {
         let snapshot = super::nexthops::listNextHopObjects(deadline, 16384)?;
-        verifyGroup(expected, &snapshot, None)?;
+        verifyGroup(expected, &snapshot, expectedOptions)?;
         verifyMembers(replacement, &snapshot)
     })();
     crate::control::finishChange(deadline, preflight, false, false)?;
-    super::configure::applyRequest(deadline, |port| replacementRequest(replacement, port))?;
+    super::configure::applyRequest(deadline, |port| {
+        replacementRequest(replacement, port, replacementOptions)
+    })?;
     let readback = super::nexthops::listNextHopObjects(deadline, 16384)
-        .and_then(|snapshot| verifyGroup(replacement, &snapshot, None));
+        .and_then(|snapshot| verifyGroup(replacement, &snapshot, replacementOptions));
     crate::control::finishChange(deadline, readback, true, true)
 }
 fn unique(snapshot: &nextHopSnapshot, id: u32) -> io::Result<&nextHopObject> {
@@ -302,7 +332,7 @@ mod checks {
     }
     #[test]
     fn replacementRetainsPayloadButNeverRequestsCreation() {
-        let bytes = replacementRequest(&spec(), 73);
+        let bytes = replacementRequest(&spec(), 73, None);
         let create = request(&spec(), routeAction::add, 73, None);
         assert_eq!(&bytes[16..], &create[16..]);
         let flags = u16::from_ne_bytes(bytes[6..8].try_into().unwrap());

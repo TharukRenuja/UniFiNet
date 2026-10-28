@@ -439,3 +439,41 @@ pub fn changeResilientNextHopGroup(
         Err(unsupported())
     }
 }
+
+/// Replace an exact expected resilient group, keeping its native ID and bucket count.
+/// Member weights/order and both timers are explicit; configuration is reread after ACK.
+/// The kernel manages bucket reassignment: no per-flow affinity, immediate balancing or
+/// hardware-offload guarantee. Preflight is not an atomic compare-and-swap; serialize writers.
+/// Error effect phases, lack of rollback/retry and permission ownership match replaceNextHopGroup.
+/// Windows/macOS are Unsupported. Timer units are native clock_t, not milliseconds.
+pub fn replaceResilientNextHopGroup(
+    timeout: Duration,
+    expected: &nextHopGroupSpec,
+    expectedOptions: &resilientNextHopOptions,
+    replacement: &nextHopGroupSpec,
+    replacementOptions: &resilientNextHopOptions,
+) -> io::Result<()> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(invalid)?;
+    validateGroup(expected)?;
+    validateGroup(replacement)?;
+    if expected.id != replacement.id
+        || expectedOptions.bucketCount == 0
+        || expectedOptions.bucketCount != replacementOptions.bucketCount
+    {
+        return Err(invalid());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::groups::replaceResilient(
+            deadline, expected, expectedOptions, replacement, replacementOptions,
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
+        Err(unsupported())
+    }
+}
