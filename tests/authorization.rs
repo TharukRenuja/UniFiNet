@@ -155,6 +155,20 @@ fn invalidRequestCannotReachNativeAuthorization() {
             assert!(
                 matches!(result, Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
             );
+            let interactive = actions
+                .approveInteractiveRequest(
+                    &session,
+                    &request,
+                    callerUid,
+                    &flowPolicyState::default(),
+                    ":1.2",
+                    Duration::ZERO,
+                    Duration::from_secs(1),
+                )
+                .await;
+            assert!(
+                matches!(interactive, Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+            );
         }
     });
 }

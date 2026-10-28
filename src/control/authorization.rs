@@ -161,6 +161,60 @@ impl linuxPolicyActions<'_> {
         timeout: Duration,
         lifetime: Duration,
     ) -> io::Result<super::flows::policyTicket> {
+        Self::finishApproval(
+            session,
+            request,
+            callerUid,
+            current,
+            sender,
+            lifetime,
+            checkLinuxAction(
+                sender,
+                self.action(request.update()),
+                self.authorityUid,
+                timeout,
+            ),
+        )
+        .await
+    }
+    /// User-triggered interactive check followed by the same exact-request ticket binding.
+    /// Deadline/drop cancellation follows checkLinuxActionInteractive. A revoked session is
+    /// denied after the prompt returns; hosts may drop this future to request earlier cancellation.
+    pub async fn approveInteractiveRequest(
+        &self,
+        session: &super::flows::policyRequestSession,
+        request: &super::flows::policyRequest,
+        callerUid: u32,
+        current: &super::flows::flowPolicyState,
+        sender: &str,
+        timeout: Duration,
+        lifetime: Duration,
+    ) -> io::Result<super::flows::policyTicket> {
+        Self::finishApproval(
+            session,
+            request,
+            callerUid,
+            current,
+            sender,
+            lifetime,
+            checkLinuxActionInteractive(
+                sender,
+                self.action(request.update()),
+                self.authorityUid,
+                timeout,
+            ),
+        )
+        .await
+    }
+    async fn finishApproval(
+        session: &super::flows::policyRequestSession,
+        request: &super::flows::policyRequest,
+        callerUid: u32,
+        current: &super::flows::flowPolicyState,
+        sender: &str,
+        lifetime: Duration,
+        check: impl std::future::Future<Output = io::Result<actionAuthorization>>,
+    ) -> io::Result<super::flows::policyTicket> {
         let nativePrincipal = linuxBusPrincipal(sender, callerUid)?;
         session.check(request, &nativePrincipal)?;
         if lifetime.is_zero() || lifetime > Duration::from_secs(300) {
@@ -169,8 +223,7 @@ impl linuxPolicyActions<'_> {
                 "Invalid approval lifetime",
             ));
         }
-        let action = self.action(request.update());
-        let result = checkLinuxAction(sender, action, self.authorityUid, timeout).await?;
+        let result = check.await?;
         if !result.authorized || result.callerUid != callerUid {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -207,5 +260,56 @@ mod checks {
             actions.action(&flowPolicyUpdate::revoke { revision: 1 }),
             "org.test.revoke"
         );
+    }
+    #[test]
+    fn exactTicketRequiresLiveGrantAndMatchingNativeResult() {
+        use crate::control::flows::{flowPolicyState, policyRequest, policyRequestSession};
+        async_io::block_on(async {
+            for scenario in 0..4 {
+                let principal = linuxBusPrincipal(":1.2", 1000).unwrap();
+                let mut session = policyRequestSession::new([7; 32], &principal, b"scope").unwrap();
+                let bytes =
+                    policyRequest::new([7; 32], 1, flowPolicyUpdate::revoke { revision: 1 })
+                        .unwrap()
+                        .encode()
+                        .unwrap();
+                let request = session.admit(&bytes).unwrap();
+                let handle = session.revocationHandle();
+                let mut state = flowPolicyState::default();
+                let check = async {
+                    async_io::Timer::after(Duration::from_millis(1)).await;
+                    if scenario == 1 {
+                        handle.revoke();
+                    }
+                    Ok(actionAuthorization {
+                        authorized: scenario != 3,
+                        challenge: scenario == 3,
+                        callerUid: if scenario == 2 { 1001 } else { 1000 },
+                    })
+                };
+                let result = linuxPolicyActions::finishApproval(
+                    &session,
+                    &request,
+                    1000,
+                    &state,
+                    ":1.2",
+                    Duration::from_secs(1),
+                    check,
+                )
+                .await;
+                if scenario == 0 {
+                    let ticket = result.unwrap();
+                    session
+                        .applyApproved(request, &ticket, &principal, &mut state)
+                        .unwrap();
+                    assert_eq!(state.revision(), 1);
+                } else {
+                    assert!(
+                        matches!(result, Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+                    );
+                    assert_eq!(state.revision(), 0);
+                }
+            }
+        });
     }
 }
