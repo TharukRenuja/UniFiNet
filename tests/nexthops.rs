@@ -1,7 +1,7 @@
 #![cfg(feature = "routeInfo")]
 #![allow(non_snake_case)]
 use std::{io, time::Duration};
-use unifinet::system::nexthops::listNextHopObjects;
+use unifinet::system::nexthops::{listNextHopBuckets, listNextHopObjects};
 #[test]
 fn invalidBoundsFailBeforeNativeAccess() {
     for (timeout, limit) in [
@@ -44,6 +44,13 @@ fn isolatedNativeObjectRoundtrip() {
     assert_eq!(
         std::env::var("unifinetNextHopProof").as_deref(),
         Ok("isolated")
+    );
+    let originalNet = std::env::var("unifinetNextHopOriginalNet").unwrap();
+    assert_ne!(
+        std::fs::read_link("/proc/self/ns/net")
+            .unwrap()
+            .to_string_lossy(),
+        originalNet
     );
     assert_eq!(unsafe { libc::geteuid() }, 0);
     let map = std::fs::read_to_string("/proc/self/uid_map")
@@ -159,6 +166,23 @@ fn isolatedNativeObjectRoundtrip() {
         vec![100, 102]
     );
     assert!(!resilient.unhandledAttributes.contains(&12));
+    let buckets = listNextHopBuckets(Duration::from_secs(2), 16384).unwrap();
+    assert!(!buckets.truncated);
+    let rows: Vec<_> = buckets
+        .records
+        .iter()
+        .filter(|row| row.groupId == 201)
+        .collect();
+    assert_eq!(rows.len(), 8);
+    let indices: std::collections::BTreeSet<_> = rows.iter().map(|row| row.index).collect();
+    assert_eq!(indices, (0u16..8).collect());
+    for row in rows {
+        assert!([100, 102].contains(&row.nextHopId));
+        assert!(row.idleTimeClockTicks.is_some());
+    }
+    let limited = listNextHopBuckets(Duration::from_secs(2), 1).unwrap();
+    assert_eq!(limited.records.len(), 1);
+    assert!(limited.truncated);
     let details = resilient.resilient.as_ref().unwrap();
     assert_eq!(details.bucketCount, Some(8));
     let clockTicks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
@@ -248,5 +272,37 @@ fn referenceResolutionPreservesGraphAndMissingEvidence() {
     assert_eq!(
         snapshot.resolve(1, 10).unwrap_err().kind(),
         io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
+fn bucketBoundsRejectBeforeNativeAccess() {
+    for (timeout, limit) in [
+        (Duration::ZERO, 1),
+        (Duration::MAX, 1),
+        (Duration::from_secs(1), 0),
+        (Duration::from_secs(1), 16385),
+    ] {
+        assert_eq!(
+            listNextHopBuckets(timeout, limit).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn nativeBucketSnapshotIsBounded() {
+    let snapshot = listNextHopBuckets(Duration::from_secs(2), 16384).unwrap();
+    assert_eq!(snapshot.provider, "linuxRtnetlinkNextHopBuckets");
+    assert!(snapshot.records.len() <= 16384);
+}
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn bucketBackendIsExplicitlyUnsupported() {
+    assert_eq!(
+        listNextHopBuckets(Duration::from_secs(1), 1)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
     );
 }

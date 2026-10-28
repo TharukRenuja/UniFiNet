@@ -149,3 +149,58 @@ impl nextHopSnapshot {
         Ok(result)
     }
 }
+
+/// One native resilient-group bucket assignment. No forwarding or flow affinity is inferred.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct nextHopBucket {
+    pub groupId: u32,
+    pub index: u16,
+    pub nextHopId: u32,
+    /// Raw kernel clock_t ticks, not milliseconds.
+    pub idleTimeClockTicks: Option<u64>,
+    pub nativeFamily: u8,
+    pub nativeScope: u8,
+    pub nativeProtocol: u8,
+    pub nativeFlags: u32,
+    pub unhandledAttributes: Vec<u16>,
+    pub unhandledBucketAttributes: Vec<u16>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct nextHopBucketSnapshot {
+    pub provider: &'static str,
+    pub records: Vec<nextHopBucket>,
+    pub truncated: bool,
+}
+/// Read-only dump of resilient next-hop buckets in the current network namespace.
+/// Separate from route/object snapshots; concurrent changes can make joins inconsistent.
+/// Bounds1..=16384 records and a positive cooperative deadline; use a worker thread.
+/// Linux native errors are retained; other OSes return Unsupported.
+pub fn listNextHopBuckets(
+    timeout: Duration,
+    maxRecords: usize,
+) -> io::Result<nextHopBucketSnapshot> {
+    if timeout.is_zero() || !(1..=16384).contains(&maxRecords) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Bucket query needs positive timeout and1..=16384 records",
+        ));
+    }
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Bucket deadline is not representable",
+        )
+    })?;
+    remaining(deadline)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::listNextHopBuckets(deadline, maxRecords)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native next-hop buckets unavailable for this OS",
+        ))
+    }
+}

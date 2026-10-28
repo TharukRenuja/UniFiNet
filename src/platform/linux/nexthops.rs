@@ -2,7 +2,10 @@
 #![allow(non_snake_case, non_camel_case_types)]
 use super::netlink::{decodeFrames, dumpIdentity, dumpProgress, receive};
 use crate::system::{
-    nexthops::{nextHopMember, nextHopObject, nextHopSnapshot, resilientGroup},
+    nexthops::{
+        nextHopBucket, nextHopBucketSnapshot, nextHopMember, nextHopObject, nextHopSnapshot,
+        resilientGroup,
+    },
     timeout::remaining,
 };
 use netlink_packet_core::{
@@ -207,6 +210,30 @@ impl NetlinkDeserializable for nativeObject {
     }
 }
 pub(crate) fn listNextHopObjects(deadline: Instant, limit: usize) -> io::Result<nextHopSnapshot> {
+    let (records, truncated) = dump(106, deadline, limit, |value: nativeObject| Ok(value.0))?;
+    Ok(nextHopSnapshot {
+        provider: "linuxRtnetlinkNextHops",
+        records,
+        truncated,
+    })
+}
+pub(crate) fn listNextHopBuckets(
+    deadline: Instant,
+    limit: usize,
+) -> io::Result<nextHopBucketSnapshot> {
+    let (records, truncated) = dump(118, deadline, limit, |value: nativeBucket| Ok(value.0))?;
+    Ok(nextHopBucketSnapshot {
+        provider: "linuxRtnetlinkNextHopBuckets",
+        records,
+        truncated,
+    })
+}
+fn dump<I: NetlinkDeserializable, R>(
+    requestType: u16,
+    deadline: Instant,
+    limit: usize,
+    mut translate: impl FnMut(I) -> io::Result<R>,
+) -> io::Result<(Vec<R>, bool)> {
     remaining(deadline)?;
     let mut socket = Socket::new(NETLINK_ROUTE)?;
     let port = socket.bind_auto()?.port_number();
@@ -220,7 +247,7 @@ pub(crate) fn listNextHopObjects(deadline: Instant, limit: usize) -> io::Result<
     // The pinned route-message crate has no next-hop object envelope; UAPI header is 8 bytes.
     let mut request = [0; 24];
     request[..4].copy_from_slice(&24u32.to_ne_bytes());
-    request[4..6].copy_from_slice(&106u16.to_ne_bytes());
+    request[4..6].copy_from_slice(&requestType.to_ne_bytes());
     request[6..8].copy_from_slice(&(NLM_F_REQUEST | NLM_F_DUMP | NLM_F_ACK).to_ne_bytes());
     request[8..12].copy_from_slice(&identity.sequence.to_ne_bytes());
     request[12..16].copy_from_slice(&port.to_ne_bytes());
@@ -231,11 +258,7 @@ pub(crate) fn listNextHopObjects(deadline: Instant, limit: usize) -> io::Result<
             "Incomplete next-hop query",
         ));
     }
-    let mut snapshot = nextHopSnapshot {
-        provider: "linuxRtnetlinkNextHops",
-        records: Vec::new(),
-        truncated: false,
-    };
+    let mut records = Vec::new();
     let mut receivedBytes = 0;
     loop {
         let bytes = receive(&socket, deadline)?;
@@ -243,20 +266,13 @@ pub(crate) fn listNextHopObjects(deadline: Instant, limit: usize) -> io::Result<
         if receivedBytes > 16 * 1024 * 1024 {
             return Err(invalid("Next-hop dump exceeds byte limit"));
         }
-        let progress = decodeFrames(
-            &bytes,
-            &identity,
-            &mut snapshot.records,
-            limit,
-            |value: nativeObject| Ok(value.0),
-        )?;
+        let progress = decodeFrames(&bytes, &identity, &mut records, limit, &mut translate)?;
         remaining(deadline)?;
         match progress {
             dumpProgress::more => {}
-            dumpProgress::finished => return Ok(snapshot),
+            dumpProgress::finished => return Ok((records, false)),
             dumpProgress::limited => {
-                snapshot.truncated = true;
-                return Ok(snapshot);
+                return Ok((records, true));
             }
         }
     }
@@ -433,5 +449,161 @@ mod tests {
             attribute(&mut bytes, 100, &[]);
         }
         assert!(decode(&bytes).is_err());
+    }
+}
+
+struct nativeBucket(nextHopBucket);
+impl NetlinkDeserializable for nativeBucket {
+    type Error = io::Error;
+    fn deserialize(header: &NetlinkHeader, payload: &[u8]) -> io::Result<Self> {
+        if header.message_type != 116 || payload.len() < 8 || payload[3] != 0 {
+            return Err(invalid("Invalid native bucket header"));
+        }
+        let mut row = nextHopBucket {
+            groupId: 0,
+            index: 0,
+            nextHopId: 0,
+            idleTimeClockTicks: None,
+            nativeFamily: payload[0],
+            nativeScope: payload[1],
+            nativeProtocol: payload[2],
+            nativeFlags: word(&payload[4..8])?,
+            unhandledAttributes: Vec::new(),
+            unhandledBucketAttributes: Vec::new(),
+        };
+        let mut seen = Vec::new();
+        for (position, attr) in NlasIterator::new(&payload[8..]).enumerate() {
+            if position >= 128 {
+                return Err(invalid("Too many bucket attributes"));
+            }
+            let attr = attr.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let kind = attr.kind();
+            if matches!(kind, 1 | 13) {
+                if seen.contains(&kind)
+                    || attr.network_byte_order_flag()
+                    || (kind == 1 && attr.nested_flag())
+                {
+                    return Err(invalid("Duplicate or incorrectly flagged bucket attribute"));
+                }
+                seen.push(kind);
+            }
+            match kind {
+                1 => row.groupId = word(attr.value())?,
+                13 => {
+                    let mut nestedSeen = Vec::new();
+                    for (position, item) in NlasIterator::new(attr.value()).enumerate() {
+                        if position >= 128 {
+                            return Err(invalid("Too many nested bucket attributes"));
+                        }
+                        let item =
+                            item.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                        let kind = item.kind();
+                        if kind <= 3 {
+                            if item.nested_flag()
+                                || item.network_byte_order_flag()
+                                || (kind != 0 && nestedSeen.contains(&kind))
+                            {
+                                return Err(invalid(
+                                    "Duplicate or incorrectly flagged bucket field",
+                                ));
+                            }
+                            nestedSeen.push(kind);
+                        }
+                        match kind {
+                            0 if !item.value().is_empty() => {
+                                return Err(invalid("Nonempty bucket padding"));
+                            }
+                            0 => (),
+                            1 => row.index = short(item.value())?,
+                            2 => {
+                                row.idleTimeClockTicks = Some(u64::from_ne_bytes(
+                                    item.value()
+                                        .try_into()
+                                        .map_err(|_| invalid("Invalid bucket idle time"))?,
+                                ))
+                            }
+                            3 => row.nextHopId = word(item.value())?,
+                            _ => row.unhandledBucketAttributes.push(kind),
+                        }
+                    }
+                    if !nestedSeen.contains(&1) || !nestedSeen.contains(&3) {
+                        return Err(invalid("Missing bucket index or assignment"));
+                    }
+                }
+                _ => row.unhandledAttributes.push(kind),
+            }
+        }
+        if row.groupId == 0 || row.nextHopId == 0 || !seen.contains(&13) {
+            return Err(invalid("Missing or zero bucket identity"));
+        }
+        Ok(Self(row))
+    }
+}
+
+#[cfg(test)]
+mod bucketChecks {
+    use super::*;
+    fn attribute(bytes: &mut Vec<u8>, kind: u16, value: &[u8]) {
+        bytes.extend(((value.len() + 4) as u16).to_ne_bytes());
+        bytes.extend(kind.to_ne_bytes());
+        bytes.extend(value);
+        while bytes.len() % 4 != 0 {
+            bytes.push(0);
+        }
+    }
+    fn decode(fields: &[(u16, Vec<u8>)]) -> io::Result<nextHopBucket> {
+        let mut nested = Vec::new();
+        for (kind, value) in fields {
+            attribute(&mut nested, *kind, value);
+        }
+        let mut bytes = vec![0; 8];
+        attribute(&mut bytes, 1, &9u32.to_ne_bytes());
+        attribute(&mut bytes, 13 | 0x8000, &nested);
+        let mut header = NetlinkHeader::default();
+        header.message_type = 116;
+        Ok(nativeBucket::deserialize(&header, &bytes)?.0)
+    }
+    #[test]
+    fn bucketFieldsPreserveUnitsZeroIndexAndUnknowns() {
+        let row = decode(&[
+            (1, 0u16.to_ne_bytes().to_vec()),
+            (2, u64::MAX.to_ne_bytes().to_vec()),
+            (3, 7u32.to_ne_bytes().to_vec()),
+            (0, vec![]),
+            (77, vec![1]),
+        ])
+        .unwrap();
+        assert_eq!((row.groupId, row.index, row.nextHopId), (9, 0, 7));
+        assert_eq!(row.idleTimeClockTicks, Some(u64::MAX));
+        assert_eq!(row.unhandledBucketAttributes, vec![77]);
+    }
+    #[test]
+    fn malformedBucketFieldsAreRejected() {
+        let good = vec![
+            (1, 0u16.to_ne_bytes().to_vec()),
+            (3, 7u32.to_ne_bytes().to_vec()),
+        ];
+        assert!(decode(&good).unwrap().idleTimeClockTicks.is_none());
+        for fields in [vec![], vec![good[0].clone()], vec![good[1].clone()]] {
+            assert!(decode(&fields).is_err());
+        }
+        for (kind, value) in [
+            (1, vec![0]),
+            (2, vec![0; 4]),
+            (3, vec![0; 8]),
+            (0, vec![1]),
+            (1 | 0x8000, vec![0; 2]),
+            (3 | 0x4000, vec![0; 4]),
+        ] {
+            let mut fields = good.clone();
+            fields.push((kind, value));
+            assert!(decode(&fields).is_err());
+        }
+        for field in &good {
+            let mut fields = good.clone();
+            fields.push(field.clone());
+            assert!(decode(&fields).is_err());
+        }
+        assert!(decode(&[(1, vec![0; 2]), (3, vec![0; 4])]).is_err());
     }
 }
