@@ -365,3 +365,75 @@ pub(crate) fn bindPrivate(path: &Path) -> io::Result<tokio::net::UnixListener> {
     }
     Ok(listener)
 }
+
+#[cfg(windows)]
+pub(crate) fn inspectOwner(stream: &localStream) -> io::Result<String> {
+    use std::{ffi::c_void, os::windows::io::AsRawHandle, ptr};
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT},
+            IsValidSid, OWNER_SECURITY_INFORMATION,
+        },
+    };
+    #[allow(non_camel_case_types)]
+    struct allocation(*mut c_void);
+    impl Drop for allocation {
+        fn drop(&mut self) {
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
+    }
+    let mut owner = ptr::null_mut();
+    let mut descriptor = ptr::null_mut();
+    let status = unsafe {
+        GetSecurityInfo(
+            stream.as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    let _descriptor = allocation(descriptor);
+    if owner.is_null() || unsafe { IsValidSid(owner) } == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Pipe owner SID unavailable",
+        ));
+    }
+    let mut text = ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(owner, &mut text) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let _text = allocation(text.cast());
+    // Native successful conversion guarantees a NUL-terminated canonical SID string.
+    let mut length = 0;
+    while length <= 184 && unsafe { *text.add(length) } != 0 {
+        length += 1;
+    }
+    if length > 184 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Pipe owner SID exceeds bound",
+        ));
+    }
+    String::from_utf16(unsafe { std::slice::from_raw_parts(text, length) }).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid pipe owner SID encoding",
+        )
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn validateOwnerSid(sid: &str) -> io::Result<()> {
+    pipeSecurityDescriptor(sid).map(|_| ())
+}

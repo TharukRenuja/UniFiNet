@@ -524,6 +524,39 @@ mod windows {
         .into()
     }
     #[test]
+    fn nativePipeOwnerIsCheckedBeforeReturningConnection() {
+        use unifinet::protocols::local::{connectWindowsLocalOwner, inspectWindowsLocalOwner};
+        runtime().block_on(async {
+            let probePath = name();
+            let probeServer = ServerOptions::new().first_pipe_instance(true)
+                .reject_remote_clients(true).create(&probePath).unwrap();
+            let probe = connectLocal(&probePath, Duration::from_secs(1)).await.unwrap();
+            probeServer.connect().await.unwrap();
+            let owner = inspectWindowsLocalOwner(&probe).unwrap();
+            assert!(owner.starts_with("S-1-"));
+            assert_ne!(owner, "S-1-0-0");
+            for mismatch in [false, true] {
+                let path = name();
+                let mut server = ServerOptions::new().first_pipe_instance(true)
+                    .reject_remote_clients(true).create(&path).unwrap();
+                let expected = if mismatch { "S-1-0-0" } else { &owner };
+                let result = connectWindowsLocalOwner(&path, expected, Duration::from_secs(1)).await;
+                if mismatch {
+                    assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::PermissionDenied));
+                } else {
+                    let mut client = result.unwrap();
+                    server.connect().await.unwrap();
+                    client.write_all(b"x").await.unwrap();
+                    let mut byte = [0];
+                    server.read_exact(&mut byte).await.unwrap();
+                    assert_eq!(&byte, b"x");
+                }
+            }
+            assert!(matches!(connectWindowsLocalOwner(&probePath, "bad", Duration::from_secs(1)).await,
+                Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+        });
+    }
+    #[test]
     fn nativePipeTokenRestoresThreadAndRefusesExistingIdentity() {
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use unifinet::protocols::local::inspectWindowsLocalClientToken;

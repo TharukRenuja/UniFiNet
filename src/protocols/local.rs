@@ -220,3 +220,36 @@ pub fn inspectWindowsLocalClientToken(
 pub fn bindPrivateLocal(path: &Path) -> io::Result<UnixListener> {
     crate::platform::local::bindPrivate(path)
 }
+
+/// Query the connected Windows pipe object's owner as a canonical numeric SID.
+/// Requires READ_CONTROL on the already owned handle. This is object-owner evidence,
+/// not the current server process token, executable/signature or per-message writer identity.
+#[cfg(windows)]
+pub fn inspectWindowsLocalOwner(stream: &localStream) -> io::Result<String> {
+    crate::platform::local::inspectOwner(stream)
+}
+
+/// Connect to a local Windows pipe and require its owner SID before returning the stream.
+/// expectedOwnerSid is canonical numeric SID text from trusted deployment, not peer claims.
+/// One cooperative deadline spans connect and owner inspection; no payload is transferred.
+/// Mismatch, missing READ_CONTROL or late completion drops the owned stream. Same-owner
+/// malware, privileged ownership changes and transferred server handles need stronger policy.
+/// This does not verify server code/signature or guarantee the owner cannot change later.
+#[cfg(windows)]
+pub async fn connectWindowsLocalOwner(
+    path: &Path, expectedOwnerSid: &str, timeout: Duration,
+) -> io::Result<localStream> {
+    crate::platform::local::validateOwnerSid(expectedOwnerSid)?;
+    let deadline = Instant::now().checked_add(timeout).filter(|_| !timeout.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid local owner deadline"))?;
+    let remaining = || deadline.checked_duration_since(Instant::now())
+        .filter(|value| !value.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Local owner verification expired"));
+    let stream = connectLocal(path, remaining()?).await?;
+    let owner = inspectWindowsLocalOwner(&stream)?;
+    remaining()?;
+    if owner != expectedOwnerSid {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Pipe owner differs from trusted SID"));
+    }
+    Ok(stream)
+}

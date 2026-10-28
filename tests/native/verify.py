@@ -54,6 +54,7 @@ def plan(group, host, build=False, offline=False):
     elif group == "windowsIpc" and host == "Windows":
         commands = [cargoChecks("localIpc", ["local", "local-server"])] if build else [
             cargoChecks("localIpc", ["local"]) + ["windows::nativePipeTokenRestoresThreadAndRefusesExistingIdentity", "--", "--exact"],
+            cargoChecks("localIpc", ["local"]) + ["windows::nativePipeOwnerIsCheckedBeforeReturningConnection", "--", "--exact"],
             ["powershell", "-NoProfile", "-NonInteractive", "-File", "tests/native/admission.ps1"]]
     else:
         raise ValueError("The selected group is unavailable on this host")
