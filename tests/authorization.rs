@@ -43,6 +43,49 @@ fn nativeNoninteractiveOwnBusName() {
         .await
         .unwrap();
         assert!(!(result.authorized && result.challenge));
+        #[cfg(feature = "firewall")]
+        {
+            use unifinet::control::{
+                authorization::linuxPolicyActions,
+                flows::{flowPolicyState, flowPolicyUpdate, policyRequest, policyRequestSession},
+            };
+            let mut session =
+                policyRequestSession::new([7; 32], sender.as_bytes(), b"native-proof").unwrap();
+            let bytes = policyRequest::new([7; 32], 1, flowPolicyUpdate::revoke { revision: 1 })
+                .unwrap()
+                .encode()
+                .unwrap();
+            let request = session.admit(&bytes).unwrap();
+            let mut state = flowPolicyState::default();
+            let actions = linuxPolicyActions {
+                publish: "org.freedesktop.policykit.exec",
+                revoke: "org.freedesktop.policykit.exec",
+                authorityUid: uid,
+            };
+            match actions
+                .approveRequest(
+                    &session,
+                    &request,
+                    sender.as_bytes(),
+                    &state,
+                    sender,
+                    Duration::from_secs(3),
+                    Duration::from_secs(1),
+                )
+                .await
+            {
+                Ok(ticket) => {
+                    session
+                        .applyApproved(request, &ticket, sender.as_bytes(), &mut state)
+                        .unwrap();
+                    assert_eq!(state.revision(), 1);
+                }
+                Err(error) => {
+                    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                    assert_eq!(state.revision(), 0);
+                }
+            }
+        }
         let wrongUid = if uid == 0 { 1 } else { 0 };
         assert_eq!(
             checkLinuxAction(
@@ -56,5 +99,51 @@ fn nativeNoninteractiveOwnBusName() {
             .kind(),
             io::ErrorKind::PermissionDenied
         );
+    });
+}
+
+#[test]
+#[cfg(feature = "firewall")]
+fn invalidRequestCannotReachNativeAuthorization() {
+    use unifinet::control::{
+        authorization::linuxPolicyActions,
+        flows::{flowPolicyState, flowPolicyUpdate, policyRequest, policyRequestSession},
+    };
+    async_io::block_on(async {
+        for revoked in [false, true] {
+            let mut session = policyRequestSession::new([1; 32], b"peer", b"scope").unwrap();
+            let bytes = policyRequest::new([1; 32], 1, flowPolicyUpdate::revoke { revision: 1 })
+                .unwrap()
+                .encode()
+                .unwrap();
+            let request = session.admit(&bytes).unwrap();
+            if revoked {
+                session.revocationHandle().revoke();
+            }
+            let actions = linuxPolicyActions {
+                publish: "",
+                revoke: "",
+                authorityUid: 0,
+            };
+            let principal = if revoked {
+                b"peer".as_slice()
+            } else {
+                b"wrong".as_slice()
+            };
+            let result = actions
+                .approveRequest(
+                    &session,
+                    &request,
+                    principal,
+                    &flowPolicyState::default(),
+                    "invalid",
+                    Duration::ZERO,
+                    Duration::from_secs(1),
+                )
+                .await;
+            assert!(
+                matches!(result, Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+            );
+        }
     });
 }

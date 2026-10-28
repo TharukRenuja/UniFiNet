@@ -154,7 +154,7 @@ impl policyRequestSession {
         request.admitted = true;
         Ok(request)
     }
-    fn check(&self, request: &policyRequest, nativePrincipal: &[u8]) -> io::Result<()> {
+    pub(crate) fn check(&self, request: &policyRequest, nativePrincipal: &[u8]) -> io::Result<()> {
         if self.closed.load(Ordering::Acquire)
             || !self.pending
             || !request.admitted
