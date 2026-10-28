@@ -37,8 +37,8 @@ def plan(group, host, build=False, offline=False):
         commands = [cargoChecks("imap,smtp,mqttTls,framingDuplex,localIpc,transportAsync,diagnosticsAsync,ftps,sftp,websocketAsync,http3", [
             "protocols", "diagnostics", "discovery", "resolve", "asynchronous", "tls", "smtp", "imap", "mqtt", "framing", "framing-duplex", "local", "ssh", "sftp", "ftps", "quic", "http3", "websocket", "wss"])]
     elif group == "policy":
-        commands = [cargoChecks("policyStore,policyKeys,policySecret,policyKeychain,packetPacing,actionAuth", ["authorization", "flows", "sealed", "storage", "recovery", "quota-record", "quota-ledger", "quota-recovery", "packet-quota", "packet-policy", "packet-pacing", "quota-sealed", "quota-storage", "approval", "keys", "secret", "keychain"], True)]
-        commands.append(cargoChecks("policySeal,localIpc,framing", ["local"]))
+        commands = [cargoChecks("policyStore,policyKeys,policySecret,policyKeychain,packetPacing,actionAuth,hostPolicy", ["authorization", "flows", "sealed", "storage", "recovery", "quota-record", "quota-ledger", "quota-recovery", "packet-quota", "packet-policy", "packet-pacing", "quota-sealed", "quota-storage", "approval", "keys", "secret", "keychain"], True)]
+        commands.append(cargoChecks("policySeal,hostPolicy,localIpc,framing", ["local"]))
     elif group == "routing":
         commands = [cargoChecks("routeControl", ["routing", "rule-control", "next-hop-route", "nexthops", "policy"], True)]
     elif group == "diagnostics":

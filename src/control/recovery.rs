@@ -180,6 +180,7 @@ pub fn restorePolicy(
 /// This does not roll back native/file/anchor effects. Reread the independent durable anchor
 /// and use restorePolicy before accepting a fresh connection or attempting another commit.
 /// Native prompt, anchor custody, installer and endpoint deployment remain host responsibilities.
+#[cfg(feature = "hostPolicy")]
 pub fn commitApprovedRequest(
     session: &mut super::flows::policyRequestSession,
     request: super::flows::policyRequest,

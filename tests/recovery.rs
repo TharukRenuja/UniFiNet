@@ -432,6 +432,7 @@ fn unanchoredBootstrapProposalNeedsExplicitHostReconciliation() {
     );
 }
 
+#[cfg(feature = "hostPolicy")]
 mod approvedRequests {
     use super::*;
     use std::time::Duration;

@@ -204,10 +204,14 @@ pub use record::flowPolicyUpdate;
 #[path = "sealed.rs"]
 mod sealed;
 
+#[cfg(feature = "hostPolicy")]
 #[path = "approval.rs"]
 mod approval;
+#[cfg(feature = "hostPolicy")]
 pub use approval::{policyApproval, policyTicket};
 
+#[cfg(feature = "hostPolicy")]
 #[path = "request.rs"]
 mod request;
+#[cfg(feature = "hostPolicy")]
 pub use request::{policyRequest, policyRequestRevocation, policyRequestSession};

@@ -123,7 +123,7 @@ fn validSender(sender: &str) -> bool {
 /// Canonical connection principal encoding for a trusted system-bus sender and native UID.
 /// This encoding is not authentication. Initialize the gate from trusted bus credentials;
 /// approveRequest confirms the UID against the live bus before issuing an exact ticket.
-#[cfg(feature = "firewall")]
+#[cfg(feature = "hostPolicy")]
 pub fn linuxBusPrincipal(sender: &str, callerUid: u32) -> io::Result<Vec<u8>> {
     if !validSender(sender) || callerUid == u32::MAX {
         return Err(io::Error::new(
@@ -138,13 +138,13 @@ pub fn linuxBusPrincipal(sender: &str, callerUid: u32) -> io::Result<Vec<u8>> {
 }
 
 /// Trusted deployment action IDs for exact publish/revoke operations, never request fields.
-#[cfg(feature = "firewall")]
+#[cfg(feature = "hostPolicy")]
 pub struct linuxPolicyActions<'a> {
     pub publish: &'a str,
     pub revoke: &'a str,
     pub authorityUid: u32,
 }
-#[cfg(feature = "firewall")]
+#[cfg(feature = "hostPolicy")]
 impl linuxPolicyActions<'_> {
     /// Noninteractive native authorization joined to one exact admitted request ticket.
     /// Initialize session with linuxBusPrincipal(sender, callerUid) from trusted bus evidence.
@@ -239,7 +239,7 @@ impl linuxPolicyActions<'_> {
         }
     }
 }
-#[cfg(all(test, feature = "firewall"))]
+#[cfg(all(test, feature = "hostPolicy"))]
 mod checks {
     use super::*;
     use crate::control::flows::{flowPolicy, flowPolicyUpdate};

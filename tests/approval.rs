@@ -1,4 +1,4 @@
-#![cfg(feature = "firewall")]
+#![cfg(feature = "hostPolicy")]
 #![allow(non_snake_case)]
 use std::{io::ErrorKind, time::Duration};
 use unifinet::control::flows::{flowPolicy, flowPolicyState, flowPolicyUpdate, policyApproval};

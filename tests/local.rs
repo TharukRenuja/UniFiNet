@@ -43,7 +43,7 @@ mod unix {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
-    #[cfg(all(feature = "firewall", feature = "framing", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(feature = "hostPolicy", feature = "framing", any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn nativeUidBoundPolicyFramesRejectReplay() {
         use std::os::unix::fs::MetadataExt;

@@ -52,7 +52,7 @@ fn nativeNoninteractiveOwnBusName() {
         .await
         .unwrap();
         assert!(!(result.authorized && result.challenge));
-        #[cfg(feature = "firewall")]
+        #[cfg(feature = "hostPolicy")]
         {
             use unifinet::control::{
                 authorization::{linuxBusPrincipal, linuxPolicyActions},
@@ -113,7 +113,7 @@ fn nativeNoninteractiveOwnBusName() {
 }
 
 #[test]
-#[cfg(feature = "firewall")]
+#[cfg(feature = "hostPolicy")]
 fn invalidRequestCannotReachNativeAuthorization() {
     use unifinet::control::{
         authorization::{linuxBusPrincipal, linuxPolicyActions},
@@ -174,7 +174,7 @@ fn invalidRequestCannotReachNativeAuthorization() {
 }
 
 #[test]
-#[cfg(feature = "firewall")]
+#[cfg(feature = "hostPolicy")]
 fn canonicalBusPrincipalsSeparateConnectionsAndUsers() {
     use unifinet::control::authorization::linuxBusPrincipal;
     assert_ne!(
