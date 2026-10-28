@@ -1,4 +1,4 @@
-//! Explicit single-path route changes. Native selectors are not ownership/lifetime handles.
+//! Explicit route and next-hop changes. Native selectors are not ownership/lifetime handles.
 #![allow(non_snake_case, non_camel_case_types)]
 pub use super::networkChangeError as routeChangeError;
 use std::{
@@ -353,6 +353,37 @@ pub fn changeNextHopGroup(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (deadline, action);
+        Err(unsupported())
+    }
+}
+
+/// Replace an exact expected static hash-threshold group at the SAME native ID.
+/// Validates the complete expected group and replacement's existing single-path members,
+/// submits REPLACE without CREATE, then verifies order/weights. Existing routes can be
+/// affected immediately. Serialize all writers: preflight is not a kernel compare-and-swap
+/// or lifetime/ownership guarantee. Errors after submission may leave changed forwarding;
+/// no automatic rollback/retry/elevation. Resilient groups and other OSes are unsupported.
+pub fn replaceNextHopGroup(
+    timeout: Duration,
+    expected: &nextHopGroupSpec,
+    replacement: &nextHopGroupSpec,
+) -> io::Result<()> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(invalid)?;
+    validateGroup(expected)?;
+    validateGroup(replacement)?;
+    if expected.id != replacement.id {
+        return Err(invalid());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::groups::replace(deadline, expected, replacement)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
         Err(unsupported())
     }
 }

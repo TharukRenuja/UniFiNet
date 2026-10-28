@@ -400,7 +400,7 @@ fn runGroupProof(options: Option<unifinet::control::routes::resilientNextHopOpti
         for object in &objects {
             changeNextHopObject(timeout, object, routeAction::add).unwrap();
         }
-        let spec = nextHopGroupSpec {
+        let mut spec = nextHopGroupSpec {
             id: 31013,
             members: vec![
                 nextHopGroupMember {
@@ -438,6 +438,24 @@ fn runGroupProof(options: Option<unifinet::control::routes::resilientNextHopOpti
             .and_then(|value| value.downcast_ref::<unifinet::control::networkChangeError>())
             .unwrap();
         assert!(!phase.submissionAttempted);
+        if options.is_none() {
+            use unifinet::control::routes::replaceNextHopGroup;
+            let mut replacement = spec.clone();
+            replacement.members = vec![nextHopGroupMember { id: 31012, weight: 7 }];
+            let error = replaceNextHopGroup(timeout, &wrong, &replacement).unwrap_err();
+            let phase = error.get_ref().unwrap().downcast_ref::<unifinet::control::networkChangeError>().unwrap();
+            assert!(!phase.submissionAttempted);
+            let mut missing = replacement.clone(); missing.members[0].id = 31999;
+            let error = replaceNextHopGroup(timeout, &spec, &missing).unwrap_err();
+            let phase = error.get_ref().unwrap().downcast_ref::<unifinet::control::networkChangeError>().unwrap();
+            assert!(!phase.submissionAttempted);
+            replaceNextHopGroup(timeout, &spec, &replacement).unwrap();
+            let snapshot = listNextHopObjects(timeout, 16384).unwrap();
+            let group = snapshot.records.iter().find(|row| row.id == spec.id).unwrap();
+            assert_eq!(group.members.len(), 1);
+            assert_eq!((group.members[0].id, group.members[0].nativeWeightLow), (31012, 6));
+            spec = replacement;
+        }
         changeNextHopRoute(timeout, &route, routeAction::delete).unwrap();
         changeGroup(&spec, routeAction::delete).unwrap();
         for object in &objects {
@@ -492,4 +510,21 @@ fn resilientOptionsAreValidatedBeforeNativeWork() {
             .kind(),
         io::ErrorKind::Unsupported
     );
+}
+
+#[test]
+fn groupReplacementRejectsInvalidOrDifferentIdsBeforeNativeAccess() {
+    use unifinet::control::routes::{replaceNextHopGroup, nextHopGroupSpec, nextHopGroupMember};
+    let group = nextHopGroupSpec { id: 42, members: vec![nextHopGroupMember { id: 41, weight: 1 }] };
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(replaceNextHopGroup(timeout, &group, &group).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+    for field in 0..4 {
+        let mut replacement = group.clone();
+        match field { 0 => replacement.id = 43, 1 => replacement.members.clear(),
+            2 => replacement.members[0].weight = 0, _ => replacement.members.push(group.members[0]) }
+        assert_eq!(replaceNextHopGroup(Duration::from_secs(1), &group, &replacement).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(replaceNextHopGroup(Duration::from_secs(1), &group, &group).unwrap_err().kind(), io::ErrorKind::Unsupported);
 }
