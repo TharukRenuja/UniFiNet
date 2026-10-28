@@ -375,6 +375,9 @@ impl nativePolicyFile {
     pub(crate) fn openLedger(path: &Path) -> io::Result<Self> {
         Self::openBounded(path, 73, 9289)
     }
+    pub(crate) fn openRevision(path: &Path) -> io::Result<Self> {
+        Self::openBounded(path, 57, 57)
+    }
     fn openBounded(path: &Path, minimumBytes: usize, maximumBytes: usize) -> io::Result<Self> {
         let units: Vec<_> = path.as_os_str().encode_wide().take(32761).collect();
         let components = pathComponents(&units)?;

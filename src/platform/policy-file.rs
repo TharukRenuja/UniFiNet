@@ -64,6 +64,9 @@ impl nativePolicyFile {
     pub(crate) fn openLedger(path: &Path) -> io::Result<Self> {
         Self::openBounded(path, 73, 9289)
     }
+    pub(crate) fn openRevision(path: &Path) -> io::Result<Self> {
+        Self::openBounded(path, 57, 57)
+    }
     fn openBounded(path: &Path, minimumBytes: usize, maximumBytes: usize) -> io::Result<Self> {
         if !path.is_absolute()
             || path.as_os_str().as_bytes().len() > 4096

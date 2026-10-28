@@ -707,3 +707,87 @@ fn publishedRestorationWithdrawsBeforeInstallAndRejectsOlderAnchor() {
     assert_eq!(state.revision(), 2);
     assert!(state.snapshot().is_some());
 }
+
+#[test]
+fn revisionCustodySurvivesReopenAndRefusesResetOrWrongAuthority() {
+    use unifinet::control::revision::openRevisionFile;
+    let files = fixture::new();
+    let path = files.path.join("authority");
+    fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    let mut authority = openRevisionFile(&path).unwrap();
+    let epoch = [7; 16];
+    let key = [9; 32];
+    let binding = b"independent-test-authority";
+    assert!(openRevisionFile(&path).is_err());
+    assert_eq!(
+        authority.read(&epoch, &key, binding).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert!(authority.advance(0, 1, &epoch, &key, binding).is_err());
+    assert!(authority.initialize(&[0; 16], &key, binding).is_err());
+    authority.initialize(&epoch, &key, binding).unwrap();
+    assert_eq!(fs::metadata(path.join("policy")).unwrap().len(), 57);
+    assert_eq!(authority.read(&epoch, &key, binding).unwrap(), 0);
+    assert!(authority.initialize(&epoch, &key, binding).is_err());
+    assert!(authority.advance(0, 0, &epoch, &key, binding).is_err());
+    authority.advance(0, 8, &epoch, &key, binding).unwrap();
+    assert!(authority.advance(0, 9, &epoch, &key, binding).is_err());
+    assert!(authority.read(&[8; 16], &key, binding).is_err());
+    assert!(authority.read(&epoch, &[10; 32], binding).is_err());
+    assert!(authority.read(&epoch, &key, b"other-scope").is_err());
+    drop(authority);
+    let mut authority = openRevisionFile(&path).unwrap();
+    assert_eq!(authority.read(&epoch, &key, binding).unwrap(), 8);
+    authority
+        .advance(8, u64::MAX, &epoch, &key, binding)
+        .unwrap();
+    assert!(
+        authority
+            .advance(u64::MAX, 0, &epoch, &key, binding)
+            .is_err()
+    );
+    let mut bytes = fs::read(path.join("policy")).unwrap();
+    bytes[56] ^= 1;
+    fs::write(path.join("policy"), bytes).unwrap();
+    assert!(authority.read(&epoch, &key, binding).is_err());
+    assert!(authority.initialize(&epoch, &key, binding).is_err());
+}
+
+#[test]
+fn policyCommitUsesReopenedRevisionCustody() {
+    use unifinet::control::revision::openRevisionFile;
+    let mut files = fixture::new();
+    let path = files.path.join("authority");
+    fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    let mut authority = openRevisionFile(&path).unwrap();
+    authority
+        .initialize(&[7; 16], &[9; 32], b"authority")
+        .unwrap();
+    let state = commitPolicy(
+        &mut files.committed,
+        &mut files.staged,
+        flowPolicyUpdate::revoke { revision: 1 },
+        0,
+        &[42; 32],
+        b"committed",
+        b"staged",
+        |old, next| authority.advance(old, next, &[7; 16], &[9; 32], b"authority"),
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(state.revision(), 1);
+    drop(authority);
+    let authority = openRevisionFile(&path).unwrap();
+    let anchor = authority.read(&[7; 16], &[9; 32], b"authority").unwrap();
+    let state = restorePolicy(
+        &mut files.committed,
+        &mut files.staged,
+        anchor,
+        &[42; 32],
+        b"committed",
+        b"staged",
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(state.revision(), 1);
+}

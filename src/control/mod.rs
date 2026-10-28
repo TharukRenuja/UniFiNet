@@ -139,6 +139,9 @@ pub mod quotaStorage;
 #[cfg(feature = "policyStore")]
 pub mod recovery;
 
+#[cfg(feature = "policyStore")]
+pub mod revision;
+
 #[cfg(feature = "policyKeys")]
 pub mod keys;
 
