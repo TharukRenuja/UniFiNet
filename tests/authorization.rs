@@ -17,6 +17,15 @@ fn invalidChecksNeverReachTheBus() {
                     .kind(),
                 io::ErrorKind::InvalidInput
             );
+            assert_eq!(
+                unifinet::control::authorization::checkLinuxActionInteractive(
+                    sender, action, 0, timeout
+                )
+                .await
+                .unwrap_err()
+                .kind(),
+                io::ErrorKind::InvalidInput
+            );
         }
     });
 }
@@ -167,4 +176,50 @@ fn canonicalBusPrincipalsSeparateConnectionsAndUsers() {
     }
     assert!(linuxBusPrincipal(":1.2", u32::MAX).is_err());
     assert!(linuxBusPrincipal(&format!(":1.{}", "2".repeat(256)), 1000).is_err());
+}
+
+#[test]
+#[ignore = "Explicit user-initiated native password dialog check; no command or policy is executed"]
+#[cfg(target_os = "linux")]
+fn nativeInteractiveOwnBusName() {
+    use unifinet::control::authorization::{
+        actionAuthorizationTimeout, checkLinuxActionInteractive,
+    };
+    async_io::block_on(async {
+        let connection = zbus::Connection::system().await.unwrap();
+        let sender = connection.unique_name().unwrap().as_str();
+        let bus = zbus::fdo::DBusProxy::new(&connection).await.unwrap();
+        let owner = bus
+            .get_name_owner(zbus::names::BusName::try_from("org.freedesktop.PolicyKit1").unwrap())
+            .await
+            .unwrap();
+        let uid = bus.get_connection_unix_user(owner.into()).await.unwrap();
+        println!("Native authorization check only: no command or network policy will be executed.");
+        match checkLinuxActionInteractive(
+            sender,
+            "org.freedesktop.policykit.exec",
+            uid,
+            Duration::from_secs(30),
+        )
+        .await
+        {
+            Ok(result) => println!(
+                "authorized={} challenge={}",
+                result.authorized, result.challenge
+            ),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                let detail = error
+                    .get_ref()
+                    .unwrap()
+                    .downcast_ref::<actionAuthorizationTimeout>()
+                    .unwrap();
+                println!(
+                    "timedOut=true cancellationAcknowledged={}",
+                    detail.cancellationAcknowledged
+                );
+                assert!(detail.cancellationAcknowledged);
+            }
+            Err(error) => panic!("Native authorization failed: {error}"),
+        }
+    });
 }

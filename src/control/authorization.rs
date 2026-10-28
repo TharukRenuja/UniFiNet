@@ -23,6 +23,74 @@ pub async fn checkLinuxAction(
     expectedAuthorityUid: u32,
     timeout: Duration,
 ) -> io::Result<actionAuthorization> {
+    let deadline = actionDeadline(sender, action, expectedAuthorityUid, timeout)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::authorization::check(
+            sender,
+            action,
+            expectedAuthorityUid,
+            deadline,
+            false,
+        )
+        .await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Timeout after a prompt check. Acknowledgement only confirms the authority accepted cancel,
+/// not that a desktop dialog has already disappeared. No authorization result is returned.
+#[derive(Debug)]
+pub struct actionAuthorizationTimeout {
+    pub cancellationAcknowledged: bool,
+}
+impl std::fmt::Display for actionAuthorizationTimeout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Authorization deadline expired; inspect cancellation acknowledgement")
+    }
+}
+impl std::error::Error for actionAuthorizationTimeout {}
+
+/// User-initiated interactive native check, with the same trust requirements as checkLinuxAction.
+/// Deadline expiry rejects approval and awaits cancellation for at most one additional second.
+/// Dropping the future schedules best-effort bounded cancellation on the connection executor;
+/// shutdown can prevent acknowledgement. This never installs policy or automatically issues tickets.
+/// Only invoke in response to an explicit user action; deployment provides policy and an agent.
+pub async fn checkLinuxActionInteractive(
+    sender: &str,
+    action: &str,
+    expectedAuthorityUid: u32,
+    timeout: Duration,
+) -> io::Result<actionAuthorization> {
+    let deadline = actionDeadline(sender, action, expectedAuthorityUid, timeout)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::authorization::check(
+            sender,
+            action,
+            expectedAuthorityUid,
+            deadline,
+            true,
+        )
+        .await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+fn actionDeadline(
+    sender: &str,
+    action: &str,
+    expectedAuthorityUid: u32,
+    timeout: Duration,
+) -> io::Result<Instant> {
     if !validSender(sender)
         || action.is_empty()
         || action.len() > 255
@@ -37,19 +105,9 @@ pub async fn checkLinuxAction(
             "Invalid action authorization input",
         ));
     }
-    let deadline = Instant::now()
+    Instant::now()
         .checked_add(timeout)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid deadline"))?;
-    #[cfg(target_os = "linux")]
-    {
-        crate::platform::linux::authorization::check(sender, action, expectedAuthorityUid, deadline)
-            .await
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = deadline;
-        Err(io::ErrorKind::Unsupported.into())
-    }
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid deadline"))
 }
 
 fn validSender(sender: &str) -> bool {
