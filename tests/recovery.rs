@@ -791,3 +791,124 @@ fn policyCommitUsesReopenedRevisionCustody() {
     .unwrap();
     assert_eq!(state.revision(), 1);
 }
+
+#[test]
+fn processExitAfterAnchorRecoversWithoutResettingRevision() {
+    use std::{
+        process::Command,
+        thread,
+        time::{Duration, Instant},
+    };
+    use unifinet::control::revision::openRevisionFile;
+    if let Some(path) = std::env::var_os("UNIFINET_REVISION_EXIT_PATH") {
+        let path = PathBuf::from(path);
+        let afterInstall = std::env::var_os("UNIFINET_REVISION_EXIT_INSTALLED").is_some();
+        let mut committed = openPolicyFile(&path.join("committed")).unwrap();
+        let mut staged = openPolicyFile(&path.join("staged")).unwrap();
+        let mut authority = openRevisionFile(&path.join("authority")).unwrap();
+        authority
+            .initialize(&[7; 16], &[9; 32], b"authority")
+            .unwrap();
+        let _ = commitPolicy(
+            &mut committed,
+            &mut staged,
+            flowPolicyUpdate::revoke { revision: 1 },
+            0,
+            &[42; 32],
+            b"committed",
+            b"staged",
+            |old, next| {
+                authority.advance(old, next, &[7; 16], &[9; 32], b"authority")?;
+                if !afterInstall {
+                    std::process::exit(77);
+                }
+                Ok(())
+            },
+            |_| {
+                // This marker simulates native acknowledgement, not real enforcement.
+                fs::write(path.join("installed"), b"1")?;
+                std::process::exit(77);
+            },
+        );
+        panic!("Child did not exit at the selected boundary");
+    }
+    let files = fixture::new();
+    for afterInstall in [false, true] {
+        let path = files.path.join(if afterInstall {
+            "after-install"
+        } else {
+            "after-anchor"
+        });
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        for name in ["committed", "staged", "authority"] {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(path.join(name))
+                .unwrap();
+        }
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "processExitAfterAnchorRecoversWithoutResettingRevision",
+                "--nocapture",
+            ])
+            .env("UNIFINET_REVISION_EXIT_PATH", &path)
+            .env_remove("UNIFINET_REVISION_EXIT_INSTALLED");
+        if afterInstall {
+            command.env("UNIFINET_REVISION_EXIT_INSTALLED", "1");
+        }
+        let mut child = command.spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("Revision child exceeded deadline");
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(77));
+        assert_eq!(path.join("installed").exists(), afterInstall);
+        let mut authority = openRevisionFile(&path.join("authority")).unwrap();
+        let anchor = authority.read(&[7; 16], &[9; 32], b"authority").unwrap();
+        assert_eq!(anchor, 1);
+        assert!(
+            authority
+                .initialize(&[7; 16], &[9; 32], b"authority")
+                .is_err()
+        );
+        assert!(!path.join("committed/policy").exists());
+        let mut committed = openPolicyFile(&path.join("committed")).unwrap();
+        let mut staged = openPolicyFile(&path.join("staged")).unwrap();
+        let mut installs = 0;
+        let state = restorePolicy(
+            &mut committed,
+            &mut staged,
+            anchor,
+            &[42; 32],
+            b"committed",
+            b"staged",
+            |update| {
+                assert_eq!(update.revision(), anchor);
+                installs += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(installs, 1);
+        assert_eq!(state.revision(), anchor);
+        assert_eq!(
+            committed.read(&[42; 32], b"committed").unwrap().revision(),
+            anchor
+        );
+        assert!(
+            authority
+                .advance(0, 2, &[7; 16], &[9; 32], b"authority")
+                .is_err()
+        );
+    }
+}
