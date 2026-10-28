@@ -1,6 +1,7 @@
 //! Private native backends; public operations live in responsibility-based modules.
 #[cfg(all(
     any(
+        feature = "actionAuth",
         feature = "topology",
         feature = "tcpInfo",
         feature = "tunnel",

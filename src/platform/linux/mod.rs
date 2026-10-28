@@ -161,3 +161,6 @@ pub(crate) mod objects;
 
 #[cfg(feature = "routeControl")]
 pub(crate) mod groups;
+
+#[cfg(feature = "actionAuth")]
+pub(crate) mod authorization;

@@ -193,3 +193,6 @@ pub mod windowsPacket;
 mod manager;
 #[cfg(feature = "vpnControl")]
 pub mod vpn;
+
+#[cfg(feature = "actionAuth")]
+pub mod authorization;
