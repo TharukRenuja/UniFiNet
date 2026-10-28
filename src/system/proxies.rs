@@ -592,3 +592,22 @@ mod pacChecks {
         );
     }
 }
+
+/// Returns the GIO-selected native resolver type on Linux, without submitting a URL lookup.
+/// Selection can initialize installed provider modules; synchronous initialization has no deadline.
+/// A type name is provider evidence, not proof of KDE settings precedence or effective app policy.
+/// Other OSes return Unsupported. No settings changes or resolver lookup are performed here.
+#[cfg(feature = "proxyResolve")]
+pub fn readProxyResolverType() -> io::Result<String> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(crate::platform::linux::readProxyResolverType())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "GIO resolver inspection unavailable for this OS",
+        ))
+    }
+}

@@ -62,6 +62,9 @@ fn lookup(resolver: &ProxyResolver, uri: &str, deadline: Instant) -> io::Result<
         candidates,
     })
 }
+pub(crate) fn readProxyResolverType() -> String {
+    ProxyResolver::default().type_().name().to_owned()
+}
 pub(crate) fn resolveProxyForUri(uri: &str, deadline: Instant) -> io::Result<proxyResolution> {
     remaining(deadline)?;
     lookup(&ProxyResolver::default(), uri, deadline)

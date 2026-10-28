@@ -69,7 +69,7 @@ pub(crate) use proxies::readGnomeProxyConfiguration;
 #[cfg(feature = "proxyResolve")]
 mod resolver;
 #[cfg(feature = "proxyResolve")]
-pub(crate) use resolver::resolveProxyForUri;
+pub(crate) use resolver::{readProxyResolverType, resolveProxyForUri};
 
 #[cfg(feature = "wifiInfo")]
 pub(crate) mod wifi;

@@ -304,6 +304,10 @@ fn dummyResolverChildFixture() {
         gio::ProxyResolver::default().type_().name(),
         "GDummyProxyResolver"
     );
+    assert_eq!(
+        unifinet::system::proxies::readProxyResolverType().unwrap(),
+        "GDummyProxyResolver"
+    );
     let result = unifinet::system::proxies::resolveProxyForUri(
         "https://target.invalid/private",
         std::time::Duration::from_secs(1),
