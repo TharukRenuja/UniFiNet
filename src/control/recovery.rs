@@ -170,3 +170,60 @@ pub fn restorePolicy(
         .map_err(|error| failure(policyRecoveryPhase::promotion, error))?;
     Ok(state)
 }
+
+/// Consumes one exact request approval before invoking the existing durable commit sequence.
+/// Host holds native grant/scope/revision synchronization and both writer locks throughout;
+/// callbacks/bindings/key/anchor must belong to this authenticated session's trusted scope.
+/// Native identity/grants must be rechecked after prompting and immediately before this call.
+/// Memory publishes only after promotion succeeds. Any commit error closes the request gate;
+/// after attempted effects, memory becomes unavailable at its old watermark until restoration.
+/// This does not roll back native/file/anchor effects. Reread the independent durable anchor
+/// and use restorePolicy before accepting a fresh connection or attempting another commit.
+/// Native prompt, anchor custody, installer and endpoint deployment remain host responsibilities.
+pub fn commitApprovedRequest(
+    session: &mut super::flows::policyRequestSession,
+    request: super::flows::policyRequest,
+    ticket: &super::flows::policyTicket,
+    nativePrincipal: &[u8],
+    current: &mut flowPolicyState,
+    committed: &mut policyFile,
+    staged: &mut policyFile,
+    key: &[u8; 32],
+    committedBinding: &[u8],
+    stagedBinding: &[u8],
+    advanceAnchor: impl FnMut(u64, u64) -> io::Result<()>,
+    installPolicy: impl FnMut(&flowPolicyUpdate) -> io::Result<()>,
+) -> Result<(), policyRecoveryError> {
+    let update = match session.takeApproved(request, ticket, nativePrincipal, current) {
+        Ok(update) => update,
+        Err(error) => {
+            let _ = session.revoke();
+            return Err(failure(policyRecoveryPhase::validation, error));
+        }
+    };
+    match commitPolicy(
+        committed,
+        staged,
+        update,
+        current.revision(),
+        key,
+        committedBinding,
+        stagedBinding,
+        advanceAnchor,
+        installPolicy,
+    ) {
+        Ok(state) => {
+            *current = state;
+            Ok(())
+        }
+        Err(error) => {
+            // Closing the gate occurs before any possible revocation bookkeeping failure.
+            let _ = session.revoke();
+            if error.phase != policyRecoveryPhase::validation && current.revision() != 0 {
+                // Equal-revision revocation clears publication without guessing the durable anchor.
+                let _ = current.revoke(current.revision());
+            }
+            Err(error)
+        }
+    }
+}

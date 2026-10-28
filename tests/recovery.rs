@@ -431,3 +431,215 @@ fn unanchoredBootstrapProposalNeedsExplicitHostReconciliation() {
         1
     );
 }
+
+mod approvedRequests {
+    use super::*;
+    use std::time::Duration;
+    use unifinet::control::{
+        flows::{flowPolicy, flowPolicyState, policyRequest, policyRequestSession, policyTicket},
+        recovery::commitApprovedRequest,
+    };
+    fn prepare(
+        session: &mut policyRequestSession,
+        state: &flowPolicyState,
+        id: u64,
+        revision: u64,
+    ) -> (policyRequest, policyTicket) {
+        let bytes = policyRequest::new(
+            [1; 32],
+            id,
+            flowPolicyUpdate::publish {
+                policy: flowPolicy::new(revision, &[]).unwrap(),
+            },
+        )
+        .unwrap()
+        .encode()
+        .unwrap();
+        let request = session.admit(&bytes).unwrap();
+        let ticket = session
+            .approve(&request, b"nativePeer", state, Duration::from_secs(30))
+            .unwrap();
+        (request, ticket)
+    }
+    fn session() -> policyRequestSession {
+        policyRequestSession::new([1; 32], b"nativePeer", b"isolatedProof").unwrap()
+    }
+    #[test]
+    fn approvedPublicationOrdersDurableEffectsBeforeMemory() {
+        let mut files = fixture::new();
+        let mut gate = session();
+        let mut state = flowPolicyState::default();
+        let (request, ticket) = prepare(&mut gate, &state, 1, 1);
+        let anchor = Cell::new(0);
+        let native = Cell::new(0);
+        let stagedPath = files.path.join("staged/policy");
+        commitApprovedRequest(
+            &mut gate,
+            request,
+            &ticket,
+            b"nativePeer",
+            &mut state,
+            &mut files.committed,
+            &mut files.staged,
+            &[42; 32],
+            b"committed",
+            b"staged",
+            |old, new| {
+                assert!(stagedPath.exists());
+                assert_eq!(anchor.get(), old);
+                assert_eq!(native.get(), 0);
+                anchor.set(new);
+                Ok(())
+            },
+            |update| {
+                assert_eq!(anchor.get(), update.revision());
+                native.set(update.revision());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!((state.revision(), anchor.get(), native.get()), (1, 1, 1));
+        assert!(state.snapshot().is_some());
+        assert_eq!(
+            files
+                .committed
+                .read(&[42; 32], b"committed")
+                .unwrap()
+                .revision(),
+            1
+        );
+    }
+    #[test]
+    fn deniedRequestHasNoDurableOrNativeEffects() {
+        let mut files = fixture::new();
+        let mut gate = session();
+        let mut state = flowPolicyState::default();
+        let (request, ticket) = prepare(&mut gate, &state, 1, 1);
+        let error = commitApprovedRequest(
+            &mut gate,
+            request,
+            &ticket,
+            b"otherNativePeer",
+            &mut state,
+            &mut files.committed,
+            &mut files.staged,
+            &[42; 32],
+            b"committed",
+            b"staged",
+            |_, _| panic!("denial advanced anchor"),
+            |_| panic!("denial installed native policy"),
+        )
+        .unwrap_err();
+        assert_eq!(error.phase, policyRecoveryPhase::validation);
+        assert_eq!(state.revision(), 0);
+        assert!(!files.path.join("staged/policy").exists());
+        assert!(!files.path.join("committed/policy").exists());
+        assert!(
+            gate.admit(
+                &policyRequest::new([1; 32], 2, flowPolicyUpdate::revoke { revision: 2 })
+                    .unwrap()
+                    .encode()
+                    .unwrap()
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn interruptedCommitsCloseAdmissionAndWithdrawMemoryUntilRecovery() {
+        for phase in [
+            policyRecoveryPhase::validation,
+            policyRecoveryPhase::staging,
+            policyRecoveryPhase::anchor,
+            policyRecoveryPhase::installation,
+            policyRecoveryPhase::promotion,
+        ] {
+            let mut files = fixture::new();
+            let mut gate = session();
+            let mut state = flowPolicyState::default();
+            state.publish(flowPolicy::new(1, &[]).unwrap()).unwrap();
+            files
+                .committed
+                .replace(&state.checkpoint().unwrap(), &[42; 32], b"committed")
+                .unwrap();
+            let (request, ticket) = prepare(&mut gate, &state, 1, 2);
+            let anchor = Cell::new(1);
+            let native = Cell::new(1);
+            let pending = files.path.join("committed/pending");
+            if phase == policyRecoveryPhase::staging {
+                fs::create_dir(files.path.join("staged/pending")).unwrap();
+            }
+            let error = commitApprovedRequest(
+                &mut gate,
+                request,
+                &ticket,
+                b"nativePeer",
+                &mut state,
+                &mut files.committed,
+                &mut files.staged,
+                &[42; 32],
+                b"committed",
+                if phase == policyRecoveryPhase::validation {
+                    b"committed"
+                } else {
+                    b"staged"
+                },
+                |old, new| {
+                    assert_eq!(anchor.get(), old);
+                    anchor.set(new);
+                    if phase == policyRecoveryPhase::anchor {
+                        return Err(failure());
+                    }
+                    Ok(())
+                },
+                |update| {
+                    native.set(update.revision());
+                    if phase == policyRecoveryPhase::installation {
+                        return Err(failure());
+                    }
+                    if phase == policyRecoveryPhase::promotion {
+                        fs::create_dir(&pending).unwrap();
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.phase, phase);
+            assert_eq!(state.revision(), 1);
+            assert_eq!(
+                state.snapshot().is_some(),
+                phase == policyRecoveryPhase::validation
+            );
+            assert!(
+                gate.admit(
+                    &policyRequest::new([1; 32], 2, flowPolicyUpdate::revoke { revision: 3 })
+                        .unwrap()
+                        .encode()
+                        .unwrap()
+                )
+                .is_err()
+            );
+            if phase == policyRecoveryPhase::promotion {
+                fs::remove_dir(&pending).unwrap();
+            }
+            if anchor.get() == 2 {
+                state = restorePolicy(
+                    &mut files.committed,
+                    &mut files.staged,
+                    anchor.get(),
+                    &[42; 32],
+                    b"committed",
+                    b"staged",
+                    |update| {
+                        native.set(update.revision());
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                assert_eq!((state.revision(), native.get()), (2, 2));
+                assert!(state.snapshot().is_some());
+            } else {
+                assert_eq!((anchor.get(), native.get()), (1, 1));
+            }
+        }
+    }
+}

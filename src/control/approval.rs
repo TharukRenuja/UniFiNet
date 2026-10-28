@@ -110,6 +110,16 @@ impl policyApproval {
         update: flowPolicyUpdate,
         current: &mut flowPolicyState,
     ) -> io::Result<()> {
+        current.apply(self.takeApproved(ticket, principal, trustedScope, update, current)?)
+    }
+    pub(crate) fn takeApproved(
+        &self,
+        ticket: &policyTicket,
+        principal: &[u8],
+        trustedScope: &[u8],
+        update: flowPolicyUpdate,
+        current: &flowPolicyState,
+    ) -> io::Result<flowPolicyUpdate> {
         if !Weak::ptr_eq(&ticket.authority, &Arc::downgrade(&self.state)) {
             return Err(denied());
         }
@@ -126,7 +136,7 @@ impl policyApproval {
         {
             return Err(denied());
         }
-        current.apply(update)
+        Ok(update)
     }
     /// Invalidate all outstanding approvals when host grants, native caller lifetime or scope
     /// authority changes. Policy state revocation alone does not revoke outstanding approvals.

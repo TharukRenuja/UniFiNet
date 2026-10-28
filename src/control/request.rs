@@ -157,12 +157,21 @@ impl policyRequestSession {
         nativePrincipal: &[u8],
         current: &mut flowPolicyState,
     ) -> io::Result<()> {
+        current.apply(self.takeApproved(request, ticket, nativePrincipal, current)?)
+    }
+    pub(crate) fn takeApproved(
+        &mut self,
+        request: policyRequest,
+        ticket: &policyTicket,
+        nativePrincipal: &[u8],
+        current: &flowPolicyState,
+    ) -> io::Result<flowPolicyUpdate> {
         if self.check(&request, nativePrincipal).is_err() {
             self.revoke()?;
             return Err(denied());
         }
         self.pending = false;
-        self.approval.applyApproved(
+        self.approval.takeApproved(
             ticket,
             &self.binding(&request),
             &self.scope,
