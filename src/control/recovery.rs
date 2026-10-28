@@ -227,3 +227,41 @@ pub fn commitApprovedRequest(
         }
     }
 }
+
+/// Withdraw publication before restoring native enforcement and publish only after promotion.
+/// A stale trusted revision is rejected without native or file effects, but still withdraws
+/// publication. The in-memory watermark never moves backwards, including on failure.
+/// Host must close/revoke request sessions first and retain the same locks and authority
+/// guarantees as restorePolicy. This supplies neither anchor custody nor native rollback.
+pub fn restorePublishedPolicy(
+    current: &mut flowPolicyState,
+    committed: &mut policyFile,
+    staged: &mut policyFile,
+    trustedRevision: u64,
+    key: &[u8; 32],
+    committedBinding: &[u8],
+    stagedBinding: &[u8],
+    installPolicy: impl FnMut(&flowPolicyUpdate) -> io::Result<()>,
+) -> Result<(), policyRecoveryError> {
+    let previousRevision = current.revision();
+    if previousRevision != 0 {
+        current
+            .revoke(previousRevision)
+            .map_err(|error| failure(policyRecoveryPhase::validation, error))?;
+    }
+    if trustedRevision < previousRevision {
+        return Err(invalid(
+            "Trusted revision is older than the in-memory watermark",
+        ));
+    }
+    *current = restorePolicy(
+        committed,
+        staged,
+        trustedRevision,
+        key,
+        committedBinding,
+        stagedBinding,
+        installPolicy,
+    )?;
+    Ok(())
+}

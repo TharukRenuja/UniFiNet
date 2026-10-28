@@ -643,3 +643,67 @@ mod approvedRequests {
         }
     }
 }
+
+#[test]
+fn publishedRestorationWithdrawsBeforeInstallAndRejectsOlderAnchor() {
+    use unifinet::control::{
+        flows::{flowPolicy, flowPolicyState},
+        recovery::restorePublishedPolicy,
+    };
+    let mut files = fixture::new();
+    files
+        .committed
+        .replace(
+            &flowPolicyUpdate::publish {
+                policy: flowPolicy::new(2, &[]).unwrap(),
+            },
+            &[42; 32],
+            b"committed",
+        )
+        .unwrap();
+    let mut state = flowPolicyState::default();
+    state.publish(flowPolicy::new(2, &[]).unwrap()).unwrap();
+    for anchor in [1, 2] {
+        state = flowPolicyState::default();
+        state.publish(flowPolicy::new(2, &[]).unwrap()).unwrap();
+        let installed = Cell::new(false);
+        let error = restorePublishedPolicy(
+            &mut state,
+            &mut files.committed,
+            &mut files.staged,
+            anchor,
+            &[42; 32],
+            b"committed",
+            b"staged",
+            |_| {
+                installed.set(true);
+                Err(failure())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(installed.get(), anchor == 2);
+        assert_eq!(
+            error.phase,
+            if anchor == 1 {
+                policyRecoveryPhase::validation
+            } else {
+                policyRecoveryPhase::installation
+            }
+        );
+        assert_eq!(state.revision(), 2);
+        assert!(state.snapshot().is_none());
+    }
+    restorePublishedPolicy(
+        &mut state,
+        &mut files.committed,
+        &mut files.staged,
+        2,
+        &[42; 32],
+        b"committed",
+        b"staged",
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(state.revision(), 2);
+    assert!(state.snapshot().is_some());
+}
