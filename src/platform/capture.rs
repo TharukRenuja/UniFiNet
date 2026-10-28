@@ -178,58 +178,7 @@ impl session {
 }
 
 #[cfg(feature = "packetInfo")]
-fn etherPayload(mut kind: u16, mut bytes: &[u8]) -> io::Result<&[u8]> {
-    let mut tags = 0;
-    while matches!(kind, 0x8100 | 0x88a8) {
-        if tags == 3 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Too many capture VLAN tags",
-            ));
-        }
-        if bytes.len() < 4 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Truncated capture VLAN header",
-            ));
-        }
-        kind = u16::from_be_bytes([bytes[2], bytes[3]]);
-        bytes = &bytes[4..];
-        tags += 1;
-    }
-    let version = match kind {
-        0x0800 => 4,
-        0x86dd => 6,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Capture payload is not supported IP",
-            ));
-        }
-    };
-    if bytes.first().map(|byte| byte >> 4) != Some(version) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Capture protocol conflicts with IP version",
-        ));
-    }
-    Ok(bytes)
-}
-#[cfg(feature = "packetInfo")]
-fn cookedPayload(hardware: u16, kind: u16, bytes: &[u8]) -> io::Result<&[u8]> {
-    use etherparse::{ArpHardwareId, LinuxSllProtocolType};
-    // Linux cooked loopback uses EtherType, but the maintained parser omits ARPHRD_LOOPBACK.
-    if hardware == 772 {
-        return etherPayload(kind, bytes);
-    }
-    match LinuxSllProtocolType::try_from((ArpHardwareId::from(hardware), kind)) {
-        Ok(LinuxSllProtocolType::EtherType(kind)) => etherPayload(kind.0, bytes),
-        _ => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Cooked hardware/protocol is unsupported",
-        )),
-    }
-}
+use crate::observe::packet::{cooked2Payload, cookedPayload, etherPayload};
 
 #[cfg(feature = "packetInfo")]
 pub(crate) fn decodeMetadata(
@@ -290,24 +239,7 @@ pub(crate) fn decodeMetadata(
                 &bytes[16..],
             )?
         }
-        276 => {
-            if bytes.len() < 20
-                || bytes[2..4] != [0, 0]
-                || bytes[4..8] == [0, 0, 0, 0]
-                || bytes[11] > 8
-                || bytes[10] > 4
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Invalid cooked v2 capture header",
-                ));
-            }
-            cookedPayload(
-                u16::from_be_bytes([bytes[8], bytes[9]]),
-                u16::from_be_bytes([bytes[0], bytes[1]]),
-                &bytes[20..],
-            )?
-        }
+        276 => cooked2Payload(bytes)?,
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,

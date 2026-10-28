@@ -9,6 +9,7 @@ pub enum packetFormat {
     ethernet,
     rawIp,
     linuxSll,
+    linuxSll2,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,9 +23,9 @@ pub struct packetMetadata {
     pub fragmented: bool,
 }
 
-/// Decodes explicitly selected Ethernet, raw IP or Linux cooked v1 byte layouts.
+/// Decodes explicitly selected Ethernet, raw IP or Linux cooked v1/v2 byte layouts.
 /// Requires complete declared IP/transport lengths; no checksum validation or reassembly.
-/// Unsupported links/non-IP records are errors, including cooked v2 and native loopback headers.
+/// Unsupported links/non-IP records are errors, including native loopback headers.
 pub fn decodePacket(format: packetFormat, data: &[u8]) -> io::Result<packetMetadata> {
     if data.len() > 65599 {
         return Err(io::Error::new(
@@ -36,6 +37,7 @@ pub fn decodePacket(format: packetFormat, data: &[u8]) -> io::Result<packetMetad
         packetFormat::ethernet => SlicedPacket::from_ethernet(data),
         packetFormat::linuxSll => SlicedPacket::from_linux_sll(data),
         packetFormat::rawIp => SlicedPacket::from_ip(data),
+        packetFormat::linuxSll2 => SlicedPacket::from_ip(cooked2Payload(data)?),
     }
     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let net = parsed.net.as_ref().ok_or_else(|| {
@@ -377,5 +379,122 @@ mod checks {
         assert_eq!(snapshot.metadata.ipProtocol, 17);
         bytes[41] = 255;
         assert!(decodeIpSnapshot(&bytes[..56]).is_err());
+    }
+}
+
+pub(crate) fn etherPayload(mut kind: u16, mut bytes: &[u8]) -> io::Result<&[u8]> {
+    let mut tags = 0;
+    while matches!(kind, 0x8100 | 0x88a8) {
+        if tags == 3 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Too many capture VLAN tags",
+            ));
+        }
+        if bytes.len() < 4 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Truncated capture VLAN header",
+            ));
+        }
+        kind = u16::from_be_bytes([bytes[2], bytes[3]]);
+        bytes = &bytes[4..];
+        tags += 1;
+    }
+    let version = match kind {
+        0x0800 => 4,
+        0x86dd => 6,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Capture payload is not supported IP",
+            ));
+        }
+    };
+    if bytes.first().map(|byte| byte >> 4) != Some(version) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Capture protocol conflicts with IP version",
+        ));
+    }
+    Ok(bytes)
+}
+pub(crate) fn cookedPayload(hardware: u16, kind: u16, bytes: &[u8]) -> io::Result<&[u8]> {
+    use etherparse::{ArpHardwareId, LinuxSllProtocolType};
+    // Linux cooked loopback uses EtherType, but the maintained parser omits ARPHRD_LOOPBACK.
+    if hardware == 772 {
+        return etherPayload(kind, bytes);
+    }
+    match LinuxSllProtocolType::try_from((ArpHardwareId::from(hardware), kind)) {
+        Ok(LinuxSllProtocolType::EtherType(kind)) => etherPayload(kind.0, bytes),
+        _ => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Cooked hardware/protocol is unsupported",
+        )),
+    }
+}
+
+pub(crate) fn cooked2Payload(bytes: &[u8]) -> io::Result<&[u8]> {
+    if bytes.len() < 20
+        || bytes[2..4] != [0, 0]
+        || bytes[4..8] == [0, 0, 0, 0]
+        || bytes[11] > 8
+        || bytes[10] > 4
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid cooked v2 capture header",
+        ));
+    }
+    cookedPayload(
+        u16::from_be_bytes([bytes[8], bytes[9]]),
+        u16::from_be_bytes([bytes[0], bytes[1]]),
+        &bytes[20..],
+    )
+}
+
+#[cfg(test)]
+mod cooked2Checks {
+    use super::*;
+    #[test]
+    fn completeCookedV2PacketsShareCaptureValidation() {
+        for ipv6 in [false, true] {
+            let mut ip = Vec::new();
+            let builder = if ipv6 {
+                etherparse::PacketBuilder::ipv6([1; 16], [2; 16], 64).udp(123, 456)
+            } else {
+                etherparse::PacketBuilder::ipv4([127, 0, 0, 1], [127, 0, 0, 2], 64).udp(123, 456)
+            };
+            builder.write(&mut ip, b"private").unwrap();
+            let expected = decodePacket(packetFormat::rawIp, &ip).unwrap();
+            let mut bytes = vec![0; 20];
+            bytes[..2].copy_from_slice(&(if ipv6 { 0x86ddu16 } else { 0x0800u16 }).to_be_bytes());
+            bytes[7] = 1;
+            bytes[9] = 1;
+            bytes[11] = 6;
+            bytes.extend(&ip);
+            assert_eq!(
+                decodePacket(packetFormat::linuxSll2, &bytes).unwrap(),
+                expected
+            );
+            bytes[8..10].copy_from_slice(&772u16.to_be_bytes());
+            assert_eq!(
+                decodePacket(packetFormat::linuxSll2, &bytes).unwrap(),
+                expected
+            );
+            for length in 0..bytes.len() {
+                assert!(decodePacket(packetFormat::linuxSll2, &bytes[..length]).is_err());
+            }
+            for offset in [2, 10, 11] {
+                let mut invalid = bytes.clone();
+                invalid[offset] = 255;
+                assert!(decodePacket(packetFormat::linuxSll2, &invalid).is_err());
+            }
+            let mut invalid = bytes.clone();
+            invalid[4..8].fill(0);
+            assert!(decodePacket(packetFormat::linuxSll2, &invalid).is_err());
+            bytes[20] ^= 0x20;
+            assert!(decodePacket(packetFormat::linuxSll2, &bytes).is_err());
+        }
     }
 }
