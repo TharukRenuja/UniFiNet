@@ -386,3 +386,72 @@ fn promotionRecoversAnchoredReservationWithoutGrantingItAgain() {
     assert!(granted.get());
     assert_eq!(next.rows()[0].reservedBytes(),50);
 }
+
+#[test]
+fn durableAuthorityRetainsReservationsAfterUncertainGrantAndReopen() {
+    use unifinet::control::{
+        quotaRecovery::promoteQuotaLedger,
+        revision::openRevisionFile,
+    };
+    let mut files = fixture::new();
+    files.seed();
+    let authorityPath = files.path.join("authority");
+    fs::DirBuilder::new().mode(0o700).create(&authorityPath).unwrap();
+    let mut authority = openRevisionFile(&authorityPath).unwrap();
+    authority.initialize(&epoch, &[9; 32], b"quota-authority").unwrap();
+    // Explicit provisioning pairs the initial ledger with its revision; no grant occurs.
+    authority.advance(0, 1, &epoch, &[9; 32], b"quota-authority").unwrap();
+    let grants = Cell::new(0);
+    let error = commitQuotaReservation(
+        &mut files.committed, &mut files.staged, 1, &epoch, 0, 40,
+        &key, b"committed", b"staged",
+        |old, next| authority.advance(old, next, &epoch, &[9; 32], b"quota-authority"),
+        |lease| {
+            assert_eq!(lease.rows()[0].allowanceBytes(), 40);
+            grants.set(grants.get() + 1);
+            Err(failure())
+        },
+    ).unwrap_err();
+    assert_eq!(error.phase, quotaRecoveryPhase::grant);
+    assert_eq!(grants.get(), 1);
+    drop(authority);
+    // Swap in unrelated stores so the fixture keeps owning cleanup while locks are released.
+    for name in ["spare-committed", "spare-staged"] {
+        fs::DirBuilder::new().mode(0o700).create(files.path.join(name)).unwrap();
+    }
+    drop(std::mem::replace(&mut files.committed,
+        openLedgerFile(&files.path.join("spare-committed")).unwrap()));
+    drop(std::mem::replace(&mut files.staged,
+        openLedgerFile(&files.path.join("spare-staged")).unwrap()));
+    files.committed = openLedgerFile(&files.path.join("committed")).unwrap();
+    files.staged = openLedgerFile(&files.path.join("staged")).unwrap();
+    let mut authority = openRevisionFile(&authorityPath).unwrap();
+    let revision = authority.read(&epoch, &[9; 32], b"quota-authority").unwrap();
+    assert_eq!(revision, 2);
+    let recovered = promoteQuotaLedger(
+        &mut files.committed, &files.staged, revision, &epoch,
+        &key, b"committed", b"staged",
+    ).unwrap();
+    assert_eq!(recovered.rows()[0].reservedBytes(), 40);
+    assert_eq!(grants.get(), 1, "Recovery cannot reconstruct or grant the old lease");
+    let rejected = commitQuotaReservation(
+        &mut files.committed, &mut files.staged, revision, &epoch, 0, 61,
+        &key, b"committed", b"staged",
+        |_, _| panic!("Overspend must not advance authority"),
+        |_| panic!("Overspend must not grant"),
+    ).unwrap_err();
+    assert_eq!(rejected.phase, quotaRecoveryPhase::validation);
+    let next = commitQuotaReservation(
+        &mut files.committed, &mut files.staged, revision, &epoch, 0, 60,
+        &key, b"committed", b"staged",
+        |old, next| authority.advance(old, next, &epoch, &[9; 32], b"quota-authority"),
+        |lease| {
+            assert_eq!(lease.rows()[0].allowanceBytes(), 60);
+            grants.set(grants.get() + 1);
+            Ok(())
+        },
+    ).unwrap();
+    assert_eq!(next.rows()[0].reservedBytes(), 100);
+    assert_eq!(grants.get(), 2);
+    assert_eq!(authority.read(&epoch, &[9; 32], b"quota-authority").unwrap(), 3);
+}
