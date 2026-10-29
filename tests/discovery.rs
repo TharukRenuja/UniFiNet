@@ -162,11 +162,8 @@ fn inclusiveRangePreservesAddressThenPortOrder() {
     );
     for attempt in &report.reports[2..] {
         let error = attempt.connection.as_ref().unwrap_err();
-        if error.kind() == io::ErrorKind::TimedOut {
-            assert!(attempt.elapsed >= Duration::from_secs(1));
-        } else {
-            assert!(error.raw_os_error().is_some());
-        }
+        // Later attempts may receive only the remaining shared deadline budget.
+        assert!(error.kind() == io::ErrorKind::TimedOut || error.raw_os_error().is_some());
     }
 }
 
