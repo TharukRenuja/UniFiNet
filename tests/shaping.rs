@@ -50,6 +50,7 @@ fn isolatedShaping() {
         backlogBytes: 131072,
     };
     createTokenBucket(timeout, request).unwrap();
+    assert!(removeFairQueue(timeout, index, request.handle).is_err());
     let rows = listQueueDisciplines(timeout, 16384).unwrap();
     assert!(!rows.truncated);
     assert!(rows.records.iter().any(|r| r.interfaceIndex == index
@@ -204,6 +205,7 @@ fn isolatedShaping() {
                 && row.nativeKind.as_deref() == Some("fq_codel"))
     );
     assert!(createFairQueue(timeout, fair).is_err());
+    assert!(removeTokenBucket(timeout, index, fair.handle).is_err());
     removeFairQueue(timeout, index, fair.handle).unwrap();
     assert!(
         !listQueueDisciplines(timeout, 16384)
