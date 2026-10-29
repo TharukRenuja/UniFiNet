@@ -186,8 +186,13 @@ pub struct routingRuleSpec {
     pub tableId: u32,
 }
 fn validateRule(rule: &routingRuleSpec) -> io::Result<()> {
+    if rule.tableId == 0 {
+        return Err(invalid());
+    }
+    validateRuleSelectors(rule)
+}
+fn validateRuleSelectors(rule: &routingRuleSpec) -> io::Result<()> {
     if rule.priority == 0
-        || rule.tableId == 0
         || rule.source.address.is_ipv4() != rule.destination.address.is_ipv4()
         || rule.source.scopeId.is_some()
         || rule.destination.scopeId.is_some()
@@ -241,6 +246,53 @@ pub fn changeMarkedRoutingRule(
     { crate::platform::linux::ruleControl::changeMarked(deadline, rule, mark, mask, action) }
     #[cfg(not(target_os = "linux"))]
     { let _ = (deadline, action); Err(unsupported()) }
+}
+
+/// Linux source/destination forward jump to a later rule priority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct gotoRuleSpec {
+    pub source: crate::system::routes::routePrefix,
+    pub destination: crate::system::routes::routePrefix,
+    pub priority: u32,
+    pub targetPriority: u32,
+}
+/// Add/delete a Linux goto rule. Add requires one existing target and a free priority.
+/// Delete requires exact selectors; a missing target does not prevent explicit cleanup.
+/// Add verifies native readback. Writers must be serialized; no atomic ownership, forwarding,
+/// elevation, persistence or automatic cleanup is promised. Other OSes return Unsupported.
+pub fn changeGotoRoutingRule(
+    timeout: Duration,
+    rule: &gotoRuleSpec,
+    action: routeAction,
+) -> io::Result<()> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(invalid)?;
+    let selectors = routingRuleSpec {
+        source: rule.source.clone(),
+        destination: rule.destination.clone(),
+        priority: rule.priority,
+        tableId: 0,
+    };
+    validateRuleSelectors(&selectors)?;
+    if rule.targetPriority <= rule.priority {
+        return Err(invalid());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::ruleControl::changeGoto(
+            deadline,
+            &selectors,
+            rule.targetPriority,
+            action,
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (deadline, action);
+        Err(unsupported())
+    }
 }
 
 /// Linux static unicast route referring to an existing native next-hop object/group ID.

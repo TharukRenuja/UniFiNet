@@ -142,6 +142,65 @@ fn isolatedPolicyRuleControl() {
                 .any(|r| r.priority == Some(rule.priority))
         );
         assert!(changeRoutingRule(timeout, &rule, routeAction::delete).is_err());
+        {
+            use unifinet::control::routes::{changeGotoRoutingRule, gotoRuleSpec};
+            let jump = gotoRuleSpec {
+                source: rule.source.clone(),
+                destination: rule.destination.clone(),
+                priority: rule.priority,
+                targetPriority: rule.priority + 1,
+            };
+            let error = changeGotoRoutingRule(timeout, &jump, routeAction::add).unwrap_err();
+            assert!(
+                !error
+                    .get_ref()
+                    .unwrap()
+                    .downcast_ref::<unifinet::control::networkChangeError>()
+                    .unwrap()
+                    .submissionAttempted
+            );
+            let mut target = rule.clone();
+            target.priority = jump.targetPriority;
+            changeRoutingRule(timeout, &target, routeAction::add).unwrap();
+            changeGotoRoutingRule(timeout, &jump, routeAction::add).unwrap();
+            let snapshot = listRoutingRules(family, timeout, 16384).unwrap();
+            let row = snapshot
+                .records
+                .iter()
+                .find(|row| row.priority == Some(jump.priority))
+                .unwrap();
+            assert_eq!(
+                (
+                    row.nativeAction,
+                    row.tableId,
+                    row.gotoPriority,
+                    row.nativeFlags
+                ),
+                (2, 0, Some(jump.targetPriority), 0)
+            );
+            assert!(changeGotoRoutingRule(timeout, &jump, routeAction::add).is_err());
+            let mut wrong = jump.clone();
+            wrong.targetPriority += 1;
+            let error = changeGotoRoutingRule(timeout, &wrong, routeAction::delete).unwrap_err();
+            assert!(
+                !error
+                    .get_ref()
+                    .unwrap()
+                    .downcast_ref::<unifinet::control::networkChangeError>()
+                    .unwrap()
+                    .submissionAttempted
+            );
+            assert!(changeRoutingRule(timeout, &rule, routeAction::delete).is_err());
+            changeRoutingRule(timeout, &target, routeAction::delete).unwrap();
+            changeGotoRoutingRule(timeout, &jump, routeAction::delete).unwrap();
+            assert!(
+                !listRoutingRules(family, timeout, 16384)
+                    .unwrap()
+                    .records
+                    .iter()
+                    .any(|row| row.priority == Some(jump.priority))
+            );
+        }
         for mark in [0x12, 0] {
             use unifinet::control::routes::changeMarkedRoutingRule;
             changeMarkedRoutingRule(timeout, &rule, mark, 0xff, routeAction::add).unwrap();
@@ -222,4 +281,43 @@ fn invalidMarkedSelectorsFailBeforeNativeWork() {
         .kind(),
         io::ErrorKind::Unsupported
     );
+}
+
+#[test]
+fn invalidGotoSelectorsFailBeforeNativeWork() {
+    use unifinet::control::routes::{changeGotoRoutingRule, gotoRuleSpec};
+    for ipv6 in [false, true] {
+        let base = fixture(ipv6);
+        let mut rule = gotoRuleSpec {
+            source: base.source,
+            destination: base.destination,
+            priority: base.priority,
+            targetPriority: base.priority + 1,
+        };
+        for action in [routeAction::add, routeAction::delete] {
+            for target in [0, rule.priority - 1, rule.priority] {
+                rule.targetPriority = target;
+                assert_eq!(
+                    changeGotoRoutingRule(Duration::from_secs(1), &rule, action)
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
+            rule.targetPriority = rule.priority + 1;
+            assert_eq!(
+                changeGotoRoutingRule(Duration::ZERO, &rule, action)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+            #[cfg(not(target_os = "linux"))]
+            assert_eq!(
+                changeGotoRoutingRule(Duration::from_secs(1), &rule, action)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
+    }
 }
