@@ -10,6 +10,10 @@ pub enum packetFormat {
     rawIp,
     linuxSll,
     linuxSll2,
+    /// Four-byte source-host family header (LINKTYPE_NULL), explicitly little endian.
+    loopbackLittleEndian,
+    /// Four-byte big-endian family header (LINKTYPE_LOOP or big-endian LINKTYPE_NULL).
+    loopbackBigEndian,
     /// Libpcap PPP layout, with optional ff03 address/control and compressed protocol field.
     ppp,
 }
@@ -25,9 +29,9 @@ pub struct packetMetadata {
     pub fragmented: bool,
 }
 
-/// Decodes explicitly selected Ethernet, raw IP, PPP or Linux cooked v1/v2 byte layouts.
+/// Decodes explicitly selected Ethernet, raw IP, PPP, loopback or Linux cooked byte layouts.
 /// Requires complete declared IP/transport lengths; no checksum validation or reassembly.
-/// Unsupported links/non-IP records are errors, including native loopback headers.
+/// Unsupported links/non-IP records are errors. Loopback byte order must match the capture source.
 pub fn decodePacket(format: packetFormat, data: &[u8]) -> io::Result<packetMetadata> {
     if data.len() > 65599 {
         return Err(io::Error::new(
@@ -41,6 +45,8 @@ pub fn decodePacket(format: packetFormat, data: &[u8]) -> io::Result<packetMetad
         packetFormat::rawIp => SlicedPacket::from_ip(data),
         packetFormat::linuxSll2 => SlicedPacket::from_ip(cooked2Payload(data)?),
         packetFormat::ppp => SlicedPacket::from_ip(pppPayload(data)?),
+        packetFormat::loopbackLittleEndian => SlicedPacket::from_ip(loopbackPayload(data, true)?),
+        packetFormat::loopbackBigEndian => SlicedPacket::from_ip(loopbackPayload(data, false)?),
     }
     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let net = parsed.net.as_ref().ok_or_else(|| {
@@ -204,6 +210,56 @@ pub fn decodeIpSnapshot(data: &[u8]) -> io::Result<ipSnapshot> {
 mod checks {
     use super::*;
     use etherparse::PacketBuilder;
+    #[test]
+    fn loopbackByteOrderFamiliesAndInvalidHeaders() {
+        for littleEndian in [false, true] {
+            let format = if littleEndian {
+                packetFormat::loopbackLittleEndian
+            } else {
+                packetFormat::loopbackBigEndian
+            };
+            for family in [2u32, 10, 24, 28, 30] {
+                let mut ip = Vec::new();
+                let builder = if family == 2 {
+                    PacketBuilder::ipv4([127, 0, 0, 1], [127, 0, 0, 2], 64).udp(123, 456)
+                } else {
+                    PacketBuilder::ipv6([1; 16], [2; 16], 64).udp(123, 456)
+                };
+                builder.write(&mut ip, b"payload").unwrap();
+                let expected = decodePacket(packetFormat::rawIp, &ip).unwrap();
+                let mut bytes = if littleEndian {
+                    family.to_le_bytes()
+                } else {
+                    family.to_be_bytes()
+                }
+                .to_vec();
+                bytes.extend(&ip);
+                assert_eq!(decodePacket(format, &bytes).unwrap(), expected);
+                let opposite = if littleEndian {
+                    packetFormat::loopbackBigEndian
+                } else {
+                    packetFormat::loopbackLittleEndian
+                };
+                assert_eq!(
+                    decodePacket(opposite, &bytes).unwrap_err().kind(),
+                    io::ErrorKind::Unsupported
+                );
+                bytes[4] = if family == 2 { 0x60 } else { 0x45 };
+                assert_eq!(
+                    decodePacket(format, &bytes).unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+            }
+            for length in 0..4 {
+                assert!(decodePacket(format, &vec![0; length]).is_err());
+            }
+            assert_eq!(
+                decodePacket(format, &[0; 4]).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
+    }
+
     #[test]
     fn ethernetAndRawIpPreserveEndpointsWithoutPayload() {
         for ipv6 in [false, true] {
@@ -383,6 +439,36 @@ mod checks {
         bytes[41] = 255;
         assert!(decodeIpSnapshot(&bytes[..56]).is_err());
     }
+}
+
+pub(crate) fn loopbackPayload(bytes: &[u8], littleEndian: bool) -> io::Result<&[u8]> {
+    let header: [u8; 4] = bytes
+        .get(..4)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Truncated loopback family header",
+            )
+        })?
+        .try_into()
+        .unwrap();
+    let family = if littleEndian {
+        u32::from_le_bytes(header)
+    } else {
+        u32::from_be_bytes(header)
+    };
+    let kind = match family {
+        2 => 0x0800,
+        // BSD capture family values plus Linux's native AF_INET6 layout.
+        10 | 24 | 28 | 30 => 0x86dd,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Unsupported loopback family",
+            ));
+        }
+    };
+    etherPayload(kind, &bytes[4..])
 }
 
 pub(crate) fn etherPayload(mut kind: u16, mut bytes: &[u8]) -> io::Result<&[u8]> {

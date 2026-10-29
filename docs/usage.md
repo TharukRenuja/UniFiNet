@@ -1958,3 +1958,9 @@ For optional policy coordination, use an independently authorized inbound scope 
 Native contracts: [nftables input/source/service selectors](https://netfilter.org/projects/nftables/manpage.html) and [Windows ALE receive/accept](https://learn.microsoft.com/en-us/windows/win32/fwp/ale-layers).
 
 Linux inbound TCP qualification: the disposable namespace proof passed IPv4/IPv6 existing-connection packet blocking and new-handshake blocking, with the same existing connection resuming queued-byte delivery after clear and Drop cleanup. These rules do not inherently terminate or reset TCP sockets. This result does not establish Windows ALE or signed macOS provider behavior.
+
+## Decode loopback packet records
+
+With packetInfo, pass packetFormat::loopbackLittleEndian or packetFormat::loopbackBigEndian to decodePacket. LINKTYPE_NULL uses the capture source's byte order; LINKTYPE_LOOP uses big endian. Do not substitute the reading machine's byte order for a saved capture. IPv4 family2, BSD IPv6 families24/28/30 and native Linux IPv6 family10 are recognized; unknown families return Unsupported. The family must agree with the following IP version. Truncated headers and incomplete declared IP/transport data remain errors. No checksums, reassembly, capture-file reader, network traffic or payload retention is added. These new packetFormat variants require callers with exhaustive matches to update them.
+
+Sources: [libpcap NULL layout](https://www.tcpdump.org/linktypes/LINKTYPE_NULL.html), [libpcap LOOP layout](https://www.tcpdump.org/linktypes/LINKTYPE_LOOP.html).
