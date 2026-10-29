@@ -12,6 +12,7 @@ use unifinet::control::{
 struct fixture(PathBuf);
 impl fixture {
     fn new() -> Self {
+        #[allow(non_upper_case_globals)]
         static sequence: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "unifinetStore{}-{}-{}",

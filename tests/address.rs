@@ -2,7 +2,9 @@
 #![allow(non_snake_case)]
 #[cfg(target_os = "linux")]
 use std::process::Command;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::Duration;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use unifinet::control::{
     addresses::{addInterfaceAddress, addressSpec, addressTarget, removeInterfaceAddress},
     networkChangeError,
