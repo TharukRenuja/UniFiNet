@@ -178,7 +178,7 @@ impl session {
 }
 
 #[cfg(feature = "packetInfo")]
-use crate::observe::packet::{cooked2Payload, cookedPayload, etherPayload, pppPayload};
+use crate::observe::packet::{cooked2Payload, cookedPayload, etherPayload, loopbackPayload, pppPayload};
 
 #[cfg(feature = "packetInfo")]
 pub(crate) fn decodeMetadata(
@@ -224,6 +224,7 @@ pub(crate) fn decodeMetadata(
                 &bytes[4..],
             )?
         }
+        108 => loopbackPayload(bytes, false)?, // DLT_LOOP family header uses network byte order.
         113 => {
             if bytes.len() < 16
                 || u16::from_be_bytes([bytes[0], bytes[1]]) > 4
@@ -318,6 +319,19 @@ mod checks {
             let mut loopback = if ipv6 { ipv6Family } else { 2 }.to_ne_bytes().to_vec();
             loopback.extend(&ip);
             assert_eq!(decodeMetadata(0, &loopback).unwrap(), expected);
+            for family in if ipv6 { vec![10u32, 24, 28, 30] } else { vec![2] } {
+                let mut networkLoopback = family.to_be_bytes().to_vec();
+                networkLoopback.extend(&ip);
+                assert_eq!(decodeMetadata(108, &networkLoopback).unwrap(), expected);
+                let headers = if ipv6 { 48 } else { 28 };
+                assert!(decodeMetadata(108, &networkLoopback[..4 + headers]).unwrap().incompletePayload);
+                for length in 0..4 {
+                    assert!(decodeMetadata(108, &networkLoopback[..length]).is_err());
+                }
+                networkLoopback[4] = if ipv6 { 0x45 } else { 0x60 };
+                assert!(decodeMetadata(108, &networkLoopback).is_err());
+            }
+            assert_eq!(decodeMetadata(108, &[0; 4]).unwrap_err().kind(), io::ErrorKind::Unsupported);
             assert!(decodeMetadata(101, &ip).is_err());
             assert!(decodeMetadata(if ipv6 { 228 } else { 229 }, &ip).is_err());
             for length in 0..14 {
