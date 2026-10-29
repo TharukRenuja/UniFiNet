@@ -1,5 +1,12 @@
 #![allow(non_snake_case)]
 fn main() {
+    println!("cargo:rerun-if-changed=native/macos/protocols.h");
+    println!("cargo:rerun-if-changed=native/macos/protocols.m");
+    if std::env::var_os("CARGO_FEATURE_MACOSXPC").is_some()
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+    {
+        compileXpcProtocols();
+    }
     println!("cargo:rerun-if-changed=native/linux/observe.bpf.c");
     println!("cargo:rerun-if-changed=native/linux/counters.h");
     println!("cargo:rerun-if-changed=native/linux/ipv6.h");
@@ -61,4 +68,45 @@ mod checks {
         assert_eq!(super::multiarchTuple("aarch64"), Some("aarch64-linux-gnu"));
         assert_eq!(super::multiarchTuple("unknown"), None);
     }
+}
+
+fn compileXpcProtocols() {
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let object = output.join("protocols.o");
+    let archive = output.join("libunifinetXpc.a");
+    let target = std::env::var("TARGET").unwrap();
+    let minimum = if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
+        "-mmacosx-version-min=11.0"
+    } else {
+        "-mmacosx-version-min=10.15"
+    };
+    let status = std::process::Command::new("xcrun")
+        .args([
+            "--sdk",
+            "macosx",
+            "clang",
+            "-target",
+            &target,
+            minimum,
+            "-fobjc-arc",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-c",
+            "native/macos/protocols.m",
+            "-o",
+        ])
+        .arg(&object)
+        .status()
+        .expect("macosXpc requires the Apple SDK and xcrun clang");
+    assert!(status.success(), "XPC protocol metadata compilation failed");
+    let status = std::process::Command::new("xcrun")
+        .args(["--sdk", "macosx", "ar", "crs"])
+        .arg(&archive)
+        .arg(&object)
+        .status()
+        .expect("macosXpc requires xcrun ar");
+    assert!(status.success(), "XPC protocol metadata archiving failed");
+    println!("cargo:rustc-link-search=native={}", output.display());
+    println!("cargo:rustc-link-lib=static=unifinetXpc");
 }

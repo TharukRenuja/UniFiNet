@@ -4,12 +4,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
-@protocol unifinetReportRequests1
-- (void)requestReports:(uint64_t)requestId limit:(uint32_t)limit;
-@end
-@protocol unifinetReportResponses1
-- (void)deliverReports:(uint64_t)requestId status:(uint32_t)status data:(NSData * _Nullable)data;
-@end
+#import "../../native/macos/protocols.h"
 int main(void) {
     @autoreleasepool {
         NSXPCInterface *requests = [NSXPCInterface interfaceWithProtocol:@protocol(unifinetReportRequests1)];
