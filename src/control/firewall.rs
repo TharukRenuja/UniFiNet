@@ -1,4 +1,4 @@
-//! Transient outbound endpoint/subnet blocking. Not application identity or persistent firewall policy.
+//! Transient endpoint/subnet blocking with explicit native direction scopes.
 #![allow(non_snake_case, non_camel_case_types)]
 use crate::system::socketProtocol;
 use std::{io, net::IpAddr};
@@ -8,7 +8,8 @@ pub struct endpointBlock {
     pub port: u16,
     pub protocol: socketProtocol,
 }
-/// Canonical destination subnet, destination port and transport, within the controller's native scope.
+/// Canonical destination subnet/port for outbound controllers. The separate inbound controller
+/// explicitly interprets network as remote source and port as local destination service.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct subnetBlock {
     pub network: IpAddr,
@@ -387,5 +388,61 @@ impl endpointBlocker {
         { self.native.replaceLease(lease) }
         #[cfg(not(target_os = "linux"))]
         { let _ = lease; Err(io::Error::new(io::ErrorKind::Unsupported, "Native reservation lease installation unavailable")) }
+    }
+}
+
+/// Separate transient inbound source-subnet/local-service controller. Drop requests native cleanup.
+/// No outbound/application/quota methods are exposed on this type.
+#[must_use]
+pub struct inboundBlocker {
+    #[cfg(target_os = "linux")]
+    native: crate::platform::linux::firewall::nativeBlocker,
+    #[cfg(target_os = "windows")]
+    native: crate::platform::windows::firewall::nativeBlocker,
+}
+/// Creates an empty dedicated inbound controller. Linux uses the current namespace's input
+/// hook; Windows uses a non-impersonated WFP dynamic session. No elevation or persistent mode.
+/// Other OSes return Unsupported. Keep the controller alive while blocks are required.
+pub fn createTransientInboundBlocker() -> io::Result<inboundBlocker> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(inboundBlocker {
+            native: crate::platform::linux::firewall::nativeBlocker::createInbound()?,
+        })
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Ok(inboundBlocker {
+            native: crate::platform::windows::firewall::nativeBlocker::create()?,
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Native inbound firewall backend is unavailable",
+        ))
+    }
+}
+impl inboundBlocker {
+    /// Replaces this controller's entire REMOTE source-prefix/LOCAL destination-port block set.
+    /// Validates all rules before mutation; empty removes only these blocks. No app/interface scope.
+    /// Linux input packets (including existing flows/loopback) and Windows ALE receive/accept
+    /// authorization are different native contracts, not equivalent per-packet enforcement.
+    /// Native failure closes the owned context, potentially removing its earlier blocks;
+    /// do not assume rollback/fail-closed continuity. Windows rundown/runtime remain unqualified.
+    pub fn replaceSourceSubnets(&mut self, rules: &[subnetBlock]) -> io::Result<()> {
+        validateSubnetBlocks(rules)?;
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        {
+            self.native.replaceInbound(rules)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Native inbound firewall backend is unavailable",
+            ))
+        }
     }
 }

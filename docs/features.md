@@ -36,3 +36,5 @@ These helpers do not prescribe a service installer, global user roles, product s
 macosFilter report compatibility: process capture is explicitly enabled per subscription with enableProcessEvidence. Pages with that evidence use UNFR version2; updated decoders read versions1/2, old peers reject2. Default records retain version1 encoding. The maximum supported page is now828448 bytes. The new optional processes field is on the existing non-exhaustive report model. Update native report consumers before opting in.
 
 packetInfo adds packetFormat::ppp for libpcap PPP bytes; existing exhaustive matches need the new variant. No dependency/default-feature changes. PPP control/authentication/compression and other PPP link types are not added by this parser.
+
+firewall adds a separate inboundBlocker/createTransientInboundBlocker with explicit source/local-port replacement. New controlOperation::inboundBlock and nativeScope::networkNamespaceInputPackets/windowsAleReceiveAccept enum variants require downstream exhaustive matches to be updated. No new dependencies/default features; native scope differences and runtime gates remain explicit.

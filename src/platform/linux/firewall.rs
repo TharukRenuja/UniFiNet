@@ -148,14 +148,22 @@ fn namespaceIdentity(file: &fs::File) -> io::Result<(u64, u64)> {
     Ok((info.dev(), info.ino()))
 }
 fn createCommands(table: &str) -> String {
+    createWithHook(table, "output")
+}
+fn createWithHook(table: &str, hook: &str) -> String {
     // Text grammar rejects unsupported owner flags instead of ignoring an unknown JSON table field.
     format!(
-        "create table inet {table} {{ flags owner; }}; create chain inet {table} output {{ type filter hook output priority 0; policy accept; }}"
+        "create table inet {table} {{ flags owner; }}; create chain inet {table} {hook} {{ type filter hook {hook} priority 0; policy accept; }}"
     )
 }
 fn replacement(table: &str, rules: &[subnetBlock]) -> Value {
+    directionalReplacement(table, rules, false)
+}
+fn directionalReplacement(table: &str, rules: &[subnetBlock], inbound: bool) -> Value {
+    let chain = if inbound { "input" } else { "output" };
+    let addressField = if inbound { "saddr" } else { "daddr" };
     let mut commands =
-        vec![json!({"flush":{"chain":{"family":"inet","table":table,"name":"output"}}})];
+        vec![json!({"flush":{"chain":{"family":"inet","table":table,"name":chain}}})];
     for rule in rules {
         let ip = if rule.network.is_ipv4() { "ip" } else { "ip6" };
         let protocol = if rule.protocol == socketProtocol::tcp {
@@ -169,9 +177,9 @@ fn replacement(table: &str, rules: &[subnetBlock]) -> Value {
         } else {
             json!({"prefix":{"addr":rule.network.to_string(),"len":rule.prefixLength}})
         };
-        commands.push(json!({"add":{"rule":{"family":"inet","table":table,"chain":"output","expr":[
+        commands.push(json!({"add":{"rule":{"family":"inet","table":table,"chain":chain,"expr":[
             {"match":{"op":"==","left":{"meta":{"key":"l4proto"}},"right":protocol}},
-            {"match":{"op":"==","left":{"payload":{"protocol":ip,"field":"daddr"}},"right":destination}},
+            {"match":{"op":"==","left":{"payload":{"protocol":ip,"field":addressField}},"right":destination}},
             {"match":{"op":"==","left":{"payload":{"protocol":protocol,"field":"dport"}},"right":rule.port}},
             {"drop":null}
         ]}}}));
@@ -467,6 +475,12 @@ pub(crate) struct nativeBlocker {
 }
 impl nativeBlocker {
     pub(crate) fn create() -> io::Result<Self> {
+        Self::createOnHook("output")
+    }
+    pub(crate) fn createInbound() -> io::Result<Self> {
+        Self::createOnHook("input")
+    }
+    fn createOnHook(hook: &str) -> io::Result<Self> {
         let identity = namespace()?;
         let mut random = [0u8; 16];
         fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
@@ -478,7 +492,11 @@ impl nativeBlocker {
                 .collect::<String>()
         );
         let mut context = nativeContext::create()?;
-        context.run(createCommands(&table))?;
+        context.run(if hook == "output" {
+            createCommands(&table)
+        } else {
+            createWithHook(&table, hook)
+        })?;
         if namespace()? != identity {
             return Err(io::Error::other(
                 "Network namespace changed during firewall creation",
@@ -492,6 +510,9 @@ impl nativeBlocker {
             quotas: Vec::new(),
             quotaMode: true,
         })
+    }
+    pub(crate) fn replaceInbound(&mut self, rules: &[subnetBlock]) -> io::Result<()> {
+        self.replaceBatch(directionalReplacement(&self.table, rules, true))
     }
     pub(crate) fn replace(&mut self, rules: &[subnetBlock]) -> io::Result<()> {
         let result = self.replaceBatch(replacement(&self.table, rules));
@@ -608,6 +629,23 @@ impl nativeBlocker {
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn inboundUsesDedicatedInputChainSourceAndLocalPort() {
+        assert!(createWithHook("test", "input").contains("input { type filter hook input"));
+        let rule = subnetBlock {
+            network: "192.0.2.0".parse().unwrap(),
+            prefixLength: 24,
+            port: 443,
+            protocol: socketProtocol::tcp,
+        };
+        let batch = directionalReplacement("test", &[rule], true);
+        assert_eq!(batch["nftables"][0]["flush"]["chain"]["name"], "input");
+        let row = &batch["nftables"][1]["add"]["rule"];
+        assert_eq!(row["chain"], "input");
+        assert_eq!(row["expr"][1]["match"]["left"]["payload"]["field"], "saddr");
+        assert_eq!(row["expr"][2]["match"]["left"]["payload"]["field"], "dport");
+        assert_eq!(row["expr"][2]["match"]["right"], 443);
+    }
     #[test]
     fn subnetJsonRetainsCanonicalFamilyAndPrefix() {
         for (network, prefix) in [

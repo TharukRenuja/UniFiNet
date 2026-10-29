@@ -57,9 +57,18 @@ fn withFilter(
 ) -> io::Result<u64> {
     withScopedFilter(rule, None, action)
 }
+#[cfg(test)]
 fn withScopedFilter(
     rule: &subnetBlock,
     application: Option<&super::application::windowsApplicationIdentity>,
+    action: impl FnOnce(&FWPM_FILTER0) -> io::Result<u64>,
+) -> io::Result<u64> {
+    withDirectionalFilter(rule, application, false, action)
+}
+fn withDirectionalFilter(
+    rule: &subnetBlock,
+    application: Option<&super::application::windowsApplicationIdentity>,
+    inbound: bool,
     action: impl FnOnce(&FWPM_FILTER0) -> io::Result<u64>,
 ) -> io::Result<u64> {
     let mut address6 = FWP_BYTE_ARRAY16::default();
@@ -114,7 +123,11 @@ fn withScopedFilter(
             conditionValue: address,
         },
         FWPM_FILTER_CONDITION0 {
-            fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
+            fieldKey: if inbound {
+                FWPM_CONDITION_IP_LOCAL_PORT
+            } else {
+                FWPM_CONDITION_IP_REMOTE_PORT
+            },
             matchType: FWP_MATCH_EQUAL,
             conditionValue: FWP_CONDITION_VALUE0 {
                 r#type: FWP_UINT16,
@@ -156,10 +169,11 @@ fn withScopedFilter(
         .collect();
     let mut filter = FWPM_FILTER0::default();
     filter.displayData.name = name.as_mut_ptr();
-    filter.layerKey = if rule.network.is_ipv4() {
-        FWPM_LAYER_ALE_AUTH_CONNECT_V4
-    } else {
-        FWPM_LAYER_ALE_AUTH_CONNECT_V6
+    filter.layerKey = match (inbound, rule.network.is_ipv4()) {
+        (true, true) => FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
+        (true, false) => FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
+        (false, true) => FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+        (false, false) => FWPM_LAYER_ALE_AUTH_CONNECT_V6,
     };
     filter.subLayerKey = FWPM_SUBLAYER_UNIVERSAL;
     filter.weight.r#type = FWP_EMPTY;
@@ -199,19 +213,23 @@ impl nativeBlocker {
         })
     }
     pub(crate) fn replace(&mut self, rules: &[subnetBlock]) -> io::Result<()> {
-        self.replaceScoped(rules, None)
+        self.replaceScoped(rules, None, false)
     }
     pub(crate) fn replaceApplication(
         &mut self,
         rules: &[subnetBlock],
         application: &super::application::windowsApplicationIdentity,
     ) -> io::Result<()> {
-        self.replaceScoped(rules, Some(application))
+        self.replaceScoped(rules, Some(application), false)
+    }
+    pub(crate) fn replaceInbound(&mut self, rules: &[subnetBlock]) -> io::Result<()> {
+        self.replaceScoped(rules, None, true)
     }
     fn replaceScoped(
         &mut self,
         rules: &[subnetBlock],
         application: Option<&super::application::windowsApplicationIdentity>,
+        inbound: bool,
     ) -> io::Result<()> {
         requireNonImpersonated()?;
         let handle = self
@@ -232,11 +250,16 @@ impl nativeBlocker {
             }
             let mut filters = Vec::with_capacity(rules.len());
             for rule in rules {
-                filters.push(withScopedFilter(rule, application, |filter| {
-                    let mut id = 0;
-                    check(unsafe { FwpmFilterAdd0(handle, filter, ptr::null_mut(), &mut id) })?;
-                    Ok(id)
-                })?);
+                filters.push(withDirectionalFilter(
+                    rule,
+                    application,
+                    inbound,
+                    |filter| {
+                        let mut id = 0;
+                        check(unsafe { FwpmFilterAdd0(handle, filter, ptr::null_mut(), &mut id) })?;
+                        Ok(id)
+                    },
+                )?);
             }
             check(unsafe { FwpmTransactionCommit0(handle) })?;
             self.filters = filters;
@@ -264,6 +287,52 @@ mod checks {
                 | ((self.data2 as u128) << 80)
                 | ((self.data3 as u128) << 64)
                 | u64::from_be_bytes(self.data4) as u128
+        }
+    }
+    #[test]
+    fn inboundLayerKeepsRemoteAddressAndUsesLocalPort() {
+        for ipv6 in [false, true] {
+            let rule = subnetBlock {
+                network: if ipv6 { "2001:db8::" } else { "192.0.2.0" }
+                    .parse()
+                    .unwrap(),
+                prefixLength: if ipv6 { 64 } else { 24 },
+                port: 443,
+                protocol: socketProtocol::tcp,
+            };
+            withDirectionalFilter(&rule, None, true, |filter| {
+                assert_eq!(
+                    filter.layerKey.number(),
+                    if ipv6 {
+                        FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6
+                    } else {
+                        FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4
+                    }
+                    .number()
+                );
+                let conditions = unsafe {
+                    std::slice::from_raw_parts(
+                        filter.filterCondition,
+                        filter.numFilterConditions as usize,
+                    )
+                };
+                assert_eq!(conditions.len(), 3);
+                assert_eq!(
+                    conditions[0].fieldKey.number(),
+                    FWPM_CONDITION_IP_REMOTE_ADDRESS.number()
+                );
+                assert_eq!(
+                    conditions[1].fieldKey.number(),
+                    FWPM_CONDITION_IP_LOCAL_PORT.number()
+                );
+                assert_eq!(
+                    unsafe { conditions[1].conditionValue.Anonymous.uint16 },
+                    443
+                );
+                assert_eq!(filter.action.r#type, FWP_ACTION_BLOCK);
+                Ok(0)
+            })
+            .unwrap();
         }
     }
     #[test]

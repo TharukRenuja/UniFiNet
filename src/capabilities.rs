@@ -3,6 +3,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum controlOperation {
     endpointBlock,
+    inboundBlock,
     endpointQuota,
     socketUidBlock,
     socketCgroupBlock,
@@ -24,6 +25,8 @@ pub enum capabilityStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum nativeScope {
     networkNamespacePackets,
+    networkNamespaceInputPackets,
+    windowsAleReceiveAccept,
     windowsAleConnections,
     originatingSocketUid,
     socketCgroupAncestor,
@@ -58,6 +61,17 @@ pub fn getCompiledCapability(operation: controlOperation) -> compiledCapability 
                 nativeScope::networkNamespacePackets
             } else if windows {
                 nativeScope::windowsAleConnections
+            } else {
+                nativeScope::unavailable
+            },
+        ),
+        inboundBlock => (
+            cfg!(feature = "firewall"),
+            linux || windows,
+            if linux {
+                nativeScope::networkNamespaceInputPackets
+            } else if windows {
+                nativeScope::windowsAleReceiveAccept
             } else {
                 nativeScope::unavailable
             },
@@ -451,5 +465,31 @@ mod cgroupChecks {
                 nativeScope::unavailable
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod inboundDiscoveryChecks {
+    use super::*;
+    #[test]
+    fn inboundScopeAndFeatureRemainExplicit() {
+        let result = getCompiledCapability(controlOperation::inboundBlock);
+        assert_eq!(
+            result.status,
+            classify(
+                cfg!(feature = "firewall"),
+                cfg!(any(target_os = "linux", windows))
+            )
+        );
+        if result.status == capabilityStatus::compiled {
+            assert_eq!(
+                result.scope,
+                if cfg!(target_os = "linux") {
+                    nativeScope::networkNamespaceInputPackets
+                } else {
+                    nativeScope::windowsAleReceiveAccept
+                }
+            );
+        }
     }
 }

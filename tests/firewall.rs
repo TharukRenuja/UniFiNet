@@ -3,6 +3,7 @@
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 #[test]
 fn unsupportedBackendIsExplicit() {
+    assert_eq!(unifinet::control::firewall::createTransientInboundBlocker().err().unwrap().kind(),std::io::ErrorKind::Unsupported);
     assert_eq!(
         unifinet::control::firewall::createTransientBlocker()
             .err()
@@ -105,6 +106,89 @@ mod native {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
+        }
+    }
+    #[test]
+    #[ignore = "Explicit fresh mapped-user/network namespace only"]
+    fn isolatedInboundSourcePolicy() {
+        use unifinet::control::firewall::{createTransientInboundBlocker, subnetBlock};
+        requireIsolated();
+        assert_ne!(
+            fs::read_link("/proc/self/ns/net").unwrap(),
+            std::path::PathBuf::from(std::env::var("unifinetInboundOriginalNet").unwrap())
+        );
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(30));
+            std::process::exit(124);
+        });
+        assert!(
+            Command::new("ip")
+                .args(["link", "set", "lo", "up"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        for address in ["2001:db8:1::1/64", "2001:db8:2::1/64", "2001:db8:3::1/64"] {
+            assert!(
+                Command::new("ip")
+                    .args(["-6", "addr", "add", address, "dev", "lo", "nodad"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        assert!(ownedTables().is_empty());
+        for (source, outside, local, network, prefix) in [
+            ("127.0.0.2", "127.0.1.1", "127.1.0.1", "127.0.0.0", 24),
+            (
+                "2001:db8:1::1",
+                "2001:db8:2::1",
+                "2001:db8:3::1",
+                "2001:db8:1::",
+                64,
+            ),
+        ] {
+            let source: std::net::IpAddr = source.parse().unwrap();
+            let outside: std::net::IpAddr = outside.parse().unwrap();
+            let local: std::net::IpAddr = local.parse().unwrap();
+            let receiver = UdpSocket::bind((local, 0)).unwrap();
+            let other = UdpSocket::bind((local, 0)).unwrap();
+            for socket in [&receiver, &other] {
+                socket
+                    .set_read_timeout(Some(Duration::from_millis(100)))
+                    .unwrap();
+            }
+            let sender = UdpSocket::bind((source, 0)).unwrap();
+            let unselected = UdpSocket::bind((outside, 0)).unwrap();
+            probe(&sender, &receiver, false);
+            let rule = subnetBlock {
+                network: network.parse().unwrap(),
+                prefixLength: prefix,
+                port: receiver.local_addr().unwrap().port(),
+                protocol: socketProtocol::udp,
+            };
+            let mut controller = createTransientInboundBlocker().unwrap();
+            controller.replaceSourceSubnets(&[rule.clone()]).unwrap();
+            probe(&sender, &receiver, true);
+            probe(&unselected, &receiver, false);
+            probe(&sender, &other, false);
+            let mut invalid = rule.clone();
+            invalid.port = 0;
+            assert_eq!(
+                controller
+                    .replaceSourceSubnets(&[rule.clone(), invalid])
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+            probe(&sender, &receiver, true);
+            controller.replaceSourceSubnets(&[]).unwrap();
+            probe(&sender, &receiver, false);
+            controller.replaceSourceSubnets(&[rule]).unwrap();
+            probe(&sender, &receiver, true);
+            drop(controller);
+            awaitCleanup();
+            probe(&sender, &receiver, false);
         }
     }
     #[cfg(feature = "policyStore")]
@@ -748,6 +832,50 @@ mod native {
 
 #[cfg(target_os = "windows")]
 mod windowsNative {
+    #[test]
+    #[ignore = "Explicit administrator/disposable Windows VM inbound filter qualification"]
+    fn temporaryInboundSourcePolicy() {
+        use unifinet::control::firewall::{createTransientInboundBlocker, subnetBlock};
+        assert_eq!(
+            std::env::var("unifinetFirewallProof").as_deref(),
+            Ok("disposableWindows")
+        );
+        for host in ["127.0.0.1", "::1"] {
+            let ip: std::net::IpAddr = host.parse().unwrap();
+            let receiver = UdpSocket::bind((ip, 0)).unwrap();
+            let other = UdpSocket::bind((ip, 0)).unwrap();
+            for socket in [&receiver, &other] {
+                socket
+                    .set_read_timeout(Some(Duration::from_millis(150)))
+                    .unwrap();
+            }
+            let check = |socket: &UdpSocket, blocked| {
+                let sender = UdpSocket::bind((ip, 0)).unwrap();
+                probe(&sender, socket, blocked);
+            };
+            check(&receiver, false);
+            let rule = subnetBlock {
+                network: ip,
+                prefixLength: if ip.is_ipv4() { 32 } else { 128 },
+                port: receiver.local_addr().unwrap().port(),
+                protocol: socketProtocol::udp,
+            };
+            let mut controller = createTransientInboundBlocker().unwrap();
+            controller.replaceSourceSubnets(&[rule.clone()]).unwrap();
+            check(&receiver, true);
+            check(&other, false);
+            let mut invalid = rule.clone();
+            invalid.port = 0;
+            assert!(controller.replaceSourceSubnets(&[invalid]).is_err());
+            check(&receiver, true);
+            controller.replaceSourceSubnets(&[]).unwrap();
+            check(&receiver, false);
+            controller.replaceSourceSubnets(&[rule]).unwrap();
+            drop(controller);
+            check(&receiver, false);
+        }
+    }
+
     use std::{
         io,
         net::{TcpListener, TcpStream, UdpSocket},
