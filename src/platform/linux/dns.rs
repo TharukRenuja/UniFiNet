@@ -152,6 +152,32 @@ fn decodeLinkSnapshot(
     index: u32,
     mut values: HashMap<String, OwnedValue>,
 ) -> io::Result<crate::system::dns::dnsLinkConfiguration> {
+    let dnsOverTls = values
+        .remove("DNSOverTLS")
+        .map(String::try_from)
+        .transpose()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let dnssec = values
+        .remove("DNSSEC")
+        .map(String::try_from)
+        .transpose()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let dnssecSupported = values
+        .remove("DNSSECSupported")
+        .map(bool::try_from)
+        .transpose()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let nativeScopesMask = values
+        .remove("ScopesMask")
+        .map(u64::try_from)
+        .transpose()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    for mode in [dnsOverTls.as_deref(), dnssec.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        validName(mode, true)?;
+    }
     let defaultRoute: bool = takeProperty(&mut values, "DefaultRoute")?
         .try_into()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -193,6 +219,10 @@ fn decodeLinkSnapshot(
     Ok(crate::system::dns::dnsLinkConfiguration {
         interfaceIndex: index,
         defaultRoute,
+        dnsOverTls,
+        dnssec,
+        dnssecSupported,
+        nativeScopesMask,
         configuration: dnsConfiguration {
             provider: "systemdResolvedLink",
             servers,
@@ -260,6 +290,10 @@ mod checks {
             ]);
             let snapshot = decodeLinkSnapshot(7, values).unwrap();
             assert_eq!(snapshot.defaultRoute, defaultRoute);
+            assert_eq!(snapshot.dnsOverTls, None);
+            assert_eq!(snapshot.dnssec, None);
+            assert_eq!(snapshot.dnssecSupported, None);
+            assert_eq!(snapshot.nativeScopesMask, None);
             assert_eq!(snapshot.configuration.servers[0].interfaceIndex, Some(7));
             assert_eq!(snapshot.configuration.domains[0].interfaceIndex, Some(7));
             assert_eq!(snapshot.configuration.domains[0].routeOnly, Some(true));
@@ -274,6 +308,26 @@ mod checks {
         );
     }
 
+    #[test]
+    fn linkSecurityPropertiesPreserveUnknownAndEmptyValues() {
+        for mode in ["", "yes", "future-native-mode"] {
+            for supported in [false, true] {
+                let snapshot = decodeLinkSnapshot(7, HashMap::from([
+                    ("DefaultRoute".into(), property(false)),
+                    ("DNSEx".into(), property(Vec::<(i32, Vec<u8>, u16, String)>::new())),
+                    ("Domains".into(), property(Vec::<(String, bool)>::new())),
+                    ("DNSOverTLS".into(), property(mode.to_owned())),
+                    ("DNSSEC".into(), property(mode.to_owned())),
+                    ("DNSSECSupported".into(), property(supported)),
+                    ("ScopesMask".into(), property(u64::MAX)),
+                ])).unwrap();
+                assert_eq!(snapshot.dnsOverTls.as_deref(), Some(mode));
+                assert_eq!(snapshot.dnssec.as_deref(), Some(mode));
+                assert_eq!(snapshot.dnssecSupported, Some(supported));
+                assert_eq!(snapshot.nativeScopesMask, Some(u64::MAX));
+            }
+        }
+    }
     #[test]
     fn malformedLinkSnapshotsFail() {
         let values = || {
@@ -300,6 +354,11 @@ mod checks {
         }
         for (name, value) in [
             ("DefaultRoute", property(1u32)),
+            ("DNSOverTLS", property(true)),
+            ("DNSSEC", property("bad\0mode".to_owned())),
+            ("DNSSEC", property("x".repeat(256))),
+            ("DNSSECSupported", property("yes".to_owned())),
+            ("ScopesMask", property(1u32)),
             (
                 "DNSEx",
                 property(vec![(2i32, vec![0u8; 16], 53u16, String::new())]),

@@ -190,6 +190,13 @@ pub struct dnsLinkConfiguration {
     pub interfaceIndex: u32,
     /// Whether this provider uses the interface for default DNS routing; not the IP default route.
     pub defaultRoute: bool,
+    /// Provider configuration string; unknown future values and empty defaults are preserved.
+    pub dnsOverTls: Option<String>,
+    pub dnssec: Option<String>,
+    /// Native capability observation, not proof a particular answer was DNSSEC-validated.
+    pub dnssecSupported: Option<bool>,
+    /// Provider-native active DNS/LLMNR/mDNS scope bits, including unknown bits.
+    pub nativeScopesMask: Option<u64>,
     pub configuration: dnsConfiguration,
 }
 
