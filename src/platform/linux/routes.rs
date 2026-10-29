@@ -290,6 +290,7 @@ fn lookupReply(
 pub(crate) fn lookupRoute(
     destination: IpAddr,
     interfaceIndex: Option<u32>,
+    packetMark: Option<u32>,
     deadline: Instant,
 ) -> io::Result<crate::system::routes::routeLookup> {
     remaining(deadline)?;
@@ -323,6 +324,9 @@ pub(crate) fn lookupRoute(
     };
     if let Some(index) = interfaceIndex {
         request.attributes.push(RouteAttribute::Oif(index));
+    }
+    if let Some(mark) = packetMark {
+        request.attributes.push(RouteAttribute::Mark(mark));
     }
     request
         .attributes

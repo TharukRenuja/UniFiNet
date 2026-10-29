@@ -307,3 +307,11 @@ For a read-only Linux per-interface DNS check, obtain the intended interface ind
 Linux queue-control proof: build `cargo test --locked --offline --no-default-features --features queueControl,queueInfo --test shaping --no-run`, then pass the absolute printed shaping test executable to `sh tests/native/queue.sh /absolute/test/executable`. Run without sudo. The runner creates a fresh mapped-user/network namespace, checks the test's isolation guards, and bounds execution to 30 seconds. It creates only disposable veth devices, tests TBF traffic timing plus FQ-CoDel and packet/byte FIFO create/read/duplicate/remove, and verifies removal before destroying the interface. Namespace exit bounds residual cleanup; this does not qualify FQ-CoDel latency/fairness or crash persistence.
 
 The macOS `macosXpc` feature compiles `native/macos/protocols.m` with the Apple SDK to provide Foundation's extended protocol metadata. Install Xcode Command Line Tools and select a working `xcrun` SDK before building; no service is installed or activated by this compilation. The compile-only filter statistics ABI probe uses macOS 10.15.4 as its minimum because those report constants were introduced then, and treats C warnings as errors. This probe setting does not silently change the application's deployment policy.
+
+## Marked and interface route lookup
+
+Build cargo test --locked --offline --no-default-features --features routeInfo --test routes --no-run. As an ordinary user, pass the absolute printed routes executable to sh tests/native/route-lookup.sh /absolute/routes-test. The script validates the fixture, creates a fresh mapped-user/network namespace and applies a35second external limit. The fixture checks namespace isolation, creates disposable veth interfaces/routes and tests IPv4/IPv6 interface selection plus mark/mask/zero-mark policy decisions. It removes its rules and table routes before namespace exit. No host route or rule is changed; no traffic packets are generated. This does not qualify other selectors, forwarding behavior or races with administrators.
+
+| Runner | Native effect |
+| --- | --- |
+| `route-lookup.sh` | Explicit isolated interface and packet-mark route lookup; temporary veth interfaces and policy rules confined to a fresh user/network namespace. |

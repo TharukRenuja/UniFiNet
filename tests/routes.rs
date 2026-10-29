@@ -166,6 +166,10 @@ fn isolatedInterfaceRouteLookup() {
     assert_eq!(map[0], 0);
     assert!(map[1] > 0);
     assert_eq!(map[2], 1);
+    assert_ne!(
+        std::fs::read_link("/proc/self/ns/net").unwrap(),
+        std::path::PathBuf::from(std::env::var("unifinetInterfaceRouteOriginalNet").unwrap())
+    );
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(30));
         std::process::exit(124);
@@ -231,8 +235,83 @@ fn isolatedInterfaceRouteLookup() {
                 Some(index)
             );
         }
+        use unifinet::system::routes::lookupRouteWithMark;
+        let flag = if destination.is_ipv4() { "-4" } else { "-6" };
+        let host = destination.to_string();
+        run(&[
+            flag, "route", "add", "table", "70000", &host, "dev", "proofb",
+        ]);
+        run(&[
+            flag,
+            "rule",
+            "add",
+            "priority",
+            "1000",
+            "fwmark",
+            "0x12/0xff",
+            "table",
+            "70000",
+        ]);
+        for (mark, expected) in [(0x12, second), (0x112, second), (0, first)] {
+            let selected =
+                lookupRouteWithMark(destination, None, mark, Duration::from_secs(2)).unwrap();
+            assert_eq!(
+                selected.route.directNextHop.unwrap().interfaceIndex,
+                Some(expected)
+            );
+        }
+        run(&[
+            flag, "rule", "add", "priority", "999", "fwmark", "0/0xff", "table", "70000",
+        ]);
+        let selected =
+            lookupRouteWithMark(destination, Some(second), 0, Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            selected.route.directNextHop.unwrap().interfaceIndex,
+            Some(second)
+        );
+        run(&[flag, "rule", "del", "priority", "999"]);
+        run(&[flag, "rule", "del", "priority", "1000"]);
+        run(&[
+            flag, "route", "del", "table", "70000", &host, "dev", "proofb",
+        ]);
         let error =
             lookupRouteOnInterface(destination, u32::MAX, Duration::from_secs(2)).unwrap_err();
         assert!(error.raw_os_error().is_some());
     }
+}
+
+#[test]
+fn markedLookupRejectsInvalidBoundsBeforeNativeWork() {
+    use unifinet::system::routes::lookupRouteWithMark;
+    let destination = "127.0.0.1".parse().unwrap();
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            lookupRouteWithMark(destination, None, 0, timeout)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    assert_eq!(
+        lookupRouteWithMark(destination, Some(0), 1, Duration::from_secs(1))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        lookupRouteWithMark(destination, None, 0, Duration::from_secs(1))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+    use unifinet::capabilities::{capabilityStatus, getCompiledInspection, inspectionOperation};
+    assert_eq!(
+        getCompiledInspection(inspectionOperation::markedRouteLookup),
+        if cfg!(target_os = "linux") {
+            capabilityStatus::compiled
+        } else {
+            capabilityStatus::notImplemented
+        }
+    );
 }

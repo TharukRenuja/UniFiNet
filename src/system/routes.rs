@@ -111,7 +111,7 @@ pub struct routeLookup {
 /// No packets are sent. Not a guarantee for sockets with marks, binding, ports or other selectors.
 /// Native work can overrun the requested deadline; use a worker thread.
 pub fn lookupRoute(destination: IpAddr, timeout: Duration) -> io::Result<routeLookup> {
-    lookupWithInterface(destination, None, timeout)
+    lookupWithSelectors(destination, None, None, timeout)
 }
 /// Asks for an outbound route constrained to a native nonzero interface index.
 /// This is an interface selector, not an IPv6 address zone, socket bind, or reachability test.
@@ -129,11 +129,30 @@ pub fn lookupRouteOnInterface(
             "Route interface index must be nonzero",
         ));
     }
-    lookupWithInterface(destination, Some(interfaceIndex), timeout)
+    lookupWithSelectors(destination, Some(interfaceIndex), None, timeout)
 }
-fn lookupWithInterface(
+/// Outbound route lookup with an explicit native packet mark, including zero.
+/// Linux uses RTA_MARK and the current effective UID; other OSes return Unsupported.
+/// An optional nonzero interface is an additional selector. No packet or socket is changed.
+/// Source, ports, protocol and other selectors remain unspecified; not a socket-route guarantee.
+pub fn lookupRouteWithMark(
     destination: IpAddr,
     interfaceIndex: Option<u32>,
+    packetMark: u32,
+    timeout: Duration,
+) -> io::Result<routeLookup> {
+    if interfaceIndex == Some(0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Route interface index must be nonzero",
+        ));
+    }
+    lookupWithSelectors(destination, interfaceIndex, Some(packetMark), timeout)
+}
+fn lookupWithSelectors(
+    destination: IpAddr,
+    interfaceIndex: Option<u32>,
+    packetMark: Option<u32>,
     timeout: Duration,
 ) -> io::Result<routeLookup> {
     if timeout.is_zero() {
@@ -149,9 +168,16 @@ fn lookupWithInterface(
         )
     })?;
     remaining(deadline)?;
+    #[cfg(not(target_os = "linux"))]
+    if packetMark.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Packet-mark route lookup unavailable on this OS",
+        ));
+    }
     #[cfg(target_os = "linux")]
     {
-        crate::platform::linux::lookupRoute(destination, interfaceIndex, deadline)
+        crate::platform::linux::lookupRoute(destination, interfaceIndex, packetMark, deadline)
     }
     #[cfg(target_os = "windows")]
     {
