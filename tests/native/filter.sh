@@ -10,7 +10,7 @@ if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; th
     git describe --always --dirty
 fi
 xcrun --sdk macosx swiftc -typecheck tests/native/filter.swift
-xcrun --sdk macosx clang -fsyntax-only -fmodules -mmacosx-version-min=10.15 tests/native/filter.m
+xcrun --sdk macosx clang -fsyntax-only -fmodules -Wall -Wextra -Werror -mmacosx-version-min=10.15.4 tests/native/filter.m
 xcrun --sdk macosx clang -fsyntax-only -fblocks -fmodules -mmacosx-version-min=10.15 tests/native/packet-abi.m
 cargo check --locked --features macosPacket,trafficObserve --lib
 cargo test --locked --features macosPacket,trafficObserve --lib --test flows --test packet-quota --test packet-policy --test packet-pacing --test traffic "$@" -- --test-threads=1 --nocapture

@@ -2,9 +2,9 @@
 #![allow(non_snake_case)]
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use unifinet::protocols::{
     smtp::{
@@ -16,6 +16,24 @@ use unifinet::protocols::{
         pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     },
 };
+fn acceptBounded(listener: TcpListener) -> TcpStream {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                return stream;
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("SMTP fixture accept failed: {error}"),
+        }
+    }
+}
 fn parameters(trusted: bool) -> TlsParameters {
     let mut builder =
         TlsParameters::builder("localhost".into()).certificate_store(CertificateStore::None);
@@ -96,7 +114,7 @@ fn implicitTlsTrustAndNoop() {
         )
         .unwrap();
         let peer = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
+            let stream = acceptBounded(listener);
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
@@ -163,7 +181,7 @@ fn missingStartTlsFailsBeforeCredentials() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let peer = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
+        let stream = acceptBounded(listener);
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
@@ -231,8 +249,9 @@ fn startTlsAuthenticatesOnlyAfterUpgradeAndSubmitsLocally() {
             PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/localhost-key.pem")).unwrap(),
         )
         .unwrap();
+        let (dataSent, dataReceived) = tokio::sync::oneshot::channel();
         let peer = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
+            let stream = acceptBounded(listener);
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
@@ -305,6 +324,7 @@ fn startTlsAuthenticatesOnlyAfterUpgradeAndSubmitsLocally() {
             // Native message_iter appends CRLF before the DATA terminator.
             assert!(contents == b"Subject: local fixture\r\n\r\nfixture body\r\n\r\n");
             if !acknowledge {
+                dataSent.send(()).unwrap();
                 let mut byte = [0];
                 match encrypted.read(&mut byte) {
                     Ok(0) => {}
@@ -350,20 +370,37 @@ fn startTlsAuthenticatesOnlyAfterUpgradeAndSubmitsLocally() {
             .build()
             .unwrap()
             .block_on(async {
-                let result = tokio::time::timeout(
-                    if acknowledge {
-                        Duration::from_secs(3)
-                    } else {
-                        Duration::from_millis(800)
-                    },
-                    client.send_raw(&envelope, b"Subject: local fixture\r\n\r\nfixture body\r\n"),
-                )
-                .await;
+                let sending =
+                    client.send_raw(&envelope, b"Subject: local fixture\r\n\r\nfixture body\r\n");
+                tokio::pin!(sending);
                 if acknowledge {
+                    let result = tokio::time::timeout(Duration::from_secs(5), &mut sending).await;
                     assert!(result.unwrap().unwrap().is_positive());
                 } else {
+                    let mut dataReceived = std::pin::pin!(dataReceived);
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        std::future::poll_fn(|context| {
+                            use std::future::Future;
+                            if let std::task::Poll::Ready(result) =
+                                dataReceived.as_mut().poll(context)
+                            {
+                                return std::task::Poll::Ready(result.unwrap());
+                            }
+                            assert!(
+                                sending.as_mut().poll(context).is_pending(),
+                                "SMTP submission finished before the server DATA checkpoint"
+                            );
+                            std::task::Poll::Pending
+                        }),
+                    )
+                    .await
+                    .unwrap();
+
                     assert!(
-                        result.is_err(),
+                        tokio::time::timeout(Duration::from_millis(200), &mut sending)
+                            .await
+                            .is_err(),
                         "Server received DATA but withheld its final acknowledgment"
                     );
                 }
