@@ -178,7 +178,7 @@ impl session {
 }
 
 #[cfg(feature = "packetInfo")]
-use crate::observe::packet::{cooked2Payload, cookedPayload, etherPayload, loopbackPayload, pppPayload};
+use crate::observe::packet::{cooked2Payload, cookedPayload, etherPayload, loopbackPayload, pppPayload, pppoePayload};
 
 #[cfg(feature = "packetInfo")]
 pub(crate) fn decodeMetadata(
@@ -193,6 +193,7 @@ pub(crate) fn decodeMetadata(
             etherPayload(link.ether_type().0, link.payload_slice())?
         }
         9 => pppPayload(bytes)?,
+        51 => pppoePayload(bytes, false)?,
         12 => bytes, // Native DLT_RAW is 12 on supported hosts; savefile LINKTYPE_RAW is 101.
         228 => etherPayload(0x0800, bytes)?,
         229 => etherPayload(0x86dd, bytes)?,
@@ -275,6 +276,20 @@ mod checks {
                 assert!(partial.incompletePayload);
                 assert_eq!(partial.metadata,expected.metadata);
             }
+            let mut pppoe = vec![0x11, 0, 0, 1];
+            pppoe.extend_from_slice(&((ip.len() + 2) as u16).to_be_bytes());
+            pppoe.extend_from_slice(&[0, if ipv6 { 0x57 } else { 0x21 }]);
+            pppoe.extend_from_slice(&ip);
+            assert_eq!(decodeMetadata(51, &pppoe).unwrap(), expected);
+            let headers = if ipv6 { 48 } else { 28 };
+            let partial = decodeMetadata(51, &pppoe[..8 + headers]).unwrap();
+            assert!(partial.incompletePayload);
+            assert_eq!(partial.metadata, expected.metadata);
+            for end in 0..8 + headers {
+                assert!(decodeMetadata(51, &pppoe[..end]).is_err());
+            }
+            pppoe[4..6].copy_from_slice(&((headers + 2) as u16).to_be_bytes());
+            assert!(decodeMetadata(51, &pppoe[..8 + headers]).is_err());
             assert_eq!(expected.metadata.destinationPort, Some(456));
             let protocol = if ipv6 { 0x86ddu16 } else { 0x0800u16 };
             let mut ethernet = vec![0; 12];

@@ -47,7 +47,7 @@ pub fn decodePacket(format: packetFormat, data: &[u8]) -> io::Result<packetMetad
         packetFormat::rawIp => SlicedPacket::from_ip(data),
         packetFormat::linuxSll2 => SlicedPacket::from_ip(cooked2Payload(data)?),
         packetFormat::ppp => SlicedPacket::from_ip(pppPayload(data)?),
-        packetFormat::pppoe => SlicedPacket::from_ip(pppoePayload(data)?),
+        packetFormat::pppoe => SlicedPacket::from_ip(pppoePayload(data, true)?),
         packetFormat::loopbackLittleEndian => SlicedPacket::from_ip(loopbackPayload(data, true)?),
         packetFormat::loopbackBigEndian => SlicedPacket::from_ip(loopbackPayload(data, false)?),
     }
@@ -684,7 +684,7 @@ mod pppChecks {
 }
 
 /// RFC 2516 starts at Protocol-ID; negotiated protocol compression is permitted.
-fn pppoePayload(bytes: &[u8]) -> io::Result<&[u8]> {
+pub(crate) fn pppoePayload(bytes: &[u8], complete: bool) -> io::Result<&[u8]> {
     if bytes.len() < 7
         || bytes[0] != 0x11
         || bytes[1] != 0
@@ -696,17 +696,38 @@ fn pppoePayload(bytes: &[u8]) -> io::Result<&[u8]> {
         ));
     }
     let length = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
-    let payload = bytes
-        .get(6..6 + length)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Truncated PPPoE payload"))?;
+    if length == 0 || (complete && bytes.len() < 6 + length) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Truncated PPPoE payload",
+        ));
+    }
+    let payload = &bytes[6..bytes.len().min(6 + length)];
     if payload.starts_with(&[0xff, 0x03]) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "PPPoE excludes PPP address/control fields",
         ));
     }
-    pppPayload(payload)
+    let ip = pppPayload(payload)?;
+    let declaredIpLength = match ip[0] >> 4 {
+        4 if ip.len() >= 4 => usize::from(u16::from_be_bytes([ip[2], ip[3]])),
+        6 if ip.len() >= 6 => 40 + usize::from(u16::from_be_bytes([ip[4], ip[5]])),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Truncated PPPoE IP header",
+            ));
+        }
+    };
+    let protocolLength = payload.len() - ip.len();
+    if declaredIpLength > length - protocolLength {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "IP length exceeds PPPoE payload",
+        ));
+    }
+    Ok(ip)
 }
 
 #[cfg(test)]
