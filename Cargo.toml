@@ -235,3 +235,7 @@ required-features = ["windowsPacket"]
 [[example]]
 name = "usage"
 required-features = ["legacyAccounting"]
+
+[[example]]
+name = "dns-link"
+required-features = ["systemDns"]
