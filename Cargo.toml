@@ -33,6 +33,7 @@ framing = ["dep:tokio", "tokio/io-util"]
 icmp = ["dep:surge-ping", "dep:rand", "dep:tokio"]
 smtp = ["dep:lettre", "tls"]
 default = []
+nativeCheck = ["interfaces", "inventory", "routeInfo", "systemDns", "processInfo", "socketInfo"]
 mqtt = ["dep:rumqttc", "dep:tokio"]
 mqttTls = ["mqtt", "tls", "rumqttc/use-rustls-no-provider"]
 queueControl = ["interfaceControl", "windows-sys?/Win32_NetworkManagement_QoS", "windows-sys?/Win32_System_IO"]
@@ -114,6 +115,10 @@ etherparse = { version = "=0.21.0", default-features = false, features = ["std"]
 [[example]]
 name = "interfaces"
 required-features = ["interfaces"]
+
+[[example]]
+name = "native-check"
+required-features = ["nativeCheck"]
 
 [target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
 if-addrs = { version = "=0.15.0", optional = true }
