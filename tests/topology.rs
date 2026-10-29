@@ -1,8 +1,7 @@
 #![cfg(feature = "topology")]
 #![allow(non_snake_case)]
-#[cfg(not(any(windows, target_os = "macos")))]
 use unifinet::system::topology::openTopologyWatcher;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[test]
 fn ordinaryReadIsBoundedAndInitialStateNeedsSnapshots() {
     let mut watcher = openTopologyWatcher().unwrap();
@@ -19,6 +18,7 @@ fn ordinaryReadIsBoundedAndInitialStateNeedsSnapshots() {
     assert!(first.changes.len() <= 1);
     let next = watcher.readChanges(256).unwrap();
     assert!(next.changes.len() <= 256);
+    watcher.close().unwrap();
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 #[test]
