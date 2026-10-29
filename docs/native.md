@@ -314,4 +314,19 @@ Build cargo test --locked --offline --no-default-features --features routeInfo -
 
 | Runner | Native effect |
 | --- | --- |
-| `route-lookup.sh` | Explicit isolated interface and packet-mark route lookup; temporary veth interfaces and policy rules confined to a fresh user/network namespace. |
+| `route-lookup.sh` | Explicit isolated route lookup, or optional controlled IPv4/IPv6 UDP forwarding/capture; temporary veth interfaces, forwarding settings and routing rules confined to a fresh user/network namespace. |
+
+## Actual Linux UDP forwarding proof
+
+Build the ignored forwarding fixture with:
+
+```sh
+cargo test --locked --offline --no-default-features --features routeInfo,packetInfo --test forwarding --no-run
+sh tests/native/route-lookup.sh /absolute/forwarding-test-executable isolatedForwarding
+```
+
+Run without sudo. The existing runner selects only the named fixture, uses a fresh mapped-user/network namespace and a35second external limit; this fixture also has a25second watchdog. It creates two disposable veth pairs with controlled MAC/documentation IP addresses, enables forwarding only in that namespace and installs static neighbor/routing entries. Raw packet sockets require permission inside that namespace. No host capture, interface, route or forwarding setting is used.
+
+For IPv4/IPv6, it checks the SDK ingress-query egress, injects a valid UDP frame at the sending peer, then observes it at the receiving peer. Assertions cover source/destination addresses and ports, Ethernet rewrite, a64to63TTL/hop-limit decrement, unchanged UDP header/payload and valid IPv4 header checksum. An ingress blackhole rule at the receiver prevents recirculation; explicit rule/interface removal and interface-name absence are checked. Namespace exit bounds residual cleanup on failure.
+
+This controlled one-hop UDP proof passed on Linux7.2.11. It does not qualify UID-based forwarding-policy equivalence, TCP, fragmentation/MTU, firewall/NAT interaction, loss, throughput or crash recovery. The earlier synthetic UID-rule caveat remains documented.
