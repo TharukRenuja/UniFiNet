@@ -8,7 +8,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use unifinet::protocols::{
     sftp::{
         russh_sftp::{self, protocol::*},
@@ -37,11 +37,14 @@ impl russh_sftp::server::Handler for memoryFile {
         &mut self,
         id: u32,
         path: String,
-        _: OpenFlags,
+        flags: OpenFlags,
         _: FileAttributes,
     ) -> Result<Handle, Self::Error> {
         if path != "/fixture" {
             return Err(StatusCode::NoSuchFile);
+        }
+        if flags.contains(OpenFlags::TRUNCATE) {
+            self.data.lock().unwrap().clear();
         }
         Ok(Handle {
             id,
@@ -299,5 +302,50 @@ fn oversizedPacketHeaderFailsWithoutWaitingForBody() {
             .await
             .unwrap()
             .unwrap();
+    });
+}
+
+#[test]
+fn reconnectAndSeekResumeDownloadsAndUploads() {
+    run(async {
+        let payload: Vec<u8> = (0..1024).map(|value| (value % 251) as u8).collect();
+        let data = Arc::new(Mutex::new(payload.clone()));
+        let closes = Arc::new(AtomicUsize::new(0));
+        let (connection, peer) = fixture(2, data.clone(), closes.clone()).await;
+        let sftp = startSftp(connection, Duration::from_secs(2)).await.unwrap();
+        let mut file = sftp.session.open("/fixture").await.unwrap();
+        let mut output = vec![0; 137];
+        file.read_exact(&mut output).await.unwrap();
+        file.close().await.unwrap();
+        sftp.close().unwrap();
+        drop(sftp);
+        tokio::time::timeout(Duration::from_secs(2), peer).await.unwrap().unwrap();
+
+        let (connection, peer) = fixture(2, data.clone(), closes.clone()).await;
+        let sftp = startSftp(connection, Duration::from_secs(2)).await.unwrap();
+        let mut file = sftp.session.open("/fixture").await.unwrap();
+        assert_eq!(file.seek(std::io::SeekFrom::Start(137)).await.unwrap(), 137);
+        let mut tail = file.take(888);
+        tail.read_to_end(&mut output).await.unwrap();
+        tail.into_inner().close().await.unwrap();
+        assert_eq!(output, payload);
+        assert_eq!(*data.lock().unwrap(), payload);
+        sftp.close().unwrap();
+        drop(sftp);
+        tokio::time::timeout(Duration::from_secs(2), peer).await.unwrap().unwrap();
+
+        data.lock().unwrap().truncate(137);
+        let (connection, peer) = fixture(2, data.clone(), closes.clone()).await;
+        let sftp = startSftp(connection, Duration::from_secs(2)).await.unwrap();
+        let mut file = sftp.session.open_with_flags("/fixture", OpenFlags::WRITE).await.unwrap();
+        assert_eq!(file.seek(std::io::SeekFrom::Start(137)).await.unwrap(), 137);
+        file.write_all(&payload[137..]).await.unwrap();
+        file.flush().await.unwrap();
+        file.close().await.unwrap();
+        assert_eq!(*data.lock().unwrap(), payload);
+        assert_eq!(closes.load(Ordering::SeqCst), 3);
+        sftp.close().unwrap();
+        drop(sftp);
+        tokio::time::timeout(Duration::from_secs(2), peer).await.unwrap().unwrap();
     });
 }
