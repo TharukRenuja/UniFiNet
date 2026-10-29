@@ -34,15 +34,15 @@ pub struct policyFile {
 pub fn openPolicyFile(directory: &Path) -> io::Result<policyFile> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        return Ok(policyFile {
+        Ok(policyFile {
             native: crate::platform::policyFile::nativePolicyFile::open(directory)?,
-        });
+        })
     }
     #[cfg(windows)]
     {
-        return Ok(policyFile {
+        Ok(policyFile {
             native: crate::platform::windows::policyFile::nativePolicyFile::open(directory)?,
-        });
+        })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -171,10 +171,10 @@ pub fn recoverPolicyState(
     {
         return Err(invalid());
     }
-    if let (Some(left), Some(right)) = (&committed, &staged) {
-        if left.revision() == right.revision() && left.encode()? != right.encode()? {
-            return Err(invalid());
-        }
+    if let (Some(left), Some(right)) = (&committed, &staged)
+        && left.revision() == right.revision() && left.encode()? != right.encode()?
+    {
+        return Err(invalid());
     }
     let selected = committed
         .filter(|update| update.revision() == trustedRevision)

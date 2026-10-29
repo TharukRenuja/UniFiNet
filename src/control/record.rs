@@ -60,7 +60,7 @@ pub(super) fn encodeRules(bytes: &mut Vec<u8>, rules: &[subnetBlock]) {
     }
 }
 pub(super) fn decodeRules(bytes: &[u8]) -> io::Result<Vec<subnetBlock>> {
-    if bytes.len() > 256 * 22 || bytes.len() % 22 != 0 {
+    if bytes.len() > 256 * 22 || !bytes.len().is_multiple_of(22) {
         return Err(invalid());
     }
     let mut rules = Vec::with_capacity(bytes.len() / 22);

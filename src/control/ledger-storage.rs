@@ -17,15 +17,15 @@ pub struct ledgerFile {
 pub fn openLedgerFile(directory: &Path) -> io::Result<ledgerFile> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        return Ok(ledgerFile {
+        Ok(ledgerFile {
             native: crate::platform::policyFile::nativePolicyFile::openLedger(directory)?,
-        });
+        })
     }
     #[cfg(windows)]
     {
-        return Ok(ledgerFile {
+        Ok(ledgerFile {
             native: crate::platform::windows::policyFile::nativePolicyFile::openLedger(directory)?,
-        });
+        })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {

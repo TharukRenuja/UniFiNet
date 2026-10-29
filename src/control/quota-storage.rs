@@ -17,15 +17,15 @@ pub struct quotaFile {
 pub fn openQuotaFile(directory: &Path) -> io::Result<quotaFile> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        return Ok(quotaFile {
+        Ok(quotaFile {
             native: crate::platform::policyFile::nativePolicyFile::openQuota(directory)?,
-        });
+        })
     }
     #[cfg(windows)]
     {
-        return Ok(quotaFile {
+        Ok(quotaFile {
             native: crate::platform::windows::policyFile::nativePolicyFile::openQuota(directory)?,
-        });
+        })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {

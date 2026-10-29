@@ -19,17 +19,17 @@ pub struct revisionFile {
 pub fn openRevisionFile(directory: &Path) -> io::Result<revisionFile> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        return Ok(revisionFile {
+        Ok(revisionFile {
             native: crate::platform::policyFile::nativePolicyFile::openRevision(directory)?,
-        });
+        })
     }
     #[cfg(windows)]
     {
-        return Ok(revisionFile {
+        Ok(revisionFile {
             native: crate::platform::windows::policyFile::nativePolicyFile::openRevision(
                 directory,
             )?,
-        });
+        })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
