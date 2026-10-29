@@ -1,0 +1,40 @@
+name: Build macOS diagnostic
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  macos-arm64:
+    name: macOS Apple Silicon diagnostic
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTFLAGS: '-D warnings'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node 24
+        with:
+          persist-credentials: false
+      - name: Select Apple Silicon Rust toolchain
+        run: |
+          rustup set default-host aarch64-apple-darwin
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup default 1.97.1
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Build diagnostic executable
+        run: cargo build --locked --release --example native-check --features nativeCheck
+      - name: Record executable checksum
+        run: shasum -a 256 target/release/examples/native-check
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, Node 24
+        with:
+          name: unifinet-native-check-macos-arm64
+          path: target/release/examples/native-check
+          if-no-files-found: error
+          retention-days: 7
