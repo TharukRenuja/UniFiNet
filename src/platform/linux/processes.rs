@@ -12,6 +12,27 @@ pub(crate) struct pinnedProcess {
     descriptor: OwnedFd,
 }
 impl pinnedProcess {
+    pub(crate) fn pinImage(&self, identity: &processIdentity) -> io::Result<File> {
+        self.image(identity)?;
+        let directory = File::open(format!("/proc/{}", identity.processId))?;
+        requireProcfs(&directory)?;
+        let descriptor = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                c"exe".as_ptr(),
+                libc::O_PATH | libc::O_CLOEXEC,
+            )
+        };
+        if descriptor < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let file = unsafe { File::from_raw_fd(descriptor) };
+        if !file.metadata()?.is_file() {
+            return Err(invalid("Native process executable is not a regular file"));
+        }
+        self.image(identity)?;
+        Ok(file)
+    }
     pub(crate) fn image(&self, identity: &processIdentity) -> io::Result<processImage> {
         let info = format!("/proc/self/fdinfo/{}", self.descriptor.as_raw_fd());
         checkTarget(&readProc(&info)?, identity.processId)?;
@@ -232,6 +253,17 @@ mod checks {
         let flags = unsafe { libc::fcntl(process.descriptor.as_raw_fd(), libc::F_GETFD) };
         assert!(flags >= 0);
         assert_ne!(flags & libc::FD_CLOEXEC, 0);
+    }
+    #[test]
+    fn imageReferenceIsPathOnlyAndNotInherited() {
+        let (identity, process) = openProcess(std::process::id()).unwrap();
+        let file = process.pinImage(&identity).unwrap();
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0);
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0);
+        assert_ne!(flags & libc::O_PATH, 0);
     }
     #[test]
     fn statNamesAndNamespaceChecks() {

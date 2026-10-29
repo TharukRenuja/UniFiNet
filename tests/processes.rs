@@ -125,6 +125,9 @@ mod native {
         wait.recv_timeout(Duration::from_secs(3)).unwrap();
         let process = openProcess(child.0.id()).unwrap();
         let identity = process.identity().clone();
+        let beforeImage = process.pinImage().unwrap();
+        assert_eq!(beforeImage.identity(), &identity);
+        assert!(beforeImage.refersToSameFile(&process.pinImage().unwrap()).unwrap());
         assert_ne!(process.image().unwrap().path, imagePath);
         child
             .0
@@ -142,7 +145,10 @@ mod native {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(openProcess(child.0.id()).unwrap().identity(), &identity);
+        let afterImage = process.pinImage().unwrap();
+        assert!(!beforeImage.refersToSameFile(&afterImage).unwrap());
         fs::remove_file(&imagePath).unwrap();
+        assert!(afterImage.refersToSameFile(&process.pinImage().unwrap()).unwrap());
         assert!(
             process
                 .image()
@@ -155,6 +161,8 @@ mod native {
         child.0.kill().unwrap();
         child.0.wait().unwrap();
         reader.join().unwrap();
+        assert!(afterImage.refersToSameFile(&afterImage).unwrap());
+        assert_eq!(process.pinImage().err().unwrap().kind(), io::ErrorKind::NotFound);
         assert_eq!(process.image().unwrap_err().kind(), io::ErrorKind::NotFound);
     }
     #[test]

@@ -19,6 +19,37 @@ pub struct processImage {
     pub path: std::path::PathBuf,
     pub provider: &'static str,
 }
+/// Retained sampled executable file; not signer trust or a continuous exec generation.
+/// Linux currently supports this reference. It grants no file-content or mutation access.
+pub struct processImageReference {
+    identity: processIdentity,
+    #[cfg(target_os = "linux")]
+    native: std::fs::File,
+}
+impl processImageReference {
+    pub fn identity(&self) -> &processIdentity {
+        &self.identity
+    }
+    /// Compares retained native file objects, independent of pathname. The same file can
+    /// be executed repeatedly; equality does not prove unchanged execution or file contents.
+    pub fn refersToSameFile(&self, other: &Self) -> io::Result<bool> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let left = self.native.metadata()?;
+            let right = other.native.metadata()?;
+            Ok(left.dev() == right.dev() && left.ino() == right.ino())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = other;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Retained executable file comparison unavailable",
+            ))
+        }
+    }
+}
 /// Retains a native lifetime handle/exit monitor; copying identity data does not retain it.
 pub struct processHandle {
     identity: processIdentity,
@@ -30,6 +61,25 @@ pub struct processHandle {
     native: crate::platform::macos::pinnedProcess,
 }
 impl processHandle {
+    /// Samples and retains the current executable file without reopening its display path.
+    /// Concurrent exec can race the sample. This does not detect exec away-and-back,
+    /// interpreter/script identity, code injection or later policy changes. Native errors remain.
+    pub fn pinImage(&self) -> io::Result<processImageReference> {
+        #[cfg(target_os = "linux")]
+        {
+            Ok(processImageReference {
+                identity: self.identity.clone(),
+                native: self.native.pinImage(&self.identity)?,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Retained executable file backend unavailable",
+            ))
+        }
+    }
     /// Reads native executable location with lifetime checks. Exec/rename/deletion can change it
     /// without changing process start identity. No canonicalization, file opening, hashing or execution
     /// of the returned path is performed; permissions and native availability errors remain explicit.
