@@ -292,6 +292,7 @@ pub(crate) fn lookupRoute(
     interfaceIndex: Option<u32>,
     packetMark: Option<u32>,
     sourceAddress: Option<IpAddr>,
+    flow: Option<crate::system::routes::routeFlowSelector>,
     deadline: Instant,
 ) -> io::Result<crate::system::routes::routeLookup> {
     remaining(deadline)?;
@@ -335,6 +336,15 @@ pub(crate) fn lookupRoute(
     }
     if let Some(mark) = packetMark {
         request.attributes.push(RouteAttribute::Mark(mark));
+    }
+    if let Some(flow) = flow {
+        request.attributes.push(RouteAttribute::IpProto(flow.ipProtocol));
+        if let Some(port) = flow.sourcePort {
+            request.attributes.push(RouteAttribute::Sport(port));
+        }
+        if let Some(port) = flow.destinationPort {
+            request.attributes.push(RouteAttribute::Dport(port));
+        }
     }
     request
         .attributes

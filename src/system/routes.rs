@@ -111,7 +111,7 @@ pub struct routeLookup {
 /// No packets are sent. Not a guarantee for sockets with marks, binding, ports or other selectors.
 /// Native work can overrun the requested deadline; use a worker thread.
 pub fn lookupRoute(destination: IpAddr, timeout: Duration) -> io::Result<routeLookup> {
-    lookupWithSelectors(destination, None, None, None, timeout)
+    lookupWithSelectors(destination, None, None, None, None, timeout)
 }
 /// Asks for an outbound route constrained to a native nonzero interface index.
 /// This is an interface selector, not an IPv6 address zone, socket bind, or reachability test.
@@ -129,7 +129,7 @@ pub fn lookupRouteOnInterface(
             "Route interface index must be nonzero",
         ));
     }
-    lookupWithSelectors(destination, Some(interfaceIndex), None, None, timeout)
+    lookupWithSelectors(destination, Some(interfaceIndex), None, None, None, timeout)
 }
 /// Outbound route lookup with an explicit native packet mark, including zero.
 /// Linux uses RTA_MARK and the current effective UID; other OSes return Unsupported.
@@ -147,7 +147,15 @@ pub fn lookupRouteWithMark(
             "Route interface index must be nonzero",
         ));
     }
-    lookupWithSelectors(destination, interfaceIndex, Some(packetMark), None, timeout)
+    lookupWithSelectors(destination, interfaceIndex, Some(packetMark), None, None, timeout)
+}
+/// Raw IP protocol and optional transport ports for native outbound route lookup.
+/// Port validity for the selected protocol follows the native kernel contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct routeFlowSelector {
+    pub ipProtocol: u8,
+    pub sourcePort: Option<u16>,
+    pub destinationPort: Option<u16>,
 }
 /// Optional route-decision inputs; absent values preserve each OS's native lookup defaults.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -155,10 +163,11 @@ pub struct routeLookupSelectors {
     pub interfaceIndex: Option<u32>,
     pub sourceAddress: Option<IpAddr>,
     pub packetMark: Option<u32>,
+    pub flow: Option<routeFlowSelector>,
 }
 /// Native outbound lookup combining supported selectors, without binding a socket or sending data.
 /// Linux supports all fields. Windows source lookup requires an explicit interface and rejects
-/// packet marks. macOS rejects source/mark selectors. Unsupported selectors are never ignored.
+/// packet marks/flow selectors. macOS rejects source/mark/flow selectors. Unsupported selectors are never ignored.
 /// Source must exclude unspecified/multicast/global-broadcast addresses and match the destination family; ownership is checked
 /// only by the OS. Missing selectedSource in the reply is not filled from this request.
 pub fn lookupRouteWithSelectors(
@@ -184,6 +193,7 @@ pub fn lookupRouteWithSelectors(
         selectors.interfaceIndex,
         selectors.packetMark,
         selectors.sourceAddress,
+        selectors.flow,
         timeout,
     )
 }
@@ -192,6 +202,7 @@ fn lookupWithSelectors(
     interfaceIndex: Option<u32>,
     packetMark: Option<u32>,
     sourceAddress: Option<IpAddr>,
+    flow: Option<routeFlowSelector>,
     timeout: Duration,
 ) -> io::Result<routeLookup> {
     if timeout.is_zero() {
@@ -208,10 +219,10 @@ fn lookupWithSelectors(
     })?;
     remaining(deadline)?;
     #[cfg(not(target_os = "linux"))]
-    if packetMark.is_some() {
+    if packetMark.is_some() || flow.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Packet-mark route lookup unavailable on this OS",
+            "Packet-mark/flow route lookup unavailable on this OS",
         ));
     }
     #[cfg(not(any(target_os = "linux", windows)))]
@@ -228,6 +239,7 @@ fn lookupWithSelectors(
             interfaceIndex,
             packetMark,
             sourceAddress,
+            flow,
             deadline,
         )
     }

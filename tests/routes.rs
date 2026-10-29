@@ -318,6 +318,7 @@ fn isolatedInterfaceRouteLookup() {
                 sourceAddress: Some(source),
                 interfaceIndex: Some(second),
                 packetMark: Some(0x12),
+                ..Default::default()
             },
             Duration::from_secs(2),
         )
@@ -326,6 +327,37 @@ fn isolatedInterfaceRouteLookup() {
             selected.route.directNextHop.unwrap().interfaceIndex,
             Some(second)
         );
+        use unifinet::system::routes::routeFlowSelector;
+        run(&[
+            flag, "rule", "add", "priority", "997", "ipproto", "udp", "sport", "1000", "dport",
+            "443", "table", "70000",
+        ]);
+        for (protocol, sourcePort, destinationPort, expected) in [
+            (17, Some(1000), Some(443), second),
+            (17, Some(1001), Some(443), first),
+            (17, Some(1000), Some(444), first),
+            (6, Some(1000), Some(443), first),
+            (17, None, None, first),
+        ] {
+            let selected = lookupRouteWithSelectors(
+                destination,
+                routeLookupSelectors {
+                    flow: Some(routeFlowSelector {
+                        ipProtocol: protocol,
+                        sourcePort,
+                        destinationPort,
+                    }),
+                    ..Default::default()
+                },
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            assert_eq!(
+                selected.route.directNextHop.unwrap().interfaceIndex,
+                Some(expected)
+            );
+        }
+        run(&[flag, "rule", "del", "priority", "997"]);
         run(&[flag, "rule", "del", "priority", "1000"]);
         run(&[
             flag, "route", "del", "table", "70000", &host, "dev", "proofb",
@@ -440,6 +472,7 @@ fn nativeSourceLookupUsesExplicitLoopbackInterface() {
                 sourceAddress: Some(destination),
                 interfaceIndex: Some(index),
                 packetMark: None,
+                ..Default::default()
             },
             Duration::from_secs(3),
         )
@@ -450,4 +483,30 @@ fn nativeSourceLookupUsesExplicitLoopbackInterface() {
             Some(index)
         );
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn transportSelectorsAreNotSilentlyIgnored() {
+    use unifinet::system::routes::{
+        lookupRouteWithSelectors, routeFlowSelector, routeLookupSelectors,
+    };
+    let selectors = routeLookupSelectors {
+        flow: Some(routeFlowSelector {
+            ipProtocol: 17,
+            sourcePort: Some(0),
+            destinationPort: Some(443),
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        lookupRouteWithSelectors(
+            "127.0.0.1".parse().unwrap(),
+            selectors,
+            Duration::from_secs(1)
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::Unsupported
+    );
 }
