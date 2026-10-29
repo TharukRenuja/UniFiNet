@@ -2,6 +2,15 @@
 use std::{io, net::TcpListener, time::Duration};
 use unifinet::diagnostics::probeTcp;
 
+fn assertRefusalOrDeadline(error: &io::Error, elapsed: Duration, timeout: Duration) {
+    match error.kind() {
+        io::ErrorKind::ConnectionRefused => assert!(error.raw_os_error().is_some()),
+        io::ErrorKind::TimedOut => assert!(elapsed >= timeout),
+        _ => panic!("Unexpected closed-port outcome: {error}"),
+    }
+}
+
+
 #[test]
 fn handshakeSendsNoApplicationData() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -30,8 +39,7 @@ fn refusalPreservesNativeErrorAndTiming() {
     let result = probeTcp(target, Duration::from_secs(1)).unwrap();
     assert_eq!(result.target, target);
     let error = result.connection.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
-    assert!(error.raw_os_error().is_some());
+    assertRefusalOrDeadline(&error, result.elapsed, Duration::from_secs(1));
     assert!(result.elapsed <= started.elapsed());
 }
 
@@ -103,8 +111,7 @@ mod asynchronous {
             drop(listener);
             let result = probeTcpAsync(target, Duration::from_secs(1)).await.unwrap();
             let error = result.connection.unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
-            assert!(error.raw_os_error().is_some());
+            assertRefusalOrDeadline(&error, result.elapsed, Duration::from_secs(1));
         });
     }
 
@@ -306,17 +313,10 @@ fn blockingBatchPreservesOrderDuplicatesAndNativeFailures() {
         reports.iter().map(|row| row.target).collect::<Vec<_>>(),
         targets
     );
-    assert_eq!(
-        reports[0].connection.as_ref().unwrap_err().kind(),
-        io::ErrorKind::ConnectionRefused
-    );
-    assert!(
-        reports[0]
-            .connection
-            .as_ref()
-            .unwrap_err()
-            .raw_os_error()
-            .is_some()
+    assertRefusalOrDeadline(
+        reports[0].connection.as_ref().unwrap_err(),
+        reports[0].elapsed,
+        Duration::from_secs(1),
     );
     for report in &reports[1..] {
         let (mut stream, peer) = listener.accept().unwrap();

@@ -19,12 +19,15 @@ mod unix {
         path::PathBuf,
     };
     use unifinet::protocols::local::UnixListener;
+    #[allow(non_upper_case_globals)]
+    static nextDirectory: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     struct fixtureDirectory(PathBuf);
     impl fixtureDirectory {
         fn create() -> Self {
             let path = Path::new("/tmp").join(format!(
-                "unifinet-local-{}-{}",
+                "unifinet-local-{}-{}-{}",
                 std::process::id(),
+                nextDirectory.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
