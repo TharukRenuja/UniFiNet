@@ -1956,3 +1956,5 @@ Keep the object alive while enforcement is required. Replacement uses the backen
 For optional policy coordination, use an independently authorized inbound scope and bind that direction to the exact request/cryptographic context. A publish installer can call inbound.replaceSourceSubnets(policy.rules()) and revocation can explicitly replace with[]; doing this chooses removal rather than a fail-closed revocation policy. The existing policy wire has no direction. Do not reuse an outbound scope's authority/approval/state for inbound source rules.
 
 Native contracts: [nftables input/source/service selectors](https://netfilter.org/projects/nftables/manpage.html) and [Windows ALE receive/accept](https://learn.microsoft.com/en-us/windows/win32/fwp/ale-layers).
+
+Linux inbound TCP qualification: the disposable namespace proof passed IPv4/IPv6 existing-connection packet blocking and new-handshake blocking, with the same existing connection resuming queued-byte delivery after clear and Drop cleanup. These rules do not inherently terminate or reset TCP sockets. This result does not establish Windows ALE or signed macOS provider behavior.

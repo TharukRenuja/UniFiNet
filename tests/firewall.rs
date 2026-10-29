@@ -190,6 +190,47 @@ mod native {
             awaitCleanup();
             probe(&sender, &receiver, false);
         }
+        use std::io::Read;
+        for local in ["127.1.0.1", "2001:db8:3::1"] {
+            let local: std::net::IpAddr = local.parse().unwrap();
+            let listener = TcpListener::bind((local, 0)).unwrap();
+            let target = listener.local_addr().unwrap();
+            let mut client = TcpStream::connect_timeout(&target, Duration::from_secs(1)).unwrap();
+            let (mut server, source) = listener.accept().unwrap();
+            client.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+            server.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            client.write_all(&[1]).unwrap();
+            let mut byte = [0];
+            server.read_exact(&mut byte).unwrap();
+            assert_eq!(byte, [1]);
+            let rule = subnetBlock {
+                network: source.ip(),
+                prefixLength: if source.is_ipv4() { 32 } else { 128 },
+                port: target.port(),
+                protocol: socketProtocol::tcp,
+            };
+            let mut controller = createTransientInboundBlocker().unwrap();
+            controller.replaceSourceSubnets(&[rule.clone()]).unwrap();
+            client.write_all(&[2]).unwrap();
+            server.set_read_timeout(Some(Duration::from_millis(150))).unwrap();
+            let error = server.read_exact(&mut byte).unwrap_err();
+            assert!([io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut].contains(&error.kind()));
+            assert!(TcpStream::connect_timeout(&target, Duration::from_millis(150)).is_err());
+            controller.replaceSourceSubnets(&[]).unwrap();
+            server.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            server.read_exact(&mut byte).unwrap();
+            assert_eq!(byte, [2]);
+            controller.replaceSourceSubnets(&[rule]).unwrap();
+            client.write_all(&[3]).unwrap();
+            server.set_read_timeout(Some(Duration::from_millis(150))).unwrap();
+            let error = server.read_exact(&mut byte).unwrap_err();
+            assert!([io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut].contains(&error.kind()));
+            drop(controller);
+            awaitCleanup();
+            server.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            server.read_exact(&mut byte).unwrap();
+            assert_eq!(byte, [3]);
+        }
     }
     #[cfg(feature = "policyStore")]
     #[test]
