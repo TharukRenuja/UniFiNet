@@ -27,6 +27,7 @@ fn translate(
         _ => neighborState::unknown,
     };
     Ok(neighborRecord {
+        nativeRouteInterfaceIndex: None,
         interfaceIndex,
         address,
         scopeId,

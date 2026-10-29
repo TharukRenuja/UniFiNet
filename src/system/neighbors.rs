@@ -24,6 +24,9 @@ pub enum neighborState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct neighborRecord {
     pub interfaceIndex: u32,
+    /// macOS routing-header interface, which can differ from the AF_LINK neighbor interface.
+    /// Other providers do not expose a separate routing-header index.
+    pub nativeRouteInterfaceIndex: Option<u32>,
     pub address: IpAddr,
     /// Native per-address scope, if reported. Interface index remains separate.
     pub scopeId: Option<u32>,

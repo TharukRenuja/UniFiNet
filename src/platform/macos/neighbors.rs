@@ -41,9 +41,6 @@ fn translate(
         return Err(invalid("Truncated native link sockaddr"));
     }
     let linkIndex = u16::from_ne_bytes([gateway[2], gateway[3]]) as u32;
-    if index != 0 && linkIndex != 0 && index != linkIndex {
-        return Err(invalid("Conflicting native neighbor interface indices"));
-    }
     let interfaceIndex = if linkIndex != 0 { linkIndex } else { index };
     if interfaceIndex == 0 {
         return Err(invalid("Zero native neighbor interface"));
@@ -85,6 +82,7 @@ fn translate(
     };
     Ok(Some(neighborRecord {
         interfaceIndex,
+        nativeRouteInterfaceIndex: Some(index),
         address,
         scopeId,
         linkAddress,
@@ -257,16 +255,31 @@ mod checks {
         assert!(translate(&conflict, 3, 7, 0x400, addressFamily::ipv6, Some(true)).is_err());
     }
     #[test]
-    fn malformedSockaddrsAndConflictingIndicesFail() {
-        for mode in 0..6 {
+    fn routeAndNeighborInterfacesRemainDistinct() {
+        let bytes = payload(false);
+        let record = translate(&bytes, 3, 1, 0x400, addressFamily::ipv4, None)
+            .unwrap().unwrap();
+        assert_eq!(record.interfaceIndex, 7);
+        assert_eq!(record.nativeRouteInterfaceIndex, Some(1));
+        let mut missingLinkIndex = bytes;
+        missingLinkIndex[18..20].copy_from_slice(&0u16.to_ne_bytes());
+        let record = translate(&missingLinkIndex, 3, 1, 0x400, addressFamily::ipv4, None)
+            .unwrap().unwrap();
+        assert_eq!(record.interfaceIndex, 1);
+        assert_eq!(record.nativeRouteInterfaceIndex, Some(1));
+        assert!(translate(&missingLinkIndex, 3, 0, 0x400, addressFamily::ipv4, None).is_err());
+    }
+
+    #[test]
+    fn malformedSockaddrsFail() {
+        for mode in 0..5 {
             let mut bytes = payload(false);
             match mode {
                 0 => bytes[0] = 255,
                 1 => bytes[0] = 1,
                 2 => bytes[16 + 6] = 250,
                 3 => bytes.pop().map(|_| ()).unwrap(),
-                4 => bytes.push(0),
-                _ => bytes[16 + 2..16 + 4].copy_from_slice(&8u16.to_ne_bytes()),
+                _ => bytes.push(0),
             }
             assert!(translate(&bytes, 3, 7, 0x400, addressFamily::ipv4, None).is_err());
         }

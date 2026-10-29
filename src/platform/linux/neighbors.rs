@@ -78,6 +78,7 @@ fn translate(message: NeighbourMessage, family: addressFamily) -> io::Result<nei
         }
     }
     Ok(neighborRecord {
+        nativeRouteInterfaceIndex: None,
         interfaceIndex: message.header.ifindex,
         address: address.ok_or_else(|| invalid("Neighbor destination missing"))?,
         scopeId: None,
