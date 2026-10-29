@@ -2012,16 +2012,18 @@ The answer reflects current policy for those inputs. Source address, protocol, p
 
 ## Combined route selectors
 
-routeInfo exposes routeLookupSelectors with optional interfaceIndex, sourceAddress, packetMark and flow, plus lookupRouteWithSelectors(destination, selectors, timeout). Default selectors keep native defaults. Sources must match the destination family and exclude unspecified, multicast and global-broadcast addresses; the OS retains responsibility for further validity. No socket binding, packet transmission or policy change occurs.
+routeInfo exposes routeLookupSelectors with optional interfaceIndex, sourceAddress, packetMark, flow and ingressInterfaceIndex, plus lookupRouteWithSelectors(destination, selectors, timeout). Default selectors keep native defaults. Sources must match the destination family and exclude unspecified, multicast and global-broadcast addresses; the OS retains responsibility for further validity. No socket binding, packet transmission or policy change occurs.
 
-| Backend | Source selector | Interface | Packet mark | Protocol/ports |
-| --- | --- | --- | --- | --- |
-| Linux rtnetlink | RTA_SRC, optional | Optional | Optional, including zero | Optional |
-| Windows IP Helper | GetBestRoute2 source input; requires explicit interface | Required with source, optional otherwise | Unsupported | Unsupported |
-| macOS routing socket | Unsupported | Optional | Unsupported | Unsupported |
+| Backend | Source selector | Interface | Packet mark | Protocol/ports | Ingress |
+| --- | --- | --- | --- | --- | --- |
+| Linux rtnetlink | RTA_SRC, optional | Optional | Optional, including zero | Optional | Optional; source required |
+| Windows IP Helper | GetBestRoute2 source input; requires explicit interface | Required with source, optional otherwise | Unsupported | Unsupported | Unsupported |
+| macOS routing socket | Unsupported | Optional | Unsupported | Unsupported | Unsupported |
 
-Unsupported combinations return Unsupported; selectors are never silently dropped. Ingress context and other selectors remain unmodeled, and the result does not guarantee a real socket's path. Requested source is distinct from native selectedSource: missing reply evidence is retained as missing. Windows behavior follows the documented [GetBestRoute2 contract](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getbestroute2). Capability discovery adds sourceRouteLookup, requiring exhaustive matches to be updated. Existing lookupRoute, lookupRouteOnInterface and lookupRouteWithMark remain available.
+Unsupported combinations return Unsupported; selectors are never silently dropped. Other native selectors remain unmodeled, and the result does not guarantee a real packet or socket's path. Requested source is distinct from native selectedSource: missing reply evidence is retained as missing. Windows behavior follows the documented [GetBestRoute2 contract](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getbestroute2). Capability discovery adds sourceRouteLookup, requiring exhaustive matches to be updated. Existing lookupRoute, lookupRouteOnInterface and lookupRouteWithMark remain available.
 
 The optional flow is routeFlowSelector { ipProtocol, sourcePort, destinationPort }. Linux encodes RTA_IP_PROTO and optional RTA_SPORT/RTA_DPORT (network-order ports) alongside source/interface/mark inputs. It accepts raw protocol numbers and optional u16 ports, including zero; native kernel validation and errors are retained for unsupported combinations. Absent flow retains the old lookup inputs. Windows/macOS reject flow selectors with Unsupported before native lookup. Capability discovery adds transportRouteLookup. Downstream routeLookupSelectors struct literals must add flow or use ..Default::default().
 
 The isolated route runner verifies UDP protocol plus asymmetric source/destination ports selects a dedicated policy table on IPv4/IPv6; nonmatching source port, destination port, TCP and absent ports do not match that rule. It sends no test packets. Kernel route selection alone does not establish firewall admission, reachability, namespace-wide atomicity or application-socket equivalence.
+
+For Linux forwarding queries, supply nonzero ingressInterfaceIndex and a valid sourceAddress. The adapter sends RTA_IIF and omits RTA_UID; absent ingress retains current-effective-UID outbound behavior. Windows/macOS reject ingress selectors. Capability discovery adds forwardedRouteLookup; struct literals need the new field or ..Default::default(). The kernel may still apply UID-based policy to its synthetic ingress lookup: this was observed on the test host and matched iproute2. Omitted RTA_UID is not proof UID rules cannot affect the result. Treat this as the kernel's query result, not proof of actual forwarded-packet behavior or firewall admission.

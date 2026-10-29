@@ -219,6 +219,8 @@ fn isolatedInterfaceRouteLookup() {
     let first = unsafe { libc::if_nametoindex(c"proofa".as_ptr()) };
     let second = unsafe { libc::if_nametoindex(c"proofb".as_ptr()) };
     assert!(first > 0 && second > 0 && first != second);
+    std::fs::write("/proc/sys/net/ipv4/ip_forward", "1").unwrap();
+    std::fs::write("/proc/sys/net/ipv6/conf/all/forwarding", "1").unwrap();
     for destination in ["192.0.2.123", "2001:db8:3::123"] {
         let destination = destination.parse().unwrap();
         let original = lookupRoute(destination, Duration::from_secs(2)).unwrap();
@@ -358,6 +360,75 @@ fn isolatedInterfaceRouteLookup() {
             );
         }
         run(&[flag, "rule", "del", "priority", "997"]);
+        let forwardedSource = if destination.is_ipv4() {
+            "198.51.100.2"
+        } else {
+            "2001:db8:1::2"
+        }
+        .parse()
+        .unwrap();
+        run(&[
+            flag, "rule", "add", "priority", "996", "iif", "proofa", "table", "70000",
+        ]);
+        let selected = lookupRouteWithSelectors(
+            destination,
+            routeLookupSelectors {
+                ingressInterfaceIndex: Some(first),
+                sourceAddress: Some(forwardedSource),
+                ..Default::default()
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(
+            selected.route.directNextHop.unwrap().interfaceIndex,
+            Some(second)
+        );
+        run(&[
+            flag, "rule", "add", "priority", "995", "uidrange", "0-0", "table", "254",
+        ]);
+        let reference = std::process::Command::new("ip")
+            .args([
+                flag,
+                "route",
+                "get",
+                &host,
+                "from",
+                &forwardedSource.to_string(),
+                "iif",
+                "proofa",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            reference.status.success(),
+            "{}",
+            String::from_utf8_lossy(&reference.stderr)
+        );
+        let text = String::from_utf8(reference.stdout).unwrap();
+        let words = text.split_whitespace().collect::<Vec<_>>();
+        let device = words.windows(2).find(|pair| pair[0] == "dev").unwrap()[1];
+        let expected = match device {
+            "proofa" => first,
+            "proofb" => second,
+            _ => panic!("Unexpected native reference interface"),
+        };
+        let selected = lookupRouteWithSelectors(
+            destination,
+            routeLookupSelectors {
+                ingressInterfaceIndex: Some(first),
+                sourceAddress: Some(forwardedSource),
+                ..Default::default()
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(
+            selected.route.directNextHop.unwrap().interfaceIndex,
+            Some(expected)
+        );
+        run(&[flag, "rule", "del", "priority", "996"]);
+        run(&[flag, "rule", "del", "priority", "995"]);
         run(&[flag, "rule", "del", "priority", "1000"]);
         run(&[
             flag, "route", "del", "table", "70000", &host, "dev", "proofb",
@@ -503,6 +574,48 @@ fn transportSelectorsAreNotSilentlyIgnored() {
         lookupRouteWithSelectors(
             "127.0.0.1".parse().unwrap(),
             selectors,
+            Duration::from_secs(1)
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+
+#[test]
+fn forwardingLookupRequiresSourceAndNonzeroIngress() {
+    use unifinet::system::routes::{lookupRouteWithSelectors, routeLookupSelectors};
+    for selectors in [
+        routeLookupSelectors {
+            ingressInterfaceIndex: Some(1),
+            ..Default::default()
+        },
+        routeLookupSelectors {
+            ingressInterfaceIndex: Some(0),
+            sourceAddress: Some("192.0.2.1".parse().unwrap()),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            lookupRouteWithSelectors(
+                "198.51.100.1".parse().unwrap(),
+                selectors,
+                Duration::from_secs(1)
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        lookupRouteWithSelectors(
+            "198.51.100.1".parse().unwrap(),
+            routeLookupSelectors {
+                ingressInterfaceIndex: Some(1),
+                sourceAddress: Some("192.0.2.1".parse().unwrap()),
+                ..Default::default()
+            },
             Duration::from_secs(1)
         )
         .unwrap_err()

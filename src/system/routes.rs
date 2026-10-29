@@ -111,7 +111,7 @@ pub struct routeLookup {
 /// No packets are sent. Not a guarantee for sockets with marks, binding, ports or other selectors.
 /// Native work can overrun the requested deadline; use a worker thread.
 pub fn lookupRoute(destination: IpAddr, timeout: Duration) -> io::Result<routeLookup> {
-    lookupWithSelectors(destination, None, None, None, None, timeout)
+    lookupRouteWithSelectors(destination, routeLookupSelectors::default(), timeout)
 }
 /// Asks for an outbound route constrained to a native nonzero interface index.
 /// This is an interface selector, not an IPv6 address zone, socket bind, or reachability test.
@@ -129,7 +129,14 @@ pub fn lookupRouteOnInterface(
             "Route interface index must be nonzero",
         ));
     }
-    lookupWithSelectors(destination, Some(interfaceIndex), None, None, None, timeout)
+    lookupRouteWithSelectors(
+        destination,
+        routeLookupSelectors {
+            interfaceIndex: Some(interfaceIndex),
+            ..Default::default()
+        },
+        timeout,
+    )
 }
 /// Outbound route lookup with an explicit native packet mark, including zero.
 /// Linux uses RTA_MARK and the current effective UID; other OSes return Unsupported.
@@ -147,9 +154,17 @@ pub fn lookupRouteWithMark(
             "Route interface index must be nonzero",
         ));
     }
-    lookupWithSelectors(destination, interfaceIndex, Some(packetMark), None, None, timeout)
+    lookupRouteWithSelectors(
+        destination,
+        routeLookupSelectors {
+            interfaceIndex,
+            packetMark: Some(packetMark),
+            ..Default::default()
+        },
+        timeout,
+    )
 }
-/// Raw IP protocol and optional transport ports for native outbound route lookup.
+/// Raw IP protocol and optional transport ports for native route lookup.
 /// Port validity for the selected protocol follows the native kernel contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct routeFlowSelector {
@@ -164,18 +179,22 @@ pub struct routeLookupSelectors {
     pub sourceAddress: Option<IpAddr>,
     pub packetMark: Option<u32>,
     pub flow: Option<routeFlowSelector>,
+    /// Linux forwarding lookup. Requires sourceAddress; None selects local outbound mode.
+    pub ingressInterfaceIndex: Option<u32>,
 }
-/// Native outbound lookup combining supported selectors, without binding a socket or sending data.
+/// Native lookup combining supported selectors, without binding a socket or sending data.
 /// Linux supports all fields. Windows source lookup requires an explicit interface and rejects
-/// packet marks/flow selectors. macOS rejects source/mark/flow selectors. Unsupported selectors are never ignored.
-/// Source must exclude unspecified/multicast/global-broadcast addresses and match the destination family; ownership is checked
-/// only by the OS. Missing selectedSource in the reply is not filled from this request.
+/// packet marks/flow/ingress selectors. macOS rejects source/mark/flow/ingress selectors. Unsupported selectors are never ignored.
+/// Source must exclude unspecified/multicast/global-broadcast addresses and match the destination family; further validity is checked
+/// by the OS. Missing selectedSource in the reply is not filled from this request.
 pub fn lookupRouteWithSelectors(
     destination: IpAddr,
     selectors: routeLookupSelectors,
     timeout: Duration,
 ) -> io::Result<routeLookup> {
     if selectors.interfaceIndex == Some(0)
+        || selectors.ingressInterfaceIndex == Some(0)
+        || (selectors.ingressInterfaceIndex.is_some() && selectors.sourceAddress.is_none())
         || selectors.sourceAddress.is_some_and(|source| {
             source.is_ipv4() != destination.is_ipv4()
                 || source.is_unspecified()
@@ -188,23 +207,6 @@ pub fn lookupRouteWithSelectors(
             "Invalid route lookup selectors",
         ));
     }
-    lookupWithSelectors(
-        destination,
-        selectors.interfaceIndex,
-        selectors.packetMark,
-        selectors.sourceAddress,
-        selectors.flow,
-        timeout,
-    )
-}
-fn lookupWithSelectors(
-    destination: IpAddr,
-    interfaceIndex: Option<u32>,
-    packetMark: Option<u32>,
-    sourceAddress: Option<IpAddr>,
-    flow: Option<routeFlowSelector>,
-    timeout: Duration,
-) -> io::Result<routeLookup> {
     if timeout.is_zero() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -219,14 +221,17 @@ fn lookupWithSelectors(
     })?;
     remaining(deadline)?;
     #[cfg(not(target_os = "linux"))]
-    if packetMark.is_some() || flow.is_some() {
+    if selectors.packetMark.is_some()
+        || selectors.flow.is_some()
+        || selectors.ingressInterfaceIndex.is_some()
+    {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Packet-mark/flow route lookup unavailable on this OS",
+            "Packet-mark/flow/ingress route lookup unavailable on this OS",
         ));
     }
     #[cfg(not(any(target_os = "linux", windows)))]
-    if sourceAddress.is_some() {
+    if selectors.sourceAddress.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Source route lookup unavailable on this OS",
@@ -234,26 +239,24 @@ fn lookupWithSelectors(
     }
     #[cfg(target_os = "linux")]
     {
-        crate::platform::linux::lookupRoute(
-            destination,
-            interfaceIndex,
-            packetMark,
-            sourceAddress,
-            flow,
-            deadline,
-        )
+        crate::platform::linux::lookupRoute(destination, selectors, deadline)
     }
     #[cfg(target_os = "windows")]
     {
-        crate::platform::windows::lookupRoute(destination, interfaceIndex, sourceAddress, deadline)
+        crate::platform::windows::lookupRoute(
+            destination,
+            selectors.interfaceIndex,
+            selectors.sourceAddress,
+            deadline,
+        )
     }
     #[cfg(target_os = "macos")]
     {
-        crate::platform::macos::lookupRoute(destination, interfaceIndex, deadline)
+        crate::platform::macos::lookupRoute(destination, selectors.interfaceIndex, deadline)
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
-        let _ = (destination, interfaceIndex);
+        let _ = (destination, selectors);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Native route lookup backend is unavailable for this OS",

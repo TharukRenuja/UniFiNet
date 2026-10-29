@@ -289,13 +289,17 @@ fn lookupReply(
 
 pub(crate) fn lookupRoute(
     destination: IpAddr,
-    interfaceIndex: Option<u32>,
-    packetMark: Option<u32>,
-    sourceAddress: Option<IpAddr>,
-    flow: Option<crate::system::routes::routeFlowSelector>,
+    selectors: crate::system::routes::routeLookupSelectors,
     deadline: Instant,
 ) -> io::Result<crate::system::routes::routeLookup> {
     remaining(deadline)?;
+    let crate::system::routes::routeLookupSelectors {
+        interfaceIndex,
+        packetMark,
+        sourceAddress,
+        flow,
+        ingressInterfaceIndex,
+    } = selectors;
     let mut socket = Socket::new(NETLINK_ROUTE)?;
     let port = socket.bind_auto()?.port_number();
     socket.connect(&SocketAddr::new(0, 0))?;
@@ -329,16 +333,20 @@ pub(crate) fn lookupRoute(
     }
     if let Some(source) = sourceAddress {
         request.header.source_prefix_length = if source.is_ipv4() { 32 } else { 128 };
-        request.attributes.push(RouteAttribute::Source(match source {
-            IpAddr::V4(value) => value.into(),
-            IpAddr::V6(value) => value.into(),
-        }));
+        request
+            .attributes
+            .push(RouteAttribute::Source(match source {
+                IpAddr::V4(value) => value.into(),
+                IpAddr::V6(value) => value.into(),
+            }));
     }
     if let Some(mark) = packetMark {
         request.attributes.push(RouteAttribute::Mark(mark));
     }
     if let Some(flow) = flow {
-        request.attributes.push(RouteAttribute::IpProto(flow.ipProtocol));
+        request
+            .attributes
+            .push(RouteAttribute::IpProto(flow.ipProtocol));
         if let Some(port) = flow.sourcePort {
             request.attributes.push(RouteAttribute::Sport(port));
         }
@@ -346,9 +354,13 @@ pub(crate) fn lookupRoute(
             request.attributes.push(RouteAttribute::Dport(port));
         }
     }
-    request
-        .attributes
-        .push(RouteAttribute::Uid(unsafe { libc::geteuid() }));
+    if let Some(index) = ingressInterfaceIndex {
+        request.attributes.push(RouteAttribute::Iif(index));
+    } else {
+        request
+            .attributes
+            .push(RouteAttribute::Uid(unsafe { libc::geteuid() }));
+    }
     let mut header = NetlinkHeader::default();
     header.flags = NLM_F_REQUEST;
     header.sequence_number = identity.sequence;
