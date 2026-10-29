@@ -29,6 +29,7 @@ fn main() {
             "-g",
             "-target",
             target,
+            "-mcpu=v3",
             "-Wall",
             "-Werror",
             "-c",
