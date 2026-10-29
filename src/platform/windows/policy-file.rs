@@ -18,7 +18,8 @@ use windows_sys::{
         Storage::FileSystem::{
             FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
             FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
-            FileFsDeviceInformation, NtCreateFile, NtQueryVolumeInformationFile,
+            FileFsDeviceInformation, FileRenameInformation, FILE_RENAME_INFORMATION, NtCreateFile,
+            NtQueryVolumeInformationFile, NtSetInformationFile,
         },
         System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE},
     },
@@ -42,9 +43,9 @@ use windows_sys::{
             BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY,
             FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DEVICE_DISK,
             FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
+            FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_TYPE_DISK, FileDispositionInfo,
-            FileRenameInfo, GetFileInformationByHandle, GetFileType, GetVolumeInformationByHandleW,
+            GetFileInformationByHandle, GetFileType, GetVolumeInformationByHandleW,
             OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
         },
         System::{
@@ -561,9 +562,9 @@ impl nativePolicyFile {
             file.sync_all()?;
             self.check()?;
             let name: Vec<_> = "policy".encode_utf16().collect();
-            let size = size_of::<FILE_RENAME_INFO>() + name.len() * 2;
+            let size = size_of::<FILE_RENAME_INFORMATION>() + name.len() * 2;
             let mut rename = vec![0usize; size.div_ceil(size_of::<usize>())];
-            let info = rename.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+            let info = rename.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
             unsafe {
                 (*info).Anonymous.ReplaceIfExists = true;
                 (*info).RootDirectory = self.directory.as_raw_handle();
@@ -575,16 +576,21 @@ impl nativePolicyFile {
                 );
             }
             visible = true;
-            if unsafe {
-                SetFileInformationByHandle(
+            let mut status = IO_STATUS_BLOCK::default();
+            // Keep name resolution relative to the validated, retained directory handle.
+            let result = unsafe {
+                NtSetInformationFile(
                     file.as_raw_handle(),
-                    FileRenameInfo,
+                    &mut status,
                     info.cast(),
                     size as u32,
+                    FileRenameInformation,
                 )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
+            };
+            if result < 0 {
+                return Err(io::Error::from_raw_os_error(
+                    unsafe { RtlNtStatusToDosError(result) } as i32,
+                ));
             }
             renamed = true;
             // Windows has no portable directory fsync contract; flush the renamed write-through file.
@@ -702,8 +708,12 @@ pub(crate) mod checks {
         let key = [29; 32];
         file.replace(&flowPolicyUpdate::revoke { revision: 17 }, &key, b"scope")
             .unwrap();
+        assert!(directory.0.join("policy").is_file());
+        assert!(!directory.0.join("pending").exists());
         file.replace(&flowPolicyUpdate::revoke { revision: 18 }, &key, b"scope")
             .unwrap();
+        assert!(directory.0.join("policy").is_file());
+        assert!(!directory.0.join("pending").exists());
         drop(file);
         let mut file = openPolicyFile(&directory.0).unwrap();
         let state = flowPolicyState::recover(file.read(&key, b"scope").unwrap(), 18).unwrap();
