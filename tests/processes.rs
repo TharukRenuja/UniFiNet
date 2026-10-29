@@ -148,6 +148,7 @@ mod native {
         let afterImage = process.pinImage().unwrap();
         assert!(!beforeImage.refersToSameFile(&afterImage).unwrap());
         fs::remove_file(&imagePath).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), &imagePath).unwrap();
         assert!(afterImage.refersToSameFile(&process.pinImage().unwrap()).unwrap());
         assert!(
             process
