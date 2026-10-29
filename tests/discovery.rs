@@ -130,7 +130,7 @@ fn rejectsEntireInvalidRequestBeforeAnyAttempt() {
 
 #[test]
 fn inclusiveRangePreservesAddressThenPortOrder() {
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let first: IpAddr = "127.0.0.1".parse().unwrap();
     let last: IpAddr = "127.0.0.2".parse().unwrap();
@@ -153,12 +153,21 @@ fn inclusiveRangePreservesAddressThenPortOrder() {
             .collect::<Vec<_>>(),
         vec![first, first, last, last]
     );
+    // Only 127.0.0.1 owns a listener; do not rely on an OS-specific loopback alias.
     assert!(
-        report
-            .reports
-            .iter()
-            .all(|attempt| attempt.connection.is_ok())
+        report.reports[..2].iter().all(|attempt| attempt.connection.is_ok())
     );
+    assert!(
+        report.reports.iter().all(|attempt| attempt.target.port() == port)
+    );
+    for attempt in &report.reports[2..] {
+        let error = attempt.connection.as_ref().unwrap_err();
+        if error.kind() == io::ErrorKind::TimedOut {
+            assert!(attempt.elapsed >= Duration::from_secs(1));
+        } else {
+            assert!(error.raw_os_error().is_some());
+        }
+    }
 }
 
 #[cfg(feature = "diagnosticsAsync")]
