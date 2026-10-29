@@ -118,3 +118,85 @@ mod wireChecks {
         assert_eq!(page.grantRevision, 0);
     }
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct auditToken {
+    values: [u32; 8],
+}
+#[link(name = "bsm")]
+unsafe extern "C" {
+    fn audit_token_to_pid(token: auditToken) -> i32;
+    fn audit_token_to_pidversion(token: auditToken) -> i32;
+}
+fn auditProcess(
+    data: &objc2_foundation::NSData,
+) -> std::io::Result<crate::observe::reports::macosAuditProcess> {
+    if data.length() != std::mem::size_of::<auditToken>() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Invalid native flow audit token size",
+        ));
+    }
+    let mut token = auditToken { values: [0; 8] };
+    let pointer = std::ptr::NonNull::from(&mut token).cast();
+    unsafe {
+        data.getBytes_length(pointer, std::mem::size_of::<auditToken>());
+    }
+    let processId = unsafe { audit_token_to_pid(token) };
+    if processId <= 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Invalid native flow process ID",
+        ));
+    }
+    Ok(crate::observe::reports::macosAuditProcess {
+        processId: processId as u32,
+        processVersion: unsafe { audit_token_to_pidversion(token) },
+    })
+}
+pub(crate) fn flowProcesses(
+    flow: &objc2_network_extension::NEFilterFlow,
+) -> std::io::Result<crate::observe::reports::macosFlowProcesses> {
+    use objc2::sel;
+    use objc2_foundation::NSObjectProtocol;
+    let app = if flow.respondsToSelector(sel!(sourceAppAuditToken)) {
+        unsafe { flow.sourceAppAuditToken() }
+    } else {
+        None
+    };
+    let process = if flow.respondsToSelector(sel!(sourceProcessAuditToken)) {
+        unsafe { flow.sourceProcessAuditToken() }
+    } else {
+        None
+    };
+    Ok(crate::observe::reports::macosFlowProcesses {
+        sourceApp: app.as_deref().map(auditProcess).transpose()?,
+        sourceProcess: process.as_deref().map(auditProcess).transpose()?,
+    })
+}
+#[cfg(test)]
+mod auditChecks {
+    use super::*;
+    use objc2_foundation::NSData;
+    #[test]
+    fn nativeAccessorsValidateSizePidAndKeepVersion() {
+        for size in [0, 31, 33] {
+            assert_eq!(
+                auditProcess(&NSData::with_bytes(&vec![0; size]))
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::InvalidData
+            );
+        }
+        assert!(auditProcess(&NSData::with_bytes(&[0; 32])).is_err());
+        let mut bytes = [0; 32];
+        bytes[20..24].copy_from_slice(&42u32.to_ne_bytes());
+        bytes[28..32].copy_from_slice(&17i32.to_ne_bytes());
+        let evidence = auditProcess(&NSData::with_bytes(&bytes)).unwrap();
+        assert_eq!((evidence.processId, evidence.processVersion), (42, 17));
+        assert!(!format!("{evidence:?}").contains("42"));
+        bytes[20..24].copy_from_slice(&(-1i32).to_ne_bytes());
+        assert!(auditProcess(&NSData::with_bytes(&bytes)).is_err());
+    }
+}

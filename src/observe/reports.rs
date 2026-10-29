@@ -26,6 +26,36 @@ impl macosReportFrequency {
         }
     }
 }
+/// PID/version evidence extracted by native libbsm accessors; not a retained process handle.
+#[derive(Clone, PartialEq, Eq)]
+pub struct macosAuditProcess {
+    pub processId: u32,
+    /// Raw native PID version, not start time, executable identity or a global identifier.
+    pub processVersion: i32,
+}
+impl fmt::Debug for macosAuditProcess {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output
+            .debug_struct("macosAuditProcess")
+            .finish_non_exhaustive()
+    }
+}
+/// Responsible app and creating process may differ for connections opened by system brokers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct macosFlowProcesses {
+    pub sourceApp: Option<macosAuditProcess>,
+    pub sourceProcess: Option<macosAuditProcess>,
+}
+/// Read native flow audit evidence during a provider callback, without retaining tokens/flow.
+/// Missing properties/tokens remain None; malformed native data fails. No authorization,
+/// live-process/executable validation or automatic accounting/report-wire join is performed.
+#[cfg(target_os = "macos")]
+pub fn getMacosFlowProcesses(
+    flow: &objc2_network_extension::NEFilterFlow,
+) -> io::Result<macosFlowProcesses> {
+    crate::platform::macos::reports::flowProcesses(flow)
+}
+
 /// Native codes and optional evidence; no inferred PID, process lifetime or payload.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -225,5 +255,23 @@ mod checks {
         for private in ["private-flow", "private-app", "192.0.2.1", "443"] {
             assert!(!output.contains(private));
         }
+    }
+}
+
+#[cfg(test)]
+mod processEvidenceChecks {
+    use super::*;
+    #[test]
+    fn processRolesRemainDistinctAndDebugIsPrivate() {
+        let evidence = macosFlowProcesses {
+            sourceApp: Some(macosAuditProcess {
+                processId: 456789,
+                processVersion: 112233,
+            }),
+            sourceProcess: None,
+        };
+        assert_ne!(evidence.sourceApp, evidence.sourceProcess);
+        let formatted = format!("{evidence:?}");
+        assert!(!formatted.contains("456789") && !formatted.contains("112233"));
     }
 }
