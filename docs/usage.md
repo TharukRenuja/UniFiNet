@@ -381,7 +381,7 @@ The Linux proof runs only in a fresh user/network namespace and checks its own I
 
 ## Packet metadata
 
-Enable `packetInfo` and call `observe::packet::decodePacket(packetFormat, bytes)`. Select the actual `packetFormat::ethernet`, `rawIp`, or `linuxSll` (cooked v1) layout. Native capture DLT values and savefile LINKTYPE values are different namespaces: do not blindly cast either into a layout. Cooked v2, native loopback headers and other layouts need a separate adapter; no automatic guessing is performed.
+Enable `packetInfo` and call `observe::packet::decodePacket(packetFormat, bytes)`. Select the actual `packetFormat::ethernet`, `rawIp`, `linuxSll` (cooked v1), `linuxSll2`, or `ppp` layout. Native capture DLT values and savefile LINKTYPE values are different namespaces: do not blindly cast either into a layout. Native loopback headers and other layouts need a separate adapter; no automatic guessing is performed.
 
 The result contains source/destination IPs, final parsed IP protocol, optional TCP/UDP ports, and a fragmentation flag. No payload, MAC address, hostname, process identity, local/remote direction or traffic history is returned. IPs and ports remain sensitive metadata. IPv6 scope/interface identity is not encoded in these packet addresses; retain capture-interface context separately. This is packet evidence, not an established connection or authenticated remote identity.
 
@@ -1925,3 +1925,12 @@ Sources: [Apple source app audit token](https://developer.apple.com/documentatio
 Call `reports.enableProcessEvidence()` on the Arc returned by the provider controller's openReports/openPeriodicReports before receiving the flows you want to inspect. This one-way opt-in affects future callback reads only; previously queued or already in-flight reports can lack evidence. Each report now has optional processes with separate sourceApp/sourceProcess PID/version evidence. Missing native flow/tokens/selectors remain unknown roles; malformed audit data drops the whole report and increments droppedReports. The existing common macosReports readout and signed report-page transport retain these fields without a long-lived flow-ID cache or normalization into Linux start-time identities.
 
 Pages containing a processes value automatically encode UNFR version2, adding17 bytes per record with explicit optional-role tags and signed raw PID versions. New decoders accept version1 and version2. Reports with processes:None still encode byte-compatible version1. Old clients reject version2, so update every report consumer before enabling capture; there is no negotiation or silent evidence stripping. Mixed legacy/attributed records are supported. Maximum full page size grows from824096 to828448 bytes; unknown versions, zero/out-of-range present PIDs and nonzero absent-role padding fail parsing. Raw token bytes never enter the queue or wire. Native count/loss uncertainty, grant checks and endpoint/signature requirements remain unchanged.
+
+
+## PPP packet metadata
+
+With packetInfo, `decodePacket(packetFormat::ppp, bytes)` decodes the libpcap PPP record layout: optional ff03 address/control bytes, followed by the one- or two-byte protocol field and IP packet. IPv4 protocol0021 and IPv6 protocol0057 share the existing strict IP/transport decoder; compressed21/57 are accepted. Unknown/control/authentication protocols remain Unsupported, truncated headers and mismatched IP versions fail, and no payload is retained. This adds a packetFormat variant: downstream exhaustive matches must handle ppp.
+
+The capture adapter maps native DLT_PPP9 to this same header decoder before decodeIpSnapshot, retaining explicit incompletePayload when only payload bytes are missing. Other PPP-specific link types such as PPP_HDLC50, PPP_ETHER51 and PPP_PPPD166 are distinct and remain unsupported. Do not pass serial flag/stuffed streams or assume any FCS/checksum validation, decompression, negotiated link state or reassembly. This inspects capture bytes; it does not implement PPP/VPN connection management.
+
+Format sources: [libpcap PPP layout](https://www.tcpdump.org/linktypes/LINKTYPE_PPP.html), [RFC1661 encapsulation and protocol compression](https://www.rfc-editor.org/rfc/rfc1661.html), [RFC1662 framing](https://www.rfc-editor.org/rfc/rfc1662.html), and [RFC5072 IPv6 over PPP](https://www.rfc-editor.org/rfc/rfc5072.html).

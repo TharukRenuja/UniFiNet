@@ -178,7 +178,7 @@ impl session {
 }
 
 #[cfg(feature = "packetInfo")]
-use crate::observe::packet::{cooked2Payload, cookedPayload, etherPayload};
+use crate::observe::packet::{cooked2Payload, cookedPayload, etherPayload, pppPayload};
 
 #[cfg(feature = "packetInfo")]
 pub(crate) fn decodeMetadata(
@@ -192,6 +192,7 @@ pub(crate) fn decodeMetadata(
                 etherparse::Ethernet2Slice::from_slice_without_fcs(bytes).map_err(invalid)?;
             etherPayload(link.ether_type().0, link.payload_slice())?
         }
+        9 => pppPayload(bytes)?,
         12 => bytes, // Native DLT_RAW is 12 on supported hosts; savefile LINKTYPE_RAW is 101.
         228 => etherPayload(0x0800, bytes)?,
         229 => etherPayload(0x86dd, bytes)?,
@@ -265,6 +266,14 @@ mod checks {
             };
             builder.write(&mut ip, &[42; 100]).unwrap();
             let expected = decodeMetadata(12, &ip).unwrap();
+            for header in [vec![0,if ipv6 {0x57} else {0x21}],vec![0xff,0x03,if ipv6 {0x57} else {0x21}]] {
+                let mut ppp=header.clone();ppp.extend(&ip);
+                assert_eq!(decodeMetadata(9,&ppp).unwrap(),expected);
+                let headers=if ipv6 {48} else {28};
+                let partial=decodeMetadata(9,&ppp[..header.len()+headers]).unwrap();
+                assert!(partial.incompletePayload);
+                assert_eq!(partial.metadata,expected.metadata);
+            }
             assert_eq!(expected.metadata.destinationPort, Some(456));
             let protocol = if ipv6 { 0x86ddu16 } else { 0x0800u16 };
             let mut ethernet = vec![0; 12];

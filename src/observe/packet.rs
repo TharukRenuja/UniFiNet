@@ -10,6 +10,8 @@ pub enum packetFormat {
     rawIp,
     linuxSll,
     linuxSll2,
+    /// Libpcap PPP layout, with optional ff03 address/control and compressed protocol field.
+    ppp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +25,7 @@ pub struct packetMetadata {
     pub fragmented: bool,
 }
 
-/// Decodes explicitly selected Ethernet, raw IP or Linux cooked v1/v2 byte layouts.
+/// Decodes explicitly selected Ethernet, raw IP, PPP or Linux cooked v1/v2 byte layouts.
 /// Requires complete declared IP/transport lengths; no checksum validation or reassembly.
 /// Unsupported links/non-IP records are errors, including native loopback headers.
 pub fn decodePacket(format: packetFormat, data: &[u8]) -> io::Result<packetMetadata> {
@@ -38,6 +40,7 @@ pub fn decodePacket(format: packetFormat, data: &[u8]) -> io::Result<packetMetad
         packetFormat::linuxSll => SlicedPacket::from_linux_sll(data),
         packetFormat::rawIp => SlicedPacket::from_ip(data),
         packetFormat::linuxSll2 => SlicedPacket::from_ip(cooked2Payload(data)?),
+        packetFormat::ppp => SlicedPacket::from_ip(pppPayload(data)?),
     }
     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let net = parsed.net.as_ref().ok_or_else(|| {
@@ -495,6 +498,98 @@ mod cooked2Checks {
             assert!(decodePacket(packetFormat::linuxSll2, &invalid).is_err());
             bytes[20] ^= 0x20;
             assert!(decodePacket(packetFormat::linuxSll2, &bytes).is_err());
+        }
+    }
+}
+
+/// Capture PPP excludes serial flags/stuffing; no negotiation, decompression or FCS validation.
+pub(crate) fn pppPayload(mut bytes: &[u8]) -> io::Result<&[u8]> {
+    if bytes.starts_with(&[0xff, 0x03]) {
+        bytes = &bytes[2..];
+    }
+    let first = *bytes.first().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "Truncated PPP protocol field")
+    })?;
+    let (protocol, length) = if first & 1 != 0 {
+        (u16::from(first), 1)
+    } else {
+        let second = *bytes.get(1).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "Truncated PPP protocol field")
+        })?;
+        (u16::from_be_bytes([first, second]), 2)
+    };
+    let kind = match protocol {
+        0x21 => 0x0800,
+        0x57 => 0x86dd,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "PPP protocol is not supported IP",
+            ));
+        }
+    };
+    etherPayload(kind, &bytes[length..])
+}
+
+#[cfg(test)]
+mod pppChecks {
+    use super::*;
+    #[test]
+    fn capturePppVariantsShareIpValidationAndSnapshotBounds() {
+        for ipv6 in [false, true] {
+            let mut ip = Vec::new();
+            let builder = if ipv6 {
+                etherparse::PacketBuilder::ipv6([1; 16], [2; 16], 64).udp(123, 456)
+            } else {
+                etherparse::PacketBuilder::ipv4([1, 2, 3, 4], [5, 6, 7, 8], 64).udp(123, 456)
+            };
+            builder.write(&mut ip, b"private-payload").unwrap();
+            let expected = decodePacket(packetFormat::rawIp, &ip).unwrap();
+            for framed in [false, true] {
+                for compressed in [false, true] {
+                    let mut bytes = if framed { vec![0xff, 0x03] } else { Vec::new() };
+                    if !compressed {
+                        bytes.push(0);
+                    }
+                    bytes.push(if ipv6 { 0x57 } else { 0x21 });
+                    let headerLength = bytes.len();
+                    bytes.extend(&ip);
+                    assert_eq!(decodePacket(packetFormat::ppp, &bytes).unwrap(), expected);
+                    for end in 0..bytes.len() {
+                        assert!(decodePacket(packetFormat::ppp, &bytes[..end]).is_err());
+                    }
+                    let ipHeaders = if ipv6 { 48 } else { 28 };
+                    let partial =
+                        decodeIpSnapshot(pppPayload(&bytes[..headerLength + ipHeaders]).unwrap())
+                            .unwrap();
+                    assert!(partial.incompletePayload);
+                    assert_eq!(partial.metadata, expected);
+                    let mut wrong = bytes.clone();
+                    wrong[headerLength] = if ipv6 { 0x45 } else { 0x60 };
+                    assert_eq!(
+                        decodePacket(packetFormat::ppp, &wrong).unwrap_err().kind(),
+                        io::ErrorKind::InvalidData
+                    );
+                }
+            }
+        }
+        for bytes in [
+            &[0xc0, 0x21][..],
+            &[0x80, 0x21],
+            &[0x00, 0x20],
+            &[0x7e, 0xff, 0x03],
+            &[0xff, 0x02, 0, 0x21],
+        ] {
+            assert_eq!(
+                pppPayload(bytes).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
+        for bytes in [&[][..], &[0], &[0xff, 0x03], &[0xff, 0x03, 0]] {
+            assert_eq!(
+                pppPayload(bytes).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
         }
     }
 }

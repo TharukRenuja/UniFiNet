@@ -34,3 +34,5 @@ The default build has no normal external dependencies. Optional Linux firewall s
 These helpers do not prescribe a service installer, global user roles, product storage retention or approval UI. Keep native permissions, resource cleanup and validation intact when selecting features. Moving service deployment to consumer guidance does not waive qualification of native code shipped by the SDK.
 
 macosFilter report compatibility: process capture is explicitly enabled per subscription with enableProcessEvidence. Pages with that evidence use UNFR version2; updated decoders read versions1/2, old peers reject2. Default records retain version1 encoding. The maximum supported page is now828448 bytes. The new optional processes field is on the existing non-exhaustive report model. Update native report consumers before opting in.
+
+packetInfo adds packetFormat::ppp for libpcap PPP bytes; existing exhaustive matches need the new variant. No dependency/default-feature changes. PPP control/authentication/compression and other PPP link types are not added by this parser.
