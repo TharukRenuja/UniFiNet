@@ -15,7 +15,7 @@ mod unix {
     use super::*;
     use std::{
         fs,
-        os::unix::{ffi::OsStringExt, fs::DirBuilderExt},
+        os::unix::fs::DirBuilderExt,
         path::PathBuf,
     };
     use unifinet::protocols::local::UnixListener;
@@ -37,8 +37,14 @@ mod unix {
             Self(path)
         }
         fn endpoint(&self) -> PathBuf {
-            self.0
-                .join(std::ffi::OsString::from_vec(b"endpoint-\xff".to_vec()))
+            // Linux accepts arbitrary filename bytes; APFS rejects invalid UTF-8.
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::ffi::OsStringExt;
+                self.0.join(std::ffi::OsString::from_vec(b"endpoint-\xff".to_vec()))
+            }
+            #[cfg(not(target_os = "linux"))]
+            self.0.join("endpoint")
         }
     }
     impl Drop for fixtureDirectory {
