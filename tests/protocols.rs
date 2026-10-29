@@ -16,6 +16,7 @@ fn acceptBounded(listener: TcpListener) -> TcpStream {
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(deadline())).unwrap();
                 stream.set_write_timeout(Some(deadline())).unwrap();
                 return stream;
