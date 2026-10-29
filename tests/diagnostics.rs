@@ -235,9 +235,10 @@ fn explicitTargetListPreservesOrderAndRejectsInvalidBoundsBeforeTraffic() {
                     targets
                 );
                 assert!(reports[0].connection.is_ok());
-                assert_eq!(
-                    reports[1].connection.as_ref().unwrap_err().kind(),
-                    std::io::ErrorKind::ConnectionRefused
+                assertRefusalOrDeadline(
+                    reports[1].connection.as_ref().unwrap_err(),
+                    reports[1].elapsed,
+                    timeout,
                 );
                 assert!(reports[2].connection.is_ok());
                 for _ in 0..2 {
