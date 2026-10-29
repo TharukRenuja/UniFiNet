@@ -91,3 +91,93 @@ mod checks {
         assert_eq!(nested[2].value(), 65536u32.to_ne_bytes());
     }
 }
+
+fn fairMessage(request: crate::control::queues::fairQueueRequest) -> TcMessage {
+    let mut options = Vec::new();
+    for (kind, value) in [
+        (1, request.targetMicros),
+        (2, request.packetLimit),
+        (3, request.intervalMicros),
+        (4, u32::from(request.ecn)),
+        (9, request.memoryLimitBytes),
+    ] {
+        options.extend(attribute(kind, &value.to_ne_bytes()));
+    }
+    let mut message = TcMessage::default();
+    message.header.index = request.interfaceIndex as i32;
+    message.header.handle = request.handle.into();
+    message.header.parent = u32::MAX.into();
+    message
+        .attributes
+        .push(TcAttribute::Kind("fq_codel".into()));
+    message
+        .attributes
+        .push(TcAttribute::Other(DefaultNla::new(2, options)));
+    message
+}
+pub(crate) fn createFair(
+    deadline: Instant,
+    request: crate::control::queues::fairQueueRequest,
+) -> io::Result<()> {
+    super::configure::applyMessage(
+        deadline,
+        RouteNetlinkMessage::NewQueueDiscipline(fairMessage(request)),
+        NLM_F_CREATE | NLM_F_EXCL,
+    )
+}
+pub(crate) fn removeFair(deadline: Instant, index: u32, handle: u32) -> io::Result<()> {
+    let mut message = TcMessage::default();
+    message.header.index = index as i32;
+    message.header.handle = handle.into();
+    message.header.parent = u32::MAX.into();
+    message
+        .attributes
+        .push(TcAttribute::Kind("fq_codel".into()));
+    super::configure::applyMessage(
+        deadline,
+        RouteNetlinkMessage::DelQueueDiscipline(message),
+        0,
+    )
+}
+
+#[cfg(test)]
+mod fairChecks {
+    use super::*;
+    use netlink_packet_core::{Emitable, NlasIterator};
+    #[test]
+    fn fairQueueNativeOptionsKeepUnits() {
+        let message = fairMessage(crate::control::queues::fairQueueRequest {
+            interfaceIndex: 7,
+            handle: 0x12340000,
+            packetLimit: 1024,
+            memoryLimitBytes: 1048576,
+            targetMicros: 5000,
+            intervalMicros: 100000,
+            ecn: true,
+        });
+        let mut bytes = vec![0; message.buffer_len()];
+        message.emit(&mut bytes);
+        assert_eq!(i32::from_ne_bytes(bytes[4..8].try_into().unwrap()), 7);
+        assert_eq!(
+            u32::from_ne_bytes(bytes[8..12].try_into().unwrap()),
+            0x12340000
+        );
+        let attributes = NlasIterator::new(&bytes[20..])
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+        assert_eq!(attributes[0].value(), b"fq_codel\0");
+        let values = NlasIterator::new(attributes[1].value())
+            .map(|value| {
+                let value = value.unwrap();
+                (
+                    value.kind(),
+                    u32::from_ne_bytes(value.value().try_into().unwrap()),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            values,
+            [(1, 5000), (2, 1024), (3, 100000), (4, 1), (9, 1048576)]
+        );
+    }
+}

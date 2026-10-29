@@ -183,6 +183,35 @@ fn isolatedShaping() {
             .iter()
             .any(|r| r.interfaceIndex == index && r.nativeHandle == request.handle)
     );
+    use unifinet::control::queues::{createFairQueue, fairQueueRequest, removeFairQueue};
+    let fair = fairQueueRequest {
+        interfaceIndex: index,
+        handle: request.handle,
+        packetLimit: 1024,
+        memoryLimitBytes: 1048576,
+        targetMicros: 5000,
+        intervalMicros: 100000,
+        ecn: true,
+    };
+    createFairQueue(timeout, fair).unwrap();
+    assert!(
+        listQueueDisciplines(timeout, 16384)
+            .unwrap()
+            .records
+            .iter()
+            .any(|row| row.interfaceIndex == index
+                && row.nativeHandle == fair.handle
+                && row.nativeKind.as_deref() == Some("fq_codel"))
+    );
+    assert!(createFairQueue(timeout, fair).is_err());
+    removeFairQueue(timeout, index, fair.handle).unwrap();
+    assert!(
+        !listQueueDisciplines(timeout, 16384)
+            .unwrap()
+            .records
+            .iter()
+            .any(|row| row.interfaceIndex == index && row.nativeHandle == fair.handle)
+    );
     assert!(
         Command::new("ip")
             .args(["link", "del", "ufshape"])

@@ -206,3 +206,137 @@ fn pipeDeadline(timeout: Duration, pipeId: u16) -> io::Result<Instant> {
         )
     })
 }
+
+/// Explicit Linux fq_codel configuration. Time values use native microseconds.
+#[derive(Clone, Copy, Debug)]
+pub struct fairQueueRequest {
+    pub interfaceIndex: u32,
+    pub handle: u32,
+    pub packetLimit: u32,
+    pub memoryLimitBytes: u32,
+    pub targetMicros: u32,
+    pub intervalMicros: u32,
+    pub ecn: bool,
+}
+/// Create a persistent root fq_codel with CREATE|EXCL, without replacing explicit roots.
+/// This controls queueing delay/fairness, not bandwidth. ACK is not performance evidence.
+/// Caller owns interface lifecycle and explicit cleanup; no rollback, retry or elevation.
+pub fn createFairQueue(timeout: Duration, request: fairQueueRequest) -> io::Result<()> {
+    let deadline = fairQueueDeadline(timeout, request.interfaceIndex, request.handle)?;
+    if request.packetLimit == 0
+        || request.memoryLimitBytes == 0
+        || request.targetMicros == 0
+        || request.intervalMicros < request.targetMicros
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid fair queue limits",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::queueChanges::createFair(deadline, request)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "fq_codel provider unavailable",
+        ))
+    }
+}
+/// Explicit removal by native interface/handle/kind; not an exclusive lifetime token.
+/// Privileged replacement or interface/handle reuse requires external synchronization.
+pub fn removeFairQueue(timeout: Duration, interfaceIndex: u32, handle: u32) -> io::Result<()> {
+    let deadline = fairQueueDeadline(timeout, interfaceIndex, handle)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::queueChanges::removeFair(deadline, interfaceIndex, handle)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "fq_codel provider unavailable",
+        ))
+    }
+}
+fn fairQueueDeadline(timeout: Duration, interfaceIndex: u32, handle: u32) -> io::Result<Instant> {
+    if timeout.is_zero()
+        || interfaceIndex == 0
+        || interfaceIndex > i32::MAX as u32
+        || handle == 0
+        || handle & 0xffff != 0
+        || handle >= 0xffff0000
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid fair queue target or deadline",
+        ));
+    }
+    Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid fair queue deadline"))
+}
+
+#[cfg(test)]
+mod fairChecks {
+    use super::*;
+    #[test]
+    fn invalidFairRequestsNeverSubmit() {
+        let request = fairQueueRequest {
+            interfaceIndex: 1,
+            handle: 0x10000,
+            packetLimit: 1024,
+            memoryLimitBytes: 1_048_576,
+            targetMicros: 5000,
+            intervalMicros: 100000,
+            ecn: true,
+        };
+        for invalid in [
+            fairQueueRequest {
+                packetLimit: 0,
+                ..request
+            },
+            fairQueueRequest {
+                memoryLimitBytes: 0,
+                ..request
+            },
+            fairQueueRequest {
+                targetMicros: 0,
+                ..request
+            },
+            fairQueueRequest {
+                intervalMicros: 1,
+                ..request
+            },
+            fairQueueRequest {
+                interfaceIndex: 0,
+                ..request
+            },
+            fairQueueRequest {
+                handle: 1,
+                ..request
+            },
+        ] {
+            assert_eq!(
+                createFairQueue(Duration::from_secs(1), invalid)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        for timeout in [Duration::ZERO, Duration::MAX] {
+            assert_eq!(
+                createFairQueue(timeout, request).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                removeFairQueue(timeout, 1, 0x10000).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
+}
