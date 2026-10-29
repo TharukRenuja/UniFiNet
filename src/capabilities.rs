@@ -10,6 +10,7 @@ pub enum controlOperation {
     applicationPathBlock,
     interfaceTokenBucket,
     interfaceFairQueue,
+    interfaceFifoQueue,
     socketFlowShape,
     packetDevice,
     /// Guarded lease receiver; compiled support does not supply durable authority.
@@ -97,7 +98,7 @@ pub fn getCompiledCapability(operation: controlOperation) -> compiledCapability 
             windows,
             nativeScope::windowsPathIdentity,
         ),
-        interfaceTokenBucket | interfaceFairQueue => (
+        interfaceTokenBucket | interfaceFairQueue | interfaceFifoQueue => (
             cfg!(feature = "queueControl"),
             linux,
             nativeScope::interfaceEgress,
@@ -508,6 +509,10 @@ mod addedOperationChecks {
         assert_eq!(
             fair,
             getCompiledCapability(controlOperation::interfaceTokenBucket)
+        );
+        assert_eq!(
+            fair,
+            getCompiledCapability(controlOperation::interfaceFifoQueue)
         );
         assert_eq!(
             getCompiledInspection(inspectionOperation::processImageReference),

@@ -1989,3 +1989,11 @@ With packetInfo, decodePacket(packetFormat::pppoe, bytes) accepts a PPPoE sessio
 This is a pure byte parser: no discovery, authentication, session management, native capture layout auto-detection, checksum validation or reassembly. Existing Ethernet decoding is unchanged. Native capture records with DLT_PPP_ETHER (51) use the same PPPoE validation and permit a truncated captured payload only when complete transport headers remain; incompletePayload stays explicit. An IP length exceeding the enclosing PPPoE payload is rejected even for truncated snapshots. Exhaustive packetFormat matches must handle the new pppoe variant. Header rules follow [RFC 2516](https://www.rfc-editor.org/rfc/rfc2516), sections 4, 6 and 7.
 
 See [transfer recovery](transfers.md) for SFTP absolute-offset reconnect/resume and FTPS restart guidance.
+
+## Explicit FIFO queue control
+
+queueControl exposes fifoQueueRequest, fifoQueueKind::{packets,bytes}, createFifoQueue and removeFifoQueue. Linux maps these to pfifo/bfifo root disciplines through rtnetlink; other platforms return Unsupported after input validation. The limit is a native u32 in the chosen unit; zero explicitly requests a zero-length queue. These are tail-drop backlog queues, without a bandwidth cap or flow fairness. Native byte accounting includes link headers.
+
+Creation uses CREATE|EXCL with an explicit nonzero major handle; it may replace an implicit handle-zero default but refuses an existing explicit root. Removal matches interface index, handle and native FIFO kind. Privileged replacement and index/handle reuse still require caller synchronization. Configuration persists until removed; no automatic rollback or cleanup is supplied, and a late timeout is not proof of no mutation. Capability discovery adds controlOperation::interfaceFifoQueue; exhaustive matches must be updated.
+
+Native layout and units follow Linux tc_fifo_qopt and the [iproute2 FIFO manual](https://man7.org/linux/man-pages/man8/tc-pfifo.8.html). The isolated queue runner verifies both kinds' create/readback, duplicate refusal, mismatched-kind refusal and cleanup. It does not measure FIFO drops, ordering under contention or a rate limit.

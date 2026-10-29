@@ -222,7 +222,7 @@ pub struct fairQueueRequest {
 /// This controls queueing delay/fairness, not bandwidth. ACK is not performance evidence.
 /// Caller owns interface lifecycle and explicit cleanup; no rollback, retry or elevation.
 pub fn createFairQueue(timeout: Duration, request: fairQueueRequest) -> io::Result<()> {
-    let deadline = fairQueueDeadline(timeout, request.interfaceIndex, request.handle)?;
+    let deadline = queueDeadline(timeout, request.interfaceIndex, request.handle)?;
     if request.packetLimit == 0
         || request.memoryLimitBytes == 0
         || request.targetMicros == 0
@@ -249,7 +249,7 @@ pub fn createFairQueue(timeout: Duration, request: fairQueueRequest) -> io::Resu
 /// Explicit removal by native interface/handle/kind; not an exclusive lifetime token.
 /// Privileged replacement or interface/handle reuse requires external synchronization.
 pub fn removeFairQueue(timeout: Duration, interfaceIndex: u32, handle: u32) -> io::Result<()> {
-    let deadline = fairQueueDeadline(timeout, interfaceIndex, handle)?;
+    let deadline = queueDeadline(timeout, interfaceIndex, handle)?;
     #[cfg(target_os = "linux")]
     {
         crate::platform::linux::queueChanges::removeFair(deadline, interfaceIndex, handle)
@@ -263,7 +263,7 @@ pub fn removeFairQueue(timeout: Duration, interfaceIndex: u32, handle: u32) -> i
         ))
     }
 }
-fn fairQueueDeadline(timeout: Duration, interfaceIndex: u32, handle: u32) -> io::Result<Instant> {
+fn queueDeadline(timeout: Duration, interfaceIndex: u32, handle: u32) -> io::Result<Instant> {
     if timeout.is_zero()
         || interfaceIndex == 0
         || interfaceIndex > i32::MAX as u32
@@ -273,12 +273,12 @@ fn fairQueueDeadline(timeout: Duration, interfaceIndex: u32, handle: u32) -> io:
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Invalid fair queue target or deadline",
+            "Invalid queue target or deadline",
         ));
     }
     Instant::now()
         .checked_add(timeout)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid fair queue deadline"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid queue deadline"))
 }
 
 #[cfg(test)]
@@ -337,6 +337,97 @@ mod fairChecks {
                 removeFairQueue(timeout, 1, 0x10000).unwrap_err().kind(),
                 io::ErrorKind::InvalidInput
             );
+        }
+    }
+}
+
+/// Linux FIFO accounting unit; both variants use native tail-drop behavior.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum fifoQueueKind {
+    packets,
+    bytes,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct fifoQueueRequest {
+    pub interfaceIndex: u32,
+    pub handle: u32,
+    pub kind: fifoQueueKind,
+    /// Native u32 limit in the selected unit. Zero explicitly requests a zero-length queue.
+    pub limit: u32,
+}
+/// Creates a persistent Linux root pfifo/bfifo with CREATE|EXCL. No rate shaping.
+/// Can replace an implicit handle-zero default; explicit roots are not replaced.
+/// Requires caller-owned interface lifecycle and explicit removal. Native errors propagate;
+/// a late error/timeout does not prove the submitted operation was unapplied.
+pub fn createFifoQueue(timeout: Duration, request: fifoQueueRequest) -> io::Result<()> {
+    let deadline = queueDeadline(timeout, request.interfaceIndex, request.handle)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::queueChanges::createFifo(deadline, request)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "FIFO provider unavailable",
+        ))
+    }
+}
+/// Removes only the matching native interface/handle/kind. Index/handle reuse or privileged
+/// replacement still requires consumer synchronization; this is not a lifetime token.
+pub fn removeFifoQueue(
+    timeout: Duration,
+    interfaceIndex: u32,
+    handle: u32,
+    kind: fifoQueueKind,
+) -> io::Result<()> {
+    let deadline = queueDeadline(timeout, interfaceIndex, handle)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::queueChanges::removeFifo(deadline, interfaceIndex, handle, kind)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (deadline, kind);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "FIFO provider unavailable",
+        ))
+    }
+}
+#[cfg(test)]
+mod fifoChecks {
+    use super::*;
+    #[test]
+    fn invalidFifoTargetsNeverSubmit() {
+        for (timeout, index, handle) in [
+            (Duration::ZERO, 1, 0x10000),
+            (Duration::MAX, 1, 0x10000),
+            (Duration::from_secs(1), 0, 0x10000),
+            (Duration::from_secs(1), u32::MAX, 0x10000),
+            (Duration::from_secs(1), 1, 0),
+            (Duration::from_secs(1), 1, 1),
+            (Duration::from_secs(1), 1, 0xffff0000),
+        ] {
+            for kind in [fifoQueueKind::packets, fifoQueueKind::bytes] {
+                let request = fifoQueueRequest {
+                    interfaceIndex: index,
+                    handle,
+                    kind,
+                    limit: 0,
+                };
+                assert_eq!(
+                    createFifoQueue(timeout, request).unwrap_err().kind(),
+                    io::ErrorKind::InvalidInput
+                );
+                assert_eq!(
+                    removeFifoQueue(timeout, index, handle, kind)
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
         }
     }
 }

@@ -181,3 +181,102 @@ mod fairChecks {
         );
     }
 }
+
+fn fifoMessage(index: u32, handle: u32, kind: crate::control::queues::fifoQueueKind) -> TcMessage {
+    use crate::control::queues::fifoQueueKind;
+    let mut message = TcMessage::default();
+    message.header.index = index as i32;
+    message.header.handle = handle.into();
+    message.header.parent = u32::MAX.into();
+    message.attributes.push(TcAttribute::Kind(
+        match kind {
+            fifoQueueKind::packets => "pfifo",
+            fifoQueueKind::bytes => "bfifo",
+        }
+        .into(),
+    ));
+    message
+}
+fn fifoCreateMessage(request: crate::control::queues::fifoQueueRequest) -> TcMessage {
+    let mut message = fifoMessage(request.interfaceIndex, request.handle, request.kind);
+    // TCA_OPTIONS is a flat tc_fifo_qopt, not nested attributes.
+    message.attributes.push(TcAttribute::Other(DefaultNla::new(
+        2,
+        request.limit.to_ne_bytes().to_vec(),
+    )));
+    message
+}
+pub(crate) fn createFifo(
+    deadline: Instant,
+    request: crate::control::queues::fifoQueueRequest,
+) -> io::Result<()> {
+    super::configure::applyMessage(
+        deadline,
+        RouteNetlinkMessage::NewQueueDiscipline(fifoCreateMessage(request)),
+        NLM_F_CREATE | NLM_F_EXCL,
+    )
+}
+pub(crate) fn removeFifo(
+    deadline: Instant,
+    index: u32,
+    handle: u32,
+    kind: crate::control::queues::fifoQueueKind,
+) -> io::Result<()> {
+    super::configure::applyMessage(
+        deadline,
+        RouteNetlinkMessage::DelQueueDiscipline(fifoMessage(index, handle, kind)),
+        0,
+    )
+}
+#[cfg(test)]
+mod fifoChecks {
+    use super::*;
+    use crate::control::queues::fifoQueueKind;
+    use netlink_packet_core::{Emitable, NlasIterator};
+    #[test]
+    fn fifoLimitUsesFlatNativeU32ForBothUnits() {
+        for kind in [fifoQueueKind::packets, fifoQueueKind::bytes] {
+            for limit in [0, 64, u32::MAX] {
+                let message = fifoCreateMessage(crate::control::queues::fifoQueueRequest {
+                    interfaceIndex: 7,
+                    handle: 0x12340000,
+                    kind,
+                    limit,
+                });
+                let mut bytes = vec![0; message.buffer_len()];
+                message.emit(&mut bytes);
+                let attributes = NlasIterator::new(&bytes[20..])
+                    .map(Result::unwrap)
+                    .collect::<Vec<_>>();
+                assert_eq!(attributes.len(), 2);
+                assert_eq!(attributes[1].kind(), 2);
+                assert_eq!(attributes[1].value(), limit.to_ne_bytes());
+            }
+        }
+    }
+    #[test]
+    fn fifoDeletionAlwaysCarriesKindAndRootIdentity() {
+        for (kind, expected) in [
+            (fifoQueueKind::packets, b"pfifo\0"),
+            (fifoQueueKind::bytes, b"bfifo\0"),
+        ] {
+            let message = fifoMessage(7, 0x12340000, kind);
+            let mut bytes = vec![0; message.buffer_len()];
+            message.emit(&mut bytes);
+            assert_eq!(i32::from_ne_bytes(bytes[4..8].try_into().unwrap()), 7);
+            assert_eq!(
+                u32::from_ne_bytes(bytes[8..12].try_into().unwrap()),
+                0x12340000
+            );
+            assert_eq!(
+                u32::from_ne_bytes(bytes[12..16].try_into().unwrap()),
+                u32::MAX
+            );
+            let attributes = NlasIterator::new(&bytes[20..])
+                .map(Result::unwrap)
+                .collect::<Vec<_>>();
+            assert_eq!(attributes.len(), 1);
+            assert_eq!(attributes[0].value(), expected);
+        }
+    }
+}

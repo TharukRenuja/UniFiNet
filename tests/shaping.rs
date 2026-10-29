@@ -214,6 +214,22 @@ fn isolatedShaping() {
             .iter()
             .any(|row| row.interfaceIndex == index && row.nativeHandle == fair.handle)
     );
+    use unifinet::control::queues::{createFifoQueue, fifoQueueKind, fifoQueueRequest, removeFifoQueue};
+    for (kind, other, nativeKind, limit) in [
+        (fifoQueueKind::packets, fifoQueueKind::bytes, "pfifo", 64),
+        (fifoQueueKind::bytes, fifoQueueKind::packets, "bfifo", 65536),
+    ] {
+        let fifo = fifoQueueRequest { interfaceIndex: index, handle: request.handle, kind, limit };
+        createFifoQueue(timeout, fifo).unwrap();
+        assert!(createFifoQueue(timeout, fifo).is_err());
+        assert!(removeFifoQueue(timeout, index, fifo.handle, other).is_err());
+        assert!(removeFairQueue(timeout, index, fifo.handle).is_err());
+        assert!(listQueueDisciplines(timeout, 16384).unwrap().records.iter().any(|row|
+            row.interfaceIndex == index && row.nativeHandle == fifo.handle && row.nativeKind.as_deref() == Some(nativeKind)));
+        removeFifoQueue(timeout, index, fifo.handle, kind).unwrap();
+        assert!(!listQueueDisciplines(timeout, 16384).unwrap().records.iter().any(|row|
+            row.interfaceIndex == index && row.nativeHandle == fifo.handle));
+    }
     assert!(
         Command::new("ip")
             .args(["link", "del", "ufshape"])
