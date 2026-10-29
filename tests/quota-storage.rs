@@ -17,9 +17,12 @@ use unifinet::{
 struct fixture(PathBuf);
 impl fixture {
     fn new() -> Self {
+        #[allow(non_upper_case_globals)]
+        static sequence: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "unifinetQuotaStore{}-{}",
+            "unifinetQuotaStore{}-{}-{}",
             std::process::id(),
+            sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
