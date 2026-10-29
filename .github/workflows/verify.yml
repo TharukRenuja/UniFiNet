@@ -1,0 +1,82 @@
+name: Verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            python: x64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            python: arm64
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            python: x64
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            python: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            python: x64
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            python: arm64
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUST_BACKTRACE: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node 24
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7, Node 24
+        with:
+          python-version: '3.13'
+          architecture: ${{ matrix.python }}
+      - name: Install Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake pkg-config nasm libelf-dev zlib1g-dev libbpf-dev libnftables-dev libpcap-dev libglib2.0-dev dbus-daemon
+      - name: Select native Rust toolchain
+        run: |
+          rustup set default-host '${{ matrix.target }}'
+          rustup toolchain install 1.97.1 --profile minimal --component clippy
+          rustup default 1.97.1
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Check verification planners
+        run: |
+          python -I tests/handoff.py
+          python -I tests/ci-checks.py
+      - name: Verify native build and selected runtime groups
+        run: python -I tests/ci.py --target '${{ matrix.target }}'
+      - name: Upload structured verification summary
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, Node 24
+        with:
+          name: verification-${{ matrix.runner }}
+          path: reports/ci-report.json
+          if-no-files-found: warn
+          retention-days: 7

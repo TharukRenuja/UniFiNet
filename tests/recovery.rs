@@ -737,7 +737,7 @@ fn revisionCustodySurvivesReopenAndRefusesResetOrWrongAuthority() {
     assert!(authority.read(&epoch, &[10; 32], binding).is_err());
     assert!(authority.read(&epoch, &key, b"other-scope").is_err());
     drop(authority);
-    let mut authority = openRevisionFile(&path).unwrap();
+    let mut authority = reopenRevisionAfterDrop(&path);
     assert_eq!(authority.read(&epoch, &key, binding).unwrap(), 8);
     authority
         .advance(8, u64::MAX, &epoch, &key, binding)
@@ -754,6 +754,24 @@ fn revisionCustodySurvivesReopenAndRefusesResetOrWrongAuthority() {
     assert!(authority.initialize(&epoch, &key, binding).is_err());
 }
 
+fn reopenRevisionAfterDrop(path: &std::path::Path) -> unifinet::control::revision::revisionFile {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match unifinet::control::revision::openRevisionFile(path) {
+            Ok(authority) => return authority,
+            // A concurrent fork can hold the CLOEXEC lock descriptor until its exec completes.
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1))
+            }
+            Err(error) => {
+                panic!("Revision custody did not become available after owner drop: {error}")
+            }
+        }
+    }
+}
 #[test]
 fn policyCommitUsesReopenedRevisionCustody() {
     use unifinet::control::revision::openRevisionFile;
@@ -778,7 +796,7 @@ fn policyCommitUsesReopenedRevisionCustody() {
     .unwrap();
     assert_eq!(state.revision(), 1);
     drop(authority);
-    let authority = openRevisionFile(&path).unwrap();
+    let authority = reopenRevisionAfterDrop(&path);
     let anchor = authority.read(&[7; 16], &[9; 32], b"authority").unwrap();
     let state = restorePolicy(
         &mut files.committed,
