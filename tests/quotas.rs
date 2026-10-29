@@ -400,8 +400,8 @@ fn isolatedQuotaReadback() {
 #[test]
 #[ignore = "Fresh mapped-user/network namespace only; encrypted reservation and native grant"]
 fn isolatedReservationCommit() {
-    use std::{cell::Cell, fs, os::unix::fs::DirBuilderExt};
-    use unifinet::control::{ledgerStorage::openLedgerFile, quotaLedger::quotaLedger, quotaRecovery::{commitQuotaReservation,recoverQuotaLedger}};
+    use std::{fs, os::unix::fs::DirBuilderExt};
+    use unifinet::control::{ledgerStorage::openLedgerFile, quotaLedger::quotaLedger, quotaRecovery::{commitQuotaReservation,recoverQuotaLedger}, revision::openRevisionFile};
     requireNamespace();
     assert_eq!(std::env::var("unifinetQuotaProof").as_deref(),Ok("isolated"));
     assert!(std::process::Command::new("ip").args(["link","set","lo","up"]).status().unwrap().success());
@@ -415,12 +415,14 @@ fn isolatedReservationCommit() {
         let endpoint = endpointBlock { address: receiver.local_addr().unwrap().ip(), port: receiver.local_addr().unwrap().port(), protocol: socketProtocol::udp };
         let root = directory(std::env::temp_dir().join(format!("unifinetReservation{}-{}",std::process::id(),receiver.local_addr().unwrap().port())));
         fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
-        for slot in ["committed","staged"] { fs::DirBuilder::new().mode(0o700).create(root.0.join(slot)).unwrap(); }
+        for slot in ["committed","staged","authority"] { fs::DirBuilder::new().mode(0o700).create(root.0.join(slot)).unwrap(); }
         let mut committed = openLedgerFile(&root.0.join("committed")).unwrap();
         let mut staged = openLedgerFile(&root.0.join("staged")).unwrap();
         let epoch = [5;16]; let key = [6;32];
         committed.replace(&quotaLedger::new(epoch,1,&[endpointQuota{endpoint:endpoint.clone(),budgetBytes:1024}]).unwrap(),&key,b"committed").unwrap();
-        let authority = Cell::new(1);
+        let mut authority = openRevisionFile(&root.0.join("authority")).unwrap();
+        authority.initialize(&epoch, &key, b"quota-authority").unwrap();
+        authority.advance(0, 1, &epoch, &key, b"quota-authority").unwrap();
         let mut controller = unifinet::control::lease::createReservedBlocker(&committed.read(&key,b"committed").unwrap()).unwrap();
         for expected in [1,2] {
             controller.quiesce().unwrap();
@@ -428,17 +430,17 @@ fn isolatedReservationCommit() {
             let mut bytes = [0;256];
             assert!(receiver.recv(&mut bytes).is_err());
             let next = commitQuotaReservation(&mut committed,&mut staged,expected,&epoch,0,512,&key,b"committed",b"staged",
-                |old,new| { assert_eq!(authority.get(),old); authority.set(new); Ok(()) },
+                |old,new| authority.advance(old, new, &epoch, &key, b"quota-authority"),
                 |lease| {
                     let encrypted = fs::read(root.0.join("committed/policy"))?;
                     let saved = quotaLedger::openSealed(&encrypted,&key,b"committed")?;
-                    assert_eq!(saved.revision(),authority.get());
+                    assert_eq!(saved.revision(),expected + 1);
                     assert_eq!(saved.rows()[0].reservedBytes(),512*expected);
                     controller.installLease(lease)
                 }).unwrap();
             sender.send_to(&[2;100],receiver.local_addr().unwrap()).unwrap();
             assert_eq!(receiver.recv(&mut bytes).unwrap(),100);
-            let recovered = recoverQuotaLedger(&committed,&staged,authority.get(),&epoch,&key,b"committed",b"staged").unwrap();
+            let recovered = recoverQuotaLedger(&committed,&staged,authority.read(&epoch,&key,b"quota-authority").unwrap(),&epoch,&key,b"committed",b"staged").unwrap();
             assert_eq!(recovered,next);
             let (_, replay) = quotaLedger::new(epoch,expected,&[endpointQuota{endpoint:endpoint.clone(),budgetBytes:1024}]).unwrap().reserve(0,512).unwrap();
             assert!(controller.installLease(&replay).is_err(),"Active lease cannot be replaced or replayed");
@@ -451,5 +453,23 @@ fn isolatedReservationCommit() {
         let (_, over) = quotaLedger::new(epoch,3,&[endpointQuota{endpoint:endpoint.clone(),budgetBytes:1024}]).unwrap().reserve(0,1).unwrap();
         assert!(controller.installLease(&over).is_err(),"Receiver must retain its depleted allowance barrier");
         drop(controller);
+        drop(committed);
+        drop(staged);
+        drop(authority);
+        let committed = openLedgerFile(&root.0.join("committed")).unwrap();
+        let staged = openLedgerFile(&root.0.join("staged")).unwrap();
+        let authority = openRevisionFile(&root.0.join("authority")).unwrap();
+        let revision = authority.read(&epoch,&key,b"quota-authority").unwrap();
+        assert_eq!(revision,3);
+        let recovered = recoverQuotaLedger(&committed,&staged,revision,&epoch,&key,b"committed",b"staged").unwrap();
+        assert_eq!(recovered.rows()[0].reservedBytes(),1024);
+        assert!(recovered.reserve(0,1).is_err());
+        let restarted = unifinet::control::lease::createReservedBlocker(&recovered).unwrap();
+        match sender.send_to(&[3;100],receiver.local_addr().unwrap()) {
+            Ok(sent) => assert_eq!(sent,100),
+            Err(error) => assert_eq!(error.kind(),std::io::ErrorKind::PermissionDenied),
+        }
+        assert!(receiver.recv(&mut [0;256]).is_err(),"Restart must deny without a new committed lease");
+        drop(restarted);
     }
 }

@@ -12,4 +12,4 @@ printf '%s\n' "$listing" | grep -Fxq "$fixture: test" || { echo 'Quota readback 
 unifinetQuotaOriginalNet=$(readlink /proc/self/ns/net)
 export unifinetQuotaOriginalNet
 export unifinetQuotaProof=isolated
-exec unshare --user --map-root-user --net "$1" "$fixture" --exact --ignored --nocapture
+exec timeout 45s unshare --user --map-root-user --net "$1" "$fixture" --exact --ignored --nocapture
