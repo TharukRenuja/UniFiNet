@@ -48,6 +48,40 @@ fn messageRequest(message: RouteNetlinkMessage, port: u32, extraFlags: u16) -> V
     packet.serialize(&mut bytes);
     bytes
 }
+fn echoedRequestMatches(echo: &[u8], sent: &[u8]) -> bool {
+    if sent.get(..16) == Some(echo) {
+        return true;
+    }
+    let Ok(packet) = NetlinkMessage::<RouteNetlinkMessage>::deserialize(sent) else {
+        return false;
+    };
+    if packet.header.flags
+        != NLM_F_REQUEST
+            | NLM_F_ACK
+            | netlink_packet_core::NLM_F_CREATE
+            | netlink_packet_core::NLM_F_EXCL
+    {
+        return false;
+    }
+    let NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRoute(route)) = packet.payload else {
+        return false;
+    };
+    if route.header.address_family != netlink_packet_route::AddressFamily::Inet6
+        || !route.attributes.iter().any(|value| {
+            matches!(
+                value,
+                netlink_packet_route::route::RouteAttribute::MultiPath(_)
+            )
+        })
+    {
+        return false;
+    }
+    // IPv6 multipath insertion clears EXCL in the echoed header after its first member.
+    let mut expected = sent[..16].to_vec();
+    expected[6..8]
+        .copy_from_slice(&(packet.header.flags & !netlink_packet_core::NLM_F_EXCL).to_ne_bytes());
+    echo == expected
+}
 fn acknowledge(bytes: &[u8], sent: &[u8], port: u32) -> io::Result<()> {
     let frame = NetlinkBuffer::new_checked(bytes).map_err(|_| invalid())?;
     let length = frame.length() as usize;
@@ -57,7 +91,7 @@ fn acknowledge(bytes: &[u8], sent: &[u8], port: u32) -> io::Result<()> {
         || frame.sequence_number() != 1
         || ![0, port].contains(&frame.port_number())
         || frame.flags() & (NLM_F_MULTIPART | NLM_F_DUMP_INTR) != 0
-        || bytes[20..36] != sent[..16]
+        || !echoedRequestMatches(&bytes[20..36], sent)
     {
         return Err(invalid());
     }
@@ -202,6 +236,45 @@ mod adminChecks {
             assert_eq!(link.header.flags.contains(LinkFlags::Up), enabled);
             assert_eq!(link.header.flags.bits() & !LinkFlags::Up.bits(), 0);
             assert!(link.attributes.is_empty());
+        }
+    }
+}
+
+#[cfg(test)]
+mod multipathAckChecks {
+    use super::*;
+    use netlink_packet_route::{
+        AddressFamily,
+        route::{RouteAttribute, RouteMessage, RouteNextHop},
+    };
+    #[test]
+    fn onlyIpv6MultipathExclusiveEchoMayClearExclusive() {
+        for ipv6 in [false, true] {
+            for multipath in [false, true] {
+                let mut route = RouteMessage::default();
+                route.header.address_family = if ipv6 {
+                    AddressFamily::Inet6
+                } else {
+                    AddressFamily::Inet
+                };
+                if multipath {
+                    route
+                        .attributes
+                        .push(RouteAttribute::MultiPath(vec![RouteNextHop::default()]));
+                }
+                let sent = messageRequest(
+                    RouteNetlinkMessage::NewRoute(route),
+                    41,
+                    netlink_packet_core::NLM_F_CREATE | netlink_packet_core::NLM_F_EXCL,
+                );
+                let mut echo = sent[..16].to_vec();
+                echo[6..8].copy_from_slice(
+                    &(NLM_F_REQUEST | NLM_F_ACK | netlink_packet_core::NLM_F_CREATE).to_ne_bytes(),
+                );
+                assert_eq!(echoedRequestMatches(&echo, &sent), ipv6 && multipath);
+                echo[8] ^= 1;
+                assert!(!echoedRequestMatches(&echo, &sent));
+            }
         }
     }
 }

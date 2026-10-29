@@ -177,6 +177,77 @@ fn unsupported() -> io::Error {
     )
 }
 
+/// One explicit inline Linux multipath member; weight is 1..=256.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct multipathMember {
+    pub interfaceIndex: u32,
+    pub gateway: Option<IpAddr>,
+    pub weight: u16,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct multipathRouteSpec {
+    pub destination: crate::system::routes::routePrefix,
+    pub tableId: u32,
+    pub priority: u32,
+    /// 2..=256 distinct interface/gateway pairs in native member order.
+    pub members: Vec<multipathMember>,
+}
+/// Exclusive static Linux inline-multipath creation or exact guarded deletion.
+/// Complete snapshots reject occupied/ambiguous keys; add verifies native member readback.
+/// IPv6 requires a gateway on every member. No cross-family gateways, native flags,
+/// replacement, ownership, elevation or rollback.
+/// Writers must be coordinated; snapshots are not atomic and acknowledgement is not forwarding.
+/// Other OSes return Unsupported. Process exit does not remove installed routes.
+pub fn changeMultipathRoute(
+    timeout: Duration,
+    route: &multipathRouteSpec,
+    action: routeAction,
+) -> io::Result<()> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(invalid)?;
+    if route.destination.scopeId.is_some() || !(2..=256).contains(&route.members.len()) {
+        return Err(invalid());
+    }
+    for (index, member) in route.members.iter().enumerate() {
+        if !(1..=256).contains(&member.weight)
+            || route.members[..index].iter().any(|old| {
+                old.interfaceIndex == member.interfaceIndex && old.gateway == member.gateway
+            })
+        {
+            return Err(invalid());
+        }
+        validateRoute(&routeSpec {
+            destination: route.destination.address,
+            prefixLength: route.destination.prefixLength,
+            nextHop: member.gateway,
+            context: routeChangeContext::linux {
+                interfaceIndex: member.interfaceIndex,
+                tableId: route.tableId,
+                priority: route.priority,
+            },
+        })?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if route.destination.address.is_ipv6()
+            && route.members.iter().any(|member| member.gateway.is_none())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Linux IPv6 inline multipath requires gateways",
+            ));
+        }
+        crate::platform::linux::multipath::change(deadline, route, action)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (deadline, action);
+        Err(unsupported())
+    }
+}
+
 /// Explicit Linux source/destination table lookup. No marks, goto, UID or implicit selectors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct routingRuleSpec {

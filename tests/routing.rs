@@ -243,6 +243,106 @@ fn isolatedRouteRoundtrip() {
                 .submissionAttempted
         );
     }
+    {
+        use unifinet::control::routes::{
+            changeMultipathRoute, multipathMember, multipathRouteSpec,
+        };
+        use unifinet::system::{
+            addressFamily,
+            routes::{listRoutes, routePrefix},
+        };
+        let peerIndex = unsafe { libc::if_nametoindex(c"routeb".as_ptr()) };
+        assert!(peerIndex > 0);
+        for ipv6 in [false, true] {
+            for gateways in [true, false] {
+                let route = multipathRouteSpec {
+                    destination: routePrefix {
+                        address: if ipv6 { "2001:db8:5::" } else { "198.51.100.0" }
+                            .parse()
+                            .unwrap(),
+                        prefixLength: if ipv6 { 64 } else { 24 },
+                        scopeId: None,
+                    },
+                    tableId: 1000,
+                    priority: 73,
+                    members: vec![
+                        multipathMember {
+                            interfaceIndex: index,
+                            gateway: gateways.then(|| {
+                                if ipv6 { "2001:db8:1::2" } else { "192.0.2.2" }
+                                    .parse()
+                                    .unwrap()
+                            }),
+                            weight: 1,
+                        },
+                        multipathMember {
+                            interfaceIndex: if gateways { index } else { peerIndex },
+                            gateway: gateways.then(|| {
+                                if ipv6 { "2001:db8:1::3" } else { "192.0.2.3" }
+                                    .parse()
+                                    .unwrap()
+                            }),
+                            weight: 256,
+                        },
+                    ],
+                };
+                let family = if ipv6 {
+                    addressFamily::ipv6
+                } else {
+                    addressFamily::ipv4
+                };
+                if ipv6 && !gateways {
+                    assert_eq!(
+                        changeMultipathRoute(Duration::from_secs(2), &route, routeAction::add)
+                            .unwrap_err()
+                            .kind(),
+                        io::ErrorKind::Unsupported
+                    );
+                    continue;
+                }
+                changeMultipathRoute(Duration::from_secs(2), &route, routeAction::add)
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "{error:?}; snapshot={:?}",
+                            listRoutes(family, Duration::from_secs(2), 16384)
+                        )
+                    });
+                let error = changeMultipathRoute(Duration::from_secs(2), &route, routeAction::add)
+                    .unwrap_err();
+                assert!(
+                    !error
+                        .get_ref()
+                        .unwrap()
+                        .downcast_ref::<unifinet::control::networkChangeError>()
+                        .unwrap()
+                        .submissionAttempted
+                );
+                let mut wrong = route.clone();
+                wrong.members[0].weight = 2;
+                let error =
+                    changeMultipathRoute(Duration::from_secs(2), &wrong, routeAction::delete)
+                        .unwrap_err();
+                assert!(
+                    !error
+                        .get_ref()
+                        .unwrap()
+                        .downcast_ref::<unifinet::control::networkChangeError>()
+                        .unwrap()
+                        .submissionAttempted
+                );
+                changeMultipathRoute(Duration::from_secs(2), &route, routeAction::delete).unwrap();
+                assert!(
+                    !listRoutes(family, Duration::from_secs(2), 16384)
+                        .unwrap()
+                        .records
+                        .iter()
+                        .any(|row| row.destination == route.destination
+                            && row.tableId == Some(route.tableId)
+                            && row.metric == Some(route.priority))
+                );
+            }
+        }
+    }
     ip(&[
         "-6",
         "route",
@@ -436,4 +536,88 @@ fn nativeMacosRouteRoundtrip() {
         },
         index,
     );
+}
+
+#[test]
+fn invalidMultipathSelectorsFailBeforeNativeWork() {
+    use unifinet::control::routes::{changeMultipathRoute, multipathMember, multipathRouteSpec};
+    use unifinet::system::routes::routePrefix;
+    let route = multipathRouteSpec {
+        destination: routePrefix {
+            address: "198.51.100.0".parse().unwrap(),
+            prefixLength: 24,
+            scopeId: None,
+        },
+        tableId: 1000,
+        priority: 73,
+        members: vec![
+            multipathMember {
+                interfaceIndex: 1,
+                gateway: None,
+                weight: 1,
+            },
+            multipathMember {
+                interfaceIndex: 2,
+                gateway: None,
+                weight: 256,
+            },
+        ],
+    };
+    let mut cases = Vec::new();
+    for count in [0, 1, 257] {
+        let mut row = route.clone();
+        row.members = vec![row.members[0].clone(); count];
+        cases.push(row);
+    }
+    for weight in [0, 257] {
+        let mut row = route.clone();
+        row.members[0].weight = weight;
+        cases.push(row);
+    }
+    let mut row = route.clone();
+    row.members[1] = row.members[0].clone();
+    cases.push(row);
+    let mut row = route.clone();
+    row.members[0].interfaceIndex = 0;
+    cases.push(row);
+    let mut row = route.clone();
+    row.members[0].gateway = Some("::1".parse().unwrap());
+    cases.push(row);
+    let mut row = route.clone();
+    row.tableId = 0;
+    cases.push(row);
+    let mut row = route.clone();
+    row.priority = 0;
+    cases.push(row);
+    let mut row = route.clone();
+    row.destination.scopeId = Some(1);
+    cases.push(row);
+    let mut row = route.clone();
+    row.destination.address = "198.51.100.1".parse().unwrap();
+    cases.push(row);
+    for action in [routeAction::add, routeAction::delete] {
+        for row in &cases {
+            assert_eq!(
+                changeMultipathRoute(Duration::from_secs(1), row, action)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        for timeout in [Duration::ZERO, Duration::MAX] {
+            assert_eq!(
+                changeMultipathRoute(timeout, &route, action)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(
+            changeMultipathRoute(Duration::from_secs(1), &route, action)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
 }
