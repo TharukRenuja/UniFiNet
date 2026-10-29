@@ -181,3 +181,38 @@ pub async fn resolveHostAsync(
         truncated,
     })
 }
+
+/// A provider's explicit per-interface DNS view, not an effective resolver prediction.
+#[cfg(feature = "systemDns")]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct dnsLinkConfiguration {
+    pub interfaceIndex: u32,
+    /// Whether this provider uses the interface for default DNS routing; not the IP default route.
+    pub defaultRoute: bool,
+    pub configuration: dnsConfiguration,
+}
+
+/// Reads resolved's existing Link object without activation, DNS queries or setting changes.
+/// Linux currently supports this operation; other OS backends explicitly return Unsupported.
+/// Blocking, with per-call native deadlines; interface reuse and concurrent changes can race.
+#[cfg(feature = "systemDns")]
+pub fn getDnsLinkConfiguration(interfaceIndex: u32) -> io::Result<dnsLinkConfiguration> {
+    if interfaceIndex == 0 || interfaceIndex > i32::MAX as u32 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "DNS link index must be positive and representable",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::getDnsLinkConfiguration(interfaceIndex)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Per-link DNS policy provider is unavailable on this OS",
+        ))
+    }
+}

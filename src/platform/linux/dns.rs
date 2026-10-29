@@ -148,12 +148,172 @@ pub(crate) fn getDnsConfiguration() -> io::Result<dnsConfiguration> {
     decodeSnapshot(values)
 }
 
+fn decodeLinkSnapshot(
+    index: u32,
+    mut values: HashMap<String, OwnedValue>,
+) -> io::Result<crate::system::dns::dnsLinkConfiguration> {
+    let defaultRoute: bool = takeProperty(&mut values, "DefaultRoute")?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let servers: Vec<(i32, Vec<u8>, u16, String)> = takeProperty(&mut values, "DNSEx")?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let domains: Vec<(String, bool)> = takeProperty(&mut values, "Domains")?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if index == 0 || index > i32::MAX as u32 || domains.len() > 16384 || servers.len() > 16384 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid or excessive DNS link snapshot",
+        ));
+    }
+    let servers = decodeServers(
+        servers
+            .into_iter()
+            .map(|(family, bytes, port, name)| (index as i32, family, bytes, port, name))
+            .collect(),
+    )?;
+    let domains = domains
+        .into_iter()
+        .map(|(name, routeOnly)| {
+            validName(&name, false)?;
+            Ok(dnsDomain {
+                providerScope: None,
+                interfaceIndex: Some(index),
+                name,
+                role: if routeOnly {
+                    dnsDomainRole::routing
+                } else {
+                    dnsDomainRole::search
+                },
+                routeOnly: Some(routeOnly),
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(crate::system::dns::dnsLinkConfiguration {
+        interfaceIndex: index,
+        defaultRoute,
+        configuration: dnsConfiguration {
+            provider: "systemdResolvedLink",
+            servers,
+            fallbackServers: None,
+            domains,
+        },
+    })
+}
+
+pub(crate) fn getDnsLinkConfiguration(
+    index: u32,
+) -> io::Result<crate::system::dns::dnsLinkConfiguration> {
+    let connection = Builder::system()
+        .map_err(io::Error::other)?
+        .method_timeout(Duration::from_secs(3))
+        .build()
+        .map_err(io::Error::other)?;
+    let bus = DBusProxy::new(&connection).map_err(io::Error::other)?;
+    let owner = bus
+        .get_name_owner(BusName::try_from("org.freedesktop.resolve1").map_err(io::Error::other)?)
+        .map_err(io::Error::other)?;
+    let message = connection
+        .call_method(
+            Some(owner.clone()),
+            "/org/freedesktop/resolve1",
+            Some("org.freedesktop.resolve1.Manager"),
+            "GetLink",
+            &(index as i32,),
+        )
+        .map_err(io::Error::other)?;
+    let path: zbus::zvariant::OwnedObjectPath =
+        message.body().deserialize().map_err(io::Error::other)?;
+    let message = connection
+        .call_method(
+            Some(owner),
+            path.as_str(),
+            Some("org.freedesktop.DBus.Properties"),
+            "GetAll",
+            &("org.freedesktop.resolve1.Link",),
+        )
+        .map_err(io::Error::other)?;
+    decodeLinkSnapshot(
+        index,
+        message.body().deserialize().map_err(io::Error::other)?,
+    )
+}
+
 #[cfg(test)]
 mod checks {
     use super::*;
     use zbus::zvariant::Value;
     fn property<T: Into<Value<'static>>>(value: T) -> OwnedValue {
         value.into().try_into().unwrap()
+    }
+    #[test]
+    fn linkSnapshotPreservesDefaultRoutingAndScope() {
+        for defaultRoute in [false, true] {
+            let values = HashMap::from([
+                ("DefaultRoute".into(), property(defaultRoute)),
+                (
+                    "DNSEx".into(),
+                    property(vec![(2i32, vec![192u8, 0, 2, 53], 0u16, String::new())]),
+                ),
+                ("Domains".into(), property(vec![(".".to_owned(), true)])),
+            ]);
+            let snapshot = decodeLinkSnapshot(7, values).unwrap();
+            assert_eq!(snapshot.defaultRoute, defaultRoute);
+            assert_eq!(snapshot.configuration.servers[0].interfaceIndex, Some(7));
+            assert_eq!(snapshot.configuration.domains[0].interfaceIndex, Some(7));
+            assert_eq!(snapshot.configuration.domains[0].routeOnly, Some(true));
+            assert_eq!(snapshot.configuration.fallbackServers, None);
+        }
+        assert!(decodeLinkSnapshot(7, HashMap::new()).is_err());
+        assert_eq!(
+            crate::system::dns::getDnsLinkConfiguration(0)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn malformedLinkSnapshotsFail() {
+        let values = || {
+            HashMap::from([
+                ("DefaultRoute".into(), property(false)),
+                (
+                    "DNSEx".into(),
+                    property(Vec::<(i32, Vec<u8>, u16, String)>::new()),
+                ),
+                ("Domains".into(), property(Vec::<(String, bool)>::new())),
+            ])
+        };
+        for index in [0, i32::MAX as u32 + 1] {
+            assert_eq!(
+                decodeLinkSnapshot(index, values()).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                crate::system::dns::getDnsLinkConfiguration(index)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        for (name, value) in [
+            ("DefaultRoute", property(1u32)),
+            (
+                "DNSEx",
+                property(vec![(2i32, vec![0u8; 16], 53u16, String::new())]),
+            ),
+            ("Domains", property(vec![("bad\0domain".to_owned(), false)])),
+            ("Domains", property(vec![("a".to_owned(), false); 16385])),
+        ] {
+            let mut snapshot = values();
+            snapshot.insert(name.into(), value);
+            assert_eq!(
+                decodeLinkSnapshot(7, snapshot).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
     }
     #[test]
     fn scopedServersAndRoutingDomains() {

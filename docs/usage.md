@@ -1966,3 +1966,6 @@ With packetInfo, pass packetFormat::loopbackLittleEndian or packetFormat::loopba
 Sources: [libpcap NULL layout](https://www.tcpdump.org/linktypes/LINKTYPE_NULL.html), [libpcap LOOP layout](https://www.tcpdump.org/linktypes/LINKTYPE_LOOP.html).
 
 Capture metadata decoding also recognizes native DLT_LOOP108, using the shared big-endian loopback validator before the partial IP snapshot parser. Complete headers with omitted payload keep incompletePayload=true. Native DLT_NULL0 keeps its existing host-specific family/byte-order contract. Neither change reads capture savefiles or qualifies live platform capture.
+
+
+With `systemDns`, `system::dns::getDnsLinkConfiguration(interfaceIndex)` reads an existing systemd-resolved Link on Linux. It returns that interface's DNS servers, search/routing domains and DNS `defaultRoute` flag. The flag concerns DNS routing, not the IP default route. This blocking read pins the existing service owner, uses three-second per-call deadlines and does not activate a service or change settings. A disappearing interface or unavailable provider returns an error; other platforms currently return `Unsupported`. The snapshot does not predict every application's resolver choice, resolve provider precedence, or provide an atomic view across interface changes. Link fallback servers are unreported (`None`).
