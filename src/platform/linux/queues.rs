@@ -31,6 +31,8 @@ impl NetlinkDeserializable for nativeQueue {
         }
         let mut kind = None;
         let mut unmodeled = Vec::new();
+        let mut counters = None;
+        let mut statsSeen = false;
         for attribute in NlasIterator::new(&payload[20..]) {
             let attribute = attribute.map_err(|_| invalid("Malformed queue attribute"))?;
             if attribute.kind() == 1 {
@@ -50,6 +52,38 @@ impl NetlinkDeserializable for nativeQueue {
                     return Err(invalid("Control in queue kind"));
                 }
                 kind = Some(value.to_owned());
+            } else if attribute.kind() == 7 {
+                if statsSeen {
+                    return Err(invalid("Duplicate queue statistics"));
+                }
+                statsSeen = true;
+                for (index, nested) in NlasIterator::new(attribute.value()).enumerate() {
+                    if index == 256 {
+                        return Err(invalid("Too many nested queue statistics"));
+                    }
+                    let nested = nested.map_err(|_| invalid("Malformed queue statistics"))?;
+                    if nested.kind() == 3 {
+                        let bytes = nested.value();
+                        if counters.is_some() || bytes.len() != 20 {
+                            return Err(invalid("Invalid or duplicate queue counters"));
+                        }
+                        let number = |offset| {
+                            u32::from_ne_bytes(bytes[offset..offset + 4].try_into().unwrap())
+                        };
+                        counters = Some(crate::system::queues::queueCounters {
+                            queuedPackets: number(0),
+                            backlogBytes: number(4),
+                            droppedPackets: number(8),
+                            requeues: number(12),
+                            overlimits: number(16),
+                        });
+                    }
+                }
+                // Other nested statistics, including rate estimates, remain unmodeled.
+                if unmodeled.len() == 256 {
+                    return Err(invalid("Too many queue attributes"));
+                }
+                unmodeled.push(7);
             } else {
                 if unmodeled.len() == 256 {
                     return Err(invalid("Too many queue attributes"));
@@ -64,6 +98,7 @@ impl NetlinkDeserializable for nativeQueue {
             nativeParent: u32::from_ne_bytes(payload[12..16].try_into().unwrap()),
             nativeInfo: u32::from_ne_bytes(payload[16..20].try_into().unwrap()),
             nativeKind: kind,
+            counters,
             unmodeledAttributes: unmodeled,
         }))
     }
@@ -162,6 +197,37 @@ mod checks {
         assert_eq!(row.nativeParent, u32::MAX);
         assert_eq!(row.unmodeledAttributes, [777]);
         assert!(decode(&[]).unwrap().nativeKind.is_none());
+    }
+    #[test]
+    fn queueCountersPreserveUnitsAndUnknowns() {
+        let bytes: Vec<u8> = [2u32, 300, 4, 5, 6]
+            .into_iter()
+            .flat_map(u32::to_ne_bytes)
+            .collect();
+        let mut nested = attribute(3, &bytes);
+        nested.extend(attribute(777, &[9]));
+        let row = decode(&attribute(7 | 0x8000, &nested)).unwrap();
+        let counters = row.counters.unwrap();
+        assert_eq!(
+            (
+                counters.queuedPackets,
+                counters.backlogBytes,
+                counters.droppedPackets,
+                counters.requeues,
+                counters.overlimits
+            ),
+            (2, 300, 4, 5, 6)
+        );
+        assert_eq!(row.unmodeledAttributes, [7]);
+        assert!(decode(&[]).unwrap().counters.is_none());
+        assert!(decode(&attribute(7, &attribute(3, &bytes[..19]))).is_err());
+        let mut duplicate = attribute(3, &bytes);
+        duplicate.extend(attribute(3, &bytes));
+        assert!(decode(&attribute(7, &duplicate)).is_err());
+        let mut duplicate = attribute(7, &[]);
+        duplicate.extend(attribute(7, &[]));
+        assert!(decode(&duplicate).is_err());
+        assert!(decode(&attribute(7, &[3, 0, 3, 0])).is_err());
     }
     #[test]
     fn malformed() {

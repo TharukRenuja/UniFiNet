@@ -4,6 +4,15 @@ use std::{
     io,
     time::{Duration, Instant},
 };
+/// Native Linux queue counters; samples can wrap and are not accounting continuity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct queueCounters {
+    pub queuedPackets: u32,
+    pub backlogBytes: u32,
+    pub droppedPackets: u32,
+    pub requeues: u32,
+    pub overlimits: u32,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct queueDiscipline {
     pub interfaceIndex: u32,
@@ -12,6 +21,8 @@ pub struct queueDiscipline {
     pub nativeParent: u32,
     pub nativeInfo: u32,
     pub nativeKind: Option<String>,
+    /// TCA_STATS2/TCA_STATS_QUEUE only; None means unreported, not zero.
+    pub counters: Option<queueCounters>,
     /// Attribute IDs whose payload/semantics are not interpreted, including options/statistics.
     pub unmodeledAttributes: Vec<u16>,
 }
