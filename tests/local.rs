@@ -424,9 +424,13 @@ mod unix {
             #[cfg(not(target_os = "linux"))]
             let _ = processId;
             let beforeExit = inspectLocalPeer(&peer).unwrap();
+            assert_eq!(inspectLocalPeer(&peer).unwrap(), beforeExit);
             peer.write_all(&[7]).await.unwrap();
             assert!(child.0.wait().unwrap().success());
+            #[cfg(not(target_os = "macos"))]
             assert_eq!(inspectLocalPeer(&peer).unwrap(), beforeExit);
+            #[cfg(target_os = "macos")]
+            assert_eq!(inspectLocalPeer(&peer).unwrap_err().raw_os_error(), Some(libc::ENOTCONN));
             assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
         });
     }

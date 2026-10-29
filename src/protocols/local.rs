@@ -111,6 +111,7 @@ pub enum localPeer {
 /// Unix works on either connected end. Windows localStream is the client end, so this
 /// reports server PID evidence only; no Windows user/token/signing identity is inferred.
 /// This synchronous native query may block; native failures remain errors.
+/// macOS peer-PID inspection fails with ENOTCONN after the peer disconnects.
 #[cfg(any(unix, windows))]
 pub fn inspectLocalPeer(stream: &localStream) -> io::Result<localPeer> {
     crate::platform::local::inspectPeer(stream)

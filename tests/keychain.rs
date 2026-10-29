@@ -71,6 +71,7 @@ fn nativeExclusiveKeyLifecycle() {
         ErrorKind::NotFound
     );
     createPolicyKey(&group, service, &account, &[41; 32]).unwrap();
+    #[allow(non_camel_case_types)]
     struct keyCleanup<'a> {
         group: &'a str,
         service: &'a str,
