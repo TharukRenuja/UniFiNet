@@ -14,4 +14,4 @@ trap 'rm -f "$testFolder/interface"; rmdir "$testFolder"' 0
 xcrun --sdk macosx clang -fobjc-arc -fblocks -Wall -Wextra -Werror -framework Foundation tests/native/xpc.m -o "$testFolder/interface"
 "$testFolder/interface"
 xcrun --sdk macosx swift tests/native/xpc.swift
-cargo test --locked --features macosXpc,macosFilter --lib "$@"
+cargo test --locked --features macosXpc,macosFilter --lib "$@" -- --test-threads=1 --nocapture
