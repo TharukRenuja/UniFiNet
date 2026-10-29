@@ -84,6 +84,13 @@ mod checks {
     fn adapterDrainsRawCountsAndKeepsLossUnknown() {
         let reports = Arc::new(macosFilterReports::new(1, None).unwrap());
         let report = macosFlowReport {
+            processes: Some(crate::observe::reports::macosFlowProcesses {
+                sourceApp: Some(crate::observe::reports::macosAuditProcess {
+                    processId: 42,
+                    processVersion: 7,
+                }),
+                sourceProcess: None,
+            }),
             event: 3,
             action: 1,
             flowId: None,
@@ -109,6 +116,18 @@ mod checks {
             panic!("raw counts changed measurement kind");
         };
         assert_eq!(page[0].nativeByteCounts, Some((17, 23)));
+        assert_eq!(
+            page[0]
+                .processes
+                .as_ref()
+                .unwrap()
+                .sourceApp
+                .as_ref()
+                .unwrap()
+                .processId,
+            42
+        );
+        assert!(page[0].processes.as_ref().unwrap().sourceProcess.is_none());
         assert!(matches!(
             losses,
             providerLosses::macosFilter {

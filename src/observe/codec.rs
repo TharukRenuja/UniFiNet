@@ -1,6 +1,9 @@
 //! Bounded report wire format; no authentication, encryption or normalized byte accounting.
 #![allow(non_snake_case)]
-use super::{macosFlowReport, macosReportPage, maxMacosReportBytes, maxMacosReportRecords};
+use super::{
+    macosAuditProcess, macosFlowProcesses, macosFlowReport, macosReportPage, maxMacosReportBytes,
+    maxMacosReportRecords,
+};
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
@@ -27,6 +30,12 @@ fn validate(report: &macosFlowReport) -> io::Result<()> {
                 })
         })
         || (report.nativeByteCounts.is_some() && !matches!(report.event, 3 | 4))
+        || report.processes.as_ref().is_some_and(|value| {
+            [&value.sourceApp, &value.sourceProcess]
+                .into_iter()
+                .flatten()
+                .any(|process| process.processId == 0 || process.processId > i32::MAX as u32)
+        })
     {
         return Err(invalidModel());
     }
@@ -133,7 +142,12 @@ impl macosReportPage {
         if self.grantRevision == 0 || self.reports.len() > maxMacosReportRecords {
             return Err(invalidModel());
         }
-        let mut size = 32 + self.reports.len() * 111;
+        let version = if self.reports.iter().any(|report| report.processes.is_some()) {
+            2
+        } else {
+            1
+        };
+        let mut size = 32 + self.reports.len() * (111 + if version == 2 { 17 } else { 0 });
         for report in &self.reports {
             validate(report)?;
             size += report.flowId.as_ref().map_or(0, String::len)
@@ -144,7 +158,7 @@ impl macosReportPage {
         }
         let mut bytes = Vec::with_capacity(size);
         bytes.extend_from_slice(b"UNFR");
-        bytes.push(1);
+        bytes.push(version);
         bytes.push(u8::from(self.nativeReportsLost.is_some()));
         bytes.extend_from_slice(&(self.reports.len() as u16).to_be_bytes());
         bytes.extend_from_slice(&self.grantRevision.to_be_bytes());
@@ -186,6 +200,31 @@ impl macosReportPage {
             endpoint(&mut bytes, report.remoteEndpoint);
             text(&mut bytes, report.flowId.as_deref());
             text(&mut bytes, report.appIdentifier.as_deref());
+            if version == 2 {
+                let app = report
+                    .processes
+                    .as_ref()
+                    .and_then(|value| value.sourceApp.as_ref());
+                let process = report
+                    .processes
+                    .as_ref()
+                    .and_then(|value| value.sourceProcess.as_ref());
+                bytes.push(
+                    u8::from(report.processes.is_some())
+                        | (u8::from(app.is_some()) << 1)
+                        | (u8::from(process.is_some()) << 2),
+                );
+                for evidence in [app, process] {
+                    bytes.extend_from_slice(
+                        &evidence.map_or(0, |value| value.processId).to_be_bytes(),
+                    );
+                    bytes.extend_from_slice(
+                        &evidence
+                            .map_or(0, |value| value.processVersion)
+                            .to_be_bytes(),
+                    );
+                }
+            }
         }
         Ok(bytes)
     }
@@ -195,7 +234,11 @@ impl macosReportPage {
             return Err(invalid());
         }
         let mut input = reader(bytes);
-        if input.take::<4>()? != *b"UNFR" || input.take::<1>()? != [1] {
+        if input.take::<4>()? != *b"UNFR" {
+            return Err(invalid());
+        }
+        let version = input.take::<1>()?[0];
+        if ![1, 2].contains(&version) {
             return Err(invalid());
         }
         let flags = input.take::<1>()?[0];
@@ -203,7 +246,9 @@ impl macosReportPage {
             return Err(invalid());
         }
         let count = usize::from(u16::from_be_bytes(input.take()?));
-        if count > maxMacosReportRecords || count * 111 > input.0.len().saturating_sub(24) {
+        if count > maxMacosReportRecords
+            || count * (111 + if version == 2 { 17 } else { 0 }) > input.0.len().saturating_sub(24)
+        {
             return Err(invalid());
         }
         let grantRevision = u64::from_be_bytes(input.take()?);
@@ -240,7 +285,31 @@ impl macosReportPage {
             let remoteEndpoint = input.endpoint()?;
             let flowId = input.text(36)?;
             let appIdentifier = input.text(3072)?;
+            let processes = if version == 2 {
+                let flags = input.take::<1>()?[0];
+                if flags & !7 != 0 || (flags & 1 == 0 && flags != 0) {
+                    return Err(invalid());
+                }
+                let mut role = |present| -> io::Result<Option<macosAuditProcess>> {
+                    let processId = u32::from_be_bytes(input.take()?);
+                    let processVersion = i32::from_be_bytes(input.take()?);
+                    optional(present, (processId, processVersion)).map(|value| {
+                        value.map(|(processId, processVersion)| macosAuditProcess {
+                            processId,
+                            processVersion,
+                        })
+                    })
+                };
+                let value = macosFlowProcesses {
+                    sourceApp: role(flags & 2 != 0)?,
+                    sourceProcess: role(flags & 4 != 0)?,
+                };
+                (flags & 1 != 0).then_some(value)
+            } else {
+                None
+            };
             let report = macosFlowReport {
+                processes,
                 event,
                 action,
                 direction,
@@ -276,6 +345,7 @@ mod checks {
             droppedReports: u64::MAX,
             nativeReportsLost: Some(0),
             reports: vec![macosFlowReport {
+                processes: None,
                 event: 3,
                 action: -91,
                 flowId: Some("01234567-89AB-CDEF-0123-456789ABCDEF".into()),
@@ -387,5 +457,89 @@ mod checks {
         );
         source.grantRevision = 0;
         assert!(source.encode().is_err());
+    }
+    #[test]
+    fn processWireKeepsRolesUnknownsLegacyAndBounds() {
+        use super::super::{macosAuditProcess, macosFlowProcesses, maxMacosReportBytes};
+        let legacy = page().encode().unwrap();
+        assert_eq!(legacy[4], 1);
+        assert!(
+            macosReportPage::decode(&legacy).unwrap().reports[0]
+                .processes
+                .is_none()
+        );
+        let app = macosAuditProcess {
+            processId: 42,
+            processVersion: -17,
+        };
+        let creator = macosAuditProcess {
+            processId: 43,
+            processVersion: 19,
+        };
+        for roles in [
+            (None, None),
+            (Some(app.clone()), None),
+            (None, Some(creator.clone())),
+            (Some(app.clone()), Some(creator.clone())),
+        ] {
+            let mut source = page();
+            let evidence = macosFlowProcesses {
+                sourceApp: roles.0,
+                sourceProcess: roles.1,
+            };
+            source.reports[0].processes = Some(evidence.clone());
+            source.reports.push(page().reports.remove(0));
+            let bytes = source.encode().unwrap();
+            assert_eq!(bytes[4], 2);
+            let decoded = macosReportPage::decode(&bytes).unwrap();
+            assert_eq!(decoded.reports[0].processes, Some(evidence));
+            assert!(decoded.reports[1].processes.is_none());
+            assert_eq!(decoded.encode().unwrap(), bytes);
+            for end in 0..bytes.len() {
+                assert!(macosReportPage::decode(&bytes[..end]).is_err());
+            }
+        }
+        let mut source = page();
+        source.reports[0].processes = Some(macosFlowProcesses {
+            sourceApp: Some(app),
+            sourceProcess: Some(creator),
+        });
+        let bytes = source.encode().unwrap();
+        let offset = bytes.len() - 17;
+        for flag in [0, 2, 4, 8, 255] {
+            let mut bad = bytes.clone();
+            bad[offset] = flag;
+            assert!(macosReportPage::decode(&bad).is_err());
+        }
+        let mut bad = bytes.clone();
+        bad[offset + 1..offset + 5].fill(0);
+        assert!(macosReportPage::decode(&bad).is_err());
+        for pid in [0, u32::MAX] {
+            source.reports[0]
+                .processes
+                .as_mut()
+                .unwrap()
+                .sourceApp
+                .as_mut()
+                .unwrap()
+                .processId = pid;
+            assert!(source.encode().is_err());
+        }
+        source.reports[0]
+            .processes
+            .as_mut()
+            .unwrap()
+            .sourceApp
+            .as_mut()
+            .unwrap()
+            .processId = 42;
+        source.reports[0].appIdentifier = Some("x".repeat(3072));
+        source.reports = vec![source.reports[0].clone(); 256];
+        let maximum = source.encode().unwrap();
+        assert_eq!(maximum.len(), maxMacosReportBytes);
+        assert_eq!(
+            macosReportPage::decode(&maximum).unwrap().reports.len(),
+            256
+        );
     }
 }

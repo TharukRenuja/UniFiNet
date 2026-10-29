@@ -207,6 +207,7 @@ mod checks {
             macosReportResponse::page(_)
         ));
         let record = crate::observe::reports::macosFlowReport {
+            processes: None,
             event: 3,
             action: 1,
             flowId: None,

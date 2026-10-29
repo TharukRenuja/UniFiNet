@@ -352,7 +352,7 @@ mod native {
                     let Some(reports) = value.reportSubscription() else { return; };
                     let owned = value.state.try_lock().ok().is_some_and(|state| state.owns(&self.ivars().owner));
                     if !owned { reports.noteDrop(); return; }
-                    if !boundary(false, || { reports.push(super::super::reports::decode(report)); true }) { reports.noteDrop(); }
+                    if !boundary(false, || { match super::super::reports::decode(report, reports.capturesProcesses()) { Ok(record) => { reports.push(record); true }, Err(_) => false } }) { reports.noteDrop(); }
                 });
             }
         }

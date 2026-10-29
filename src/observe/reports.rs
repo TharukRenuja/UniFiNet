@@ -6,7 +6,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 /// Apple's nominal cadence, not a deadline or a count-interval guarantee.
@@ -60,6 +60,8 @@ pub fn getMacosFlowProcesses(
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct macosFlowReport {
+    /// None means collection was not requested; Some can contain unknown native roles.
+    pub processes: Option<macosFlowProcesses>,
     pub event: isize,
     pub action: isize,
     pub flowId: Option<String>,
@@ -82,10 +84,10 @@ impl fmt::Debug for macosFlowReport {
             .finish_non_exhaustive()
     }
 }
-/// Version1 wire bounds; encoding is neither encryption nor peer authentication.
+/// Maximum version1/version2 page size; encoding is neither encryption nor peer authentication.
 #[allow(non_upper_case_globals)]
-pub const maxMacosReportBytes: usize = 824096;
-/// Maximum records in one version1 report page.
+pub const maxMacosReportBytes: usize = 828448;
+/// Maximum records in one report page.
 #[allow(non_upper_case_globals)]
 pub const maxMacosReportRecords: usize = 256;
 #[derive(Clone, Debug)]
@@ -106,6 +108,7 @@ pub struct macosFilterReports {
     capacity: usize,
     frequency: Option<macosReportFrequency>,
     dropped: AtomicU64,
+    captureProcesses: AtomicBool,
 }
 impl macosFilterReports {
     #[cfg(any(target_os = "macos", test))]
@@ -124,7 +127,18 @@ impl macosFilterReports {
             capacity,
             frequency,
             dropped: AtomicU64::new(0),
+            captureProcesses: AtomicBool::new(false),
         })
+    }
+    /// One-way opt-in for process evidence in future callbacks. Already queued/in-flight
+    /// reports may lack it. Pages containing evidence use wire version2; old peers reject it.
+    /// Does not enable a provider, grant access or retrospectively attribute old reports.
+    pub fn enableProcessEvidence(&self) {
+        self.captureProcesses.store(true, Ordering::Release);
+    }
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn capturesProcesses(&self) -> bool {
+        self.captureProcesses.load(Ordering::Acquire)
     }
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn push(&self, report: macosFlowReport) {
@@ -181,6 +195,7 @@ mod checks {
     use super::*;
     fn record(event: isize) -> macosFlowReport {
         macosFlowReport {
+            processes: None,
             event,
             action: 1,
             flowId: Some("private-flow".into()),
@@ -261,6 +276,15 @@ mod checks {
 #[cfg(test)]
 mod processEvidenceChecks {
     use super::*;
+    #[test]
+    fn processCaptureIsExplicitAndDoesNotCreateReports() {
+        let source = macosFilterReports::new(1, None).unwrap();
+        assert!(!source.capturesProcesses());
+        source.enableProcessEvidence();
+        source.enableProcessEvidence();
+        assert!(source.capturesProcesses());
+        assert!(source.drain(1).unwrap().is_empty());
+    }
     #[test]
     fn processRolesRemainDistinctAndDebugIsPrivate() {
         let evidence = macosFlowProcesses {

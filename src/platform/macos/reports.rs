@@ -2,7 +2,10 @@
 #![allow(non_snake_case)]
 use crate::observe::reports::macosFlowReport;
 use objc2_network_extension::{NEFilterReport, NEFilterSocketFlow};
-pub(crate) fn decode(report: &NEFilterReport) -> macosFlowReport {
+pub(crate) fn decode(
+    report: &NEFilterReport,
+    captureProcesses: bool,
+) -> std::io::Result<macosFlowReport> {
     let event = unsafe { report.event() }.0;
     let flow = unsafe { report.flow() };
     let socket = flow
@@ -17,7 +20,18 @@ pub(crate) fn decode(report: &NEFilterReport) -> macosFlowReport {
         .as_ref()
         .and_then(|value| unsafe { value.sourceAppIdentifier() })
         .and_then(|value| super::filter::boundedString(&value, 1024));
-    macosFlowReport {
+    Ok(macosFlowReport {
+        processes: if captureProcesses {
+            Some(match flow.as_deref() {
+                Some(flow) => flowProcesses(flow)?,
+                None => crate::observe::reports::macosFlowProcesses {
+                    sourceApp: None,
+                    sourceProcess: None,
+                },
+            })
+        } else {
+            None
+        },
         event,
         action: unsafe { report.action() }.0,
         flowId,
@@ -34,7 +48,7 @@ pub(crate) fn decode(report: &NEFilterReport) -> macosFlowReport {
                 report.bytesOutboundCount() as u64,
             )
         }),
-    }
+    })
 }
 
 #[cfg(feature = "macosXpc")]

@@ -138,6 +138,7 @@ mod checks {
     fn source() -> Arc<macosFilterReports> {
         let reports = Arc::new(macosFilterReports::new(2, None).unwrap());
         reports.push(macosFlowReport {
+            processes: None,
             event: 3,
             action: 1,
             flowId: None,
