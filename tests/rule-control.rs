@@ -142,5 +142,84 @@ fn isolatedPolicyRuleControl() {
                 .any(|r| r.priority == Some(rule.priority))
         );
         assert!(changeRoutingRule(timeout, &rule, routeAction::delete).is_err());
+        for mark in [0x12, 0] {
+            use unifinet::control::routes::changeMarkedRoutingRule;
+            changeMarkedRoutingRule(timeout, &rule, mark, 0xff, routeAction::add).unwrap();
+            let snapshot = listRoutingRules(family, timeout, 16384).unwrap();
+            let row = snapshot
+                .records
+                .iter()
+                .find(|row| row.priority == Some(rule.priority))
+                .unwrap();
+            assert_eq!(
+                (row.mark, row.markMask),
+                ((mark != 0).then_some(mark), Some(0xff))
+            );
+            assert!(changeMarkedRoutingRule(timeout, &rule, mark, 0xff, routeAction::add).is_err());
+            for masked in [false, true] {
+                let error = if masked {
+                    changeMarkedRoutingRule(timeout, &rule, mark, 0xffff, routeAction::delete)
+                        .unwrap_err()
+                } else {
+                    changeRoutingRule(timeout, &rule, routeAction::delete).unwrap_err()
+                };
+                let detail = error
+                    .get_ref()
+                    .unwrap()
+                    .downcast_ref::<unifinet::control::networkChangeError>()
+                    .unwrap();
+                assert!(!detail.submissionAttempted);
+            }
+            changeMarkedRoutingRule(timeout, &rule, mark, 0xff, routeAction::delete).unwrap();
+            assert!(
+                !listRoutingRules(family, timeout, 16384)
+                    .unwrap()
+                    .records
+                    .iter()
+                    .any(|row| row.priority == Some(rule.priority))
+            );
+        }
     }
+}
+
+#[test]
+fn invalidMarkedSelectorsFailBeforeNativeWork() {
+    use unifinet::control::routes::changeMarkedRoutingRule;
+    for ipv6 in [false, true] {
+        for action in [routeAction::add, routeAction::delete] {
+            for (mark, mask) in [(0, 0), (0x100, 0xff)] {
+                assert_eq!(
+                    changeMarkedRoutingRule(
+                        Duration::from_secs(1),
+                        &fixture(ipv6),
+                        mark,
+                        mask,
+                        action
+                    )
+                    .unwrap_err()
+                    .kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
+        }
+    }
+    assert_eq!(
+        changeMarkedRoutingRule(Duration::ZERO, &fixture(false), 0, 0xff, routeAction::add)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        changeMarkedRoutingRule(
+            Duration::from_secs(1),
+            &fixture(false),
+            0,
+            0xff,
+            routeAction::add
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::Unsupported
+    );
 }

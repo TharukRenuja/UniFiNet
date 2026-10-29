@@ -224,6 +224,25 @@ pub fn changeRoutingRule(
     }
 }
 
+/// Add/delete a Linux table-lookup rule with an explicit canonical packet mark/mask.
+/// Mask must be nonzero and mark may set only masked bits. Other selectors use routingRuleSpec.
+/// Add preflight rejects occupied priority and verifies native selectors after ACK. Delete
+/// requires exact mark AND mask, so an unmarked call cannot delete a marked rule.
+/// Native namespace, writer coordination and error effects match changeRoutingRule; this
+/// does not mark packets, infer application identity, install routes or guarantee forwarding.
+/// Other OSes return Unsupported. No automatic ownership, elevation, rollback or cleanup.
+pub fn changeMarkedRoutingRule(
+    timeout: Duration, rule: &routingRuleSpec, mark: u32, mask: u32, action: routeAction,
+) -> io::Result<()> {
+    let deadline = Instant::now().checked_add(timeout).filter(|_| !timeout.is_zero()).ok_or_else(invalid)?;
+    validateRule(rule)?;
+    if mask == 0 || mark & !mask != 0 { return Err(invalid()); }
+    #[cfg(target_os = "linux")]
+    { crate::platform::linux::ruleControl::changeMarked(deadline, rule, mark, mask, action) }
+    #[cfg(not(target_os = "linux"))]
+    { let _ = (deadline, action); Err(unsupported()) }
+}
+
 /// Linux static unicast route referring to an existing native next-hop object/group ID.
 /// IDs are namespace-local mutable references, not retained objects or ownership proof.
 #[derive(Clone, Debug, PartialEq, Eq)]

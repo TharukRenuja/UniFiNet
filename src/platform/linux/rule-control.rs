@@ -11,7 +11,11 @@ use netlink_packet_route::{
     rule::{RuleAction, RuleAttribute, RuleMessage},
 };
 use std::{io, time::Instant};
-fn message(rule: &routingRuleSpec, action: routeAction) -> (RouteNetlinkMessage, u16) {
+fn message(
+    rule: &routingRuleSpec,
+    action: routeAction,
+    mark: Option<(u32, u32)>,
+) -> (RouteNetlinkMessage, u16) {
     let mut row = RuleMessage::default();
     row.header.family = if rule.source.address.is_ipv4() {
         AddressFamily::Inet
@@ -29,6 +33,10 @@ fn message(rule: &routingRuleSpec, action: routeAction) -> (RouteNetlinkMessage,
         RuleAttribute::Table(rule.tableId),
         RuleAttribute::Protocol(RouteProtocol::Static),
     ];
+    if let Some((mark, mask)) = mark {
+        row.attributes
+            .extend([RuleAttribute::FwMark(mark), RuleAttribute::FwMask(mask)]);
+    }
     match action {
         routeAction::add => (RouteNetlinkMessage::NewRule(row), NLM_F_CREATE | NLM_F_EXCL),
         routeAction::delete => (RouteNetlinkMessage::DelRule(row), 0),
@@ -38,6 +46,7 @@ fn preflight(
     rule: &routingRuleSpec,
     action: routeAction,
     snapshot: &ruleSnapshot,
+    mark: Option<(u32, u32)>,
 ) -> io::Result<()> {
     if snapshot.truncated {
         return Err(io::Error::new(
@@ -73,8 +82,12 @@ fn preflight(
         || !row.unhandledAttributes.is_empty()
         || row.inputInterfaceName.is_some()
         || row.outputInterfaceName.is_some()
-        || row.mark.is_some()
-        || row.markMask.is_some()
+        || match mark {
+            // Linux omits a zero mark from dumps while retaining its explicit mask.
+            Some((expected, _)) => row.mark.unwrap_or(0) != expected,
+            None => row.mark.is_some(),
+        }
+        || row.markMask != mark.map(|value| value.1)
         || row.tunnelId.is_some()
         || row.userIdRange.is_some()
         || row.ipProtocol.is_some()
@@ -101,16 +114,39 @@ pub(crate) fn change(
     rule: &routingRuleSpec,
     action: routeAction,
 ) -> io::Result<()> {
+    changeWithMark(deadline, rule, action, None)
+}
+pub(crate) fn changeMarked(
+    deadline: Instant,
+    rule: &routingRuleSpec,
+    mark: u32,
+    mask: u32,
+    action: routeAction,
+) -> io::Result<()> {
+    changeWithMark(deadline, rule, action, Some((mark, mask)))
+}
+fn changeWithMark(
+    deadline: Instant,
+    rule: &routingRuleSpec,
+    action: routeAction,
+    mark: Option<(u32, u32)>,
+) -> io::Result<()> {
     let family = if rule.source.address.is_ipv4() {
         addressFamily::ipv4
     } else {
         addressFamily::ipv6
     };
     let checked = super::listRoutingRules(family, deadline, 16384)
-        .and_then(|snapshot| preflight(rule, action, &snapshot));
+        .and_then(|snapshot| preflight(rule, action, &snapshot, mark));
     crate::control::finishChange(deadline, checked, false, false)?;
-    let (request, flags) = message(rule, action);
-    super::configure::applyMessage(deadline, request, flags)
+    let (request, flags) = message(rule, action, mark);
+    super::configure::applyMessage(deadline, request, flags)?;
+    if mark.is_some() && action == routeAction::add {
+        let readback = super::listRoutingRules(family, deadline, 16384)
+            .and_then(|snapshot| preflight(rule, routeAction::delete, &snapshot, mark));
+        crate::control::finishChange(deadline, readback, true, true)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -160,19 +196,19 @@ mod checks {
             records: vec![row.clone()],
             truncated: false,
         };
-        assert!(preflight(&rule, routeAction::delete, &snapshot).is_ok());
+        assert!(preflight(&rule, routeAction::delete, &snapshot, None).is_ok());
         assert_eq!(
-            preflight(&rule, routeAction::add, &snapshot)
+            preflight(&rule, routeAction::add, &snapshot, None)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::AlreadyExists
         );
         snapshot.truncated = true;
-        assert!(preflight(&rule, routeAction::delete, &snapshot).is_err());
-        assert!(preflight(&rule, routeAction::add, &snapshot).is_err());
+        assert!(preflight(&rule, routeAction::delete, &snapshot, None).is_err());
+        assert!(preflight(&rule, routeAction::add, &snapshot, None).is_err());
         snapshot.truncated = false;
         snapshot.records.push(row.clone());
-        assert!(preflight(&rule, routeAction::delete, &snapshot).is_err());
+        assert!(preflight(&rule, routeAction::delete, &snapshot, None).is_err());
         let mut cases = Vec::new();
         let mut changed = row.clone();
         changed.tableId += 1;
@@ -194,17 +230,32 @@ mod checks {
         cases.push(changed);
         for changed in cases {
             snapshot.records = vec![changed];
-            assert!(preflight(&rule, routeAction::delete, &snapshot).is_err());
+            assert!(preflight(&rule, routeAction::delete, &snapshot, None).is_err());
         }
+        snapshot.records = vec![row.clone()];
+        snapshot.records[0].mark = Some(0x12);
+        snapshot.records[0].markMask = Some(0xff);
+        assert!(preflight(&rule, routeAction::delete, &snapshot, Some((0x12, 0xff))).is_ok());
+        assert!(preflight(&rule, routeAction::delete, &snapshot, None).is_err());
+        assert!(preflight(&rule, routeAction::delete, &snapshot, Some((0x12, 0xffff))).is_err());
+        let (encoded, _) = message(&rule, routeAction::add, Some((0x12, 0xff)));
+        let RouteNetlinkMessage::NewRule(encoded) = encoded else {
+            panic!("Wrong operation")
+        };
+        assert!(encoded.attributes.contains(&RuleAttribute::FwMark(0x12)));
+        assert!(encoded.attributes.contains(&RuleAttribute::FwMask(0xff)));
+        snapshot.records[0].mark = None;
+        assert!(preflight(&rule, routeAction::delete, &snapshot, Some((0, 0xff))).is_ok());
+        assert!(preflight(&rule, routeAction::delete, &snapshot, None).is_err());
         snapshot.records.clear();
-        assert!(preflight(&rule, routeAction::add, &snapshot).is_ok());
+        assert!(preflight(&rule, routeAction::add, &snapshot, None).is_ok());
         assert_eq!(
-            preflight(&rule, routeAction::delete, &snapshot)
+            preflight(&rule, routeAction::delete, &snapshot, None)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::NotFound
         );
-        let (request, flags) = message(&rule, routeAction::add);
+        let (request, flags) = message(&rule, routeAction::add, None);
         assert_eq!(flags, NLM_F_CREATE | NLM_F_EXCL);
         let RouteNetlinkMessage::NewRule(encoded) = request else {
             panic!("Wrong operation")
