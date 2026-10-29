@@ -298,3 +298,5 @@ Windows: first run ordinary library checks with firewall to verify native WFP co
 | `inbound.ps1` | Explicit -AllowChange in an administrator disposable Windows VM; transient local inbound WFP filters and loopback probes; no elevation/service installation. |
 
 Hosted verification is documented in [Continuous verification](ci.md). It has a distinct privilege/coverage record from this ordinary-user verifier. The Linux combined run exposed a recovery test that assumed immediate flock reacquisition during concurrent child creation. Reopen-only assertions now retry WouldBlock for at most2 seconds after dropping their owner; live-writer denial and SDK nonblocking lock behavior are unchanged. Fork-inherited descriptors can temporarily retain the lock until exec/exit, consistent with [flock semantics](https://man7.org/linux/man-pages/man2/flock.2.html).
+
+Hosted CI treats Rust compiler warnings as errors across every selected platform and feature group (`RUSTFLAGS=-D warnings`). The default Clippy gate additionally rejects its own lints; this does not establish an all-feature Clippy baseline.
