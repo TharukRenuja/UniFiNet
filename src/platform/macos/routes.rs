@@ -105,22 +105,23 @@ fn translate(
     };
     let mut interfaceIndex = (index != 0).then_some(index);
     let mut unhandledAttributes = Vec::new();
-    let mut mergeIndex = |value: u32| -> io::Result<()> {
+    let mut mergeIndex = |value: u32, slot: u16| {
         if value == 0 {
-            return Ok(());
+            return;
         }
+        // rtm_index identifies the route interface; link-layer indices can differ.
         if interfaceIndex.is_some_and(|index| index != value) {
-            return Err(invalid("Conflicting route interface indices"));
+            unhandledAttributes.push(slot);
+        } else {
+            interfaceIndex = Some(value);
         }
-        interfaceIndex = Some(value);
-        Ok(())
     };
     if let Some(ifp) = fields[4] {
-        mergeIndex(linkIndex(ifp)?)?;
+        mergeIndex(linkIndex(ifp)?, 4);
     }
     let gateway = if let Some(value) = fields[1] {
         if value.get(1) == Some(&18) {
-            mergeIndex(linkIndex(value)?)?;
+            mergeIndex(linkIndex(value)?, 1);
             // Link-layer bytes are outside routeGateway's IP model; expose the omission.
             if value[6] != 0 {
                 unhandledAttributes.push(1);
@@ -138,6 +139,8 @@ fn translate(
             unhandledAttributes.push(slot as u16);
         }
     }
+    unhandledAttributes.sort_unstable();
+    unhandledAttributes.dedup();
     Ok(routeRecord {
         destination: routePrefix {
             address: destination,
@@ -601,13 +604,36 @@ mod checks {
             mask[offset] = 127;
             assert!(prefix(&mask, family).is_err());
             mask[1] = 18;
-            assert_eq!(prefix(&mask, family).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                prefix(&mask, family).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
         }
+    }
+    #[test]
+    fn distinctLinkIndicesPreserveRouteInterfaceEvidence() {
+        let (mut payload, mask, flags) = fixture(false);
+        let mut ifp = [8, 18, 0, 0, 6, 0, 0, 0];
+        ifp[2..4].copy_from_slice(&9u16.to_ne_bytes());
+        payload.extend(ifp);
+        let row = translate(
+            &payload,
+            mask | (1 << 4),
+            8,
+            flags,
+            addressFamily::ipv4,
+            None,
+        )
+        .unwrap();
+        assert_eq!(row.directNextHop.unwrap().interfaceIndex, Some(8));
+        assert_eq!(row.unhandledAttributes, [1, 4]);
     }
     #[test]
     fn invalidMasksAndInterfacesFail() {
         let (payload, mask, flags) = fixture(false);
-        assert!(translate(&payload, mask, 8, flags, addressFamily::ipv4, None).is_err());
+        let row = translate(&payload, mask, 8, flags, addressFamily::ipv4, None).unwrap();
+        assert_eq!(row.directNextHop.unwrap().interfaceIndex, Some(8));
+        assert_eq!(row.unhandledAttributes, [1]);
         assert!(translate(&payload, mask, 7, flags, addressFamily::ipv6, None).is_err());
         let (payload, mask, _) = fixture(true);
         assert!(translate(&payload, mask, 7, 0, addressFamily::ipv4, None).is_err());
