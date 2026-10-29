@@ -45,7 +45,7 @@ pub fn listNetworkManagerVpnConnections(
     }
     #[cfg(target_os = "linux")]
     {
-        return crate::platform::linux::vpn::read(deadline, maxRecords);
+        crate::platform::linux::vpn::read(deadline, maxRecords)
     }
     #[cfg(not(target_os = "linux"))]
     {

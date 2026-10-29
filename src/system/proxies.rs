@@ -30,7 +30,7 @@ pub struct proxyEnvironment {
 /// Limits apply after each OS value is copied: 64 KiB/value and 256 KiB total encoded bytes.
 /// No settings changes, network access, logging, authentication, or automatic proxy application.
 pub fn readProxyEnvironment() -> io::Result<proxyEnvironment> {
-    readWith(|name| std::env::var_os(name))
+    readWith(std::env::var_os)
 }
 fn readWith(
     mut read: impl FnMut(&'static str) -> Option<OsString>,

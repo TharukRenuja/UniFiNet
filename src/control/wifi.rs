@@ -53,7 +53,7 @@ pub fn activateNetworkManagerProfile(
     validate(request)?;
     #[cfg(target_os = "linux")]
     {
-        return crate::platform::linux::wifiChanges::activate(deadline, request);
+        crate::platform::linux::wifiChanges::activate(deadline, request)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -495,7 +495,7 @@ pub fn deactivateNetworkManagerConnection(
     }
     #[cfg(target_os = "linux")]
     {
-        return crate::platform::linux::wifiChanges::deactivate(deadline, target);
+        crate::platform::linux::wifiChanges::deactivate(deadline, target)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -582,7 +582,7 @@ pub fn getNetworkManagerConnectionState(
     }
     #[cfg(target_os = "linux")]
     {
-        return crate::platform::linux::wifiState::read(deadline, target);
+        crate::platform::linux::wifiState::read(deadline, target)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -721,7 +721,7 @@ pub fn observeNetworkManagerConnection(
     }
     #[cfg(target_os = "linux")]
     {
-        return crate::platform::linux::wifiObserver::read(deadline, target);
+        crate::platform::linux::wifiObserver::read(deadline, target)
     }
     #[cfg(not(target_os = "linux"))]
     {

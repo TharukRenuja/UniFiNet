@@ -102,21 +102,20 @@ impl packetQuotaState {
                 "Lease does not match pinned authority or advance its revision",
             ));
         }
-        if let Some(limits) = &state.leaseLimits {
-            if state.active
+        if let Some(limits) = &state.leaseLimits
+            && (state.active
                 || limits.len() != lease.rows().len()
                 || limits
                     .iter()
                     .zip(lease.rows())
                     .any(|((endpoint, remaining), row)| {
                         endpoint != row.endpoint() || row.allowanceBytes() > *remaining
-                    })
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Lease exceeds the pinned retired ledger scope",
-                ));
-            }
+                    }))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Lease exceeds the pinned retired ledger scope",
+            ));
         }
         if let Some(limits) = &mut state.leaseLimits {
             for ((_, remaining), row) in limits.iter_mut().zip(lease.rows()) {

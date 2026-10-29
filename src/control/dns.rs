@@ -51,9 +51,9 @@ pub fn setResolvedDnsServers(
     #[cfg(target_os = "linux")]
     {
         crate::platform::linux::dnsChanges::setServers(deadline, request)?;
-        return Ok(resolvedDnsReceipt {
+        Ok(resolvedDnsReceipt {
             requested: request.clone(),
-        });
+        })
     }
     #[cfg(not(target_os = "linux"))]
     {

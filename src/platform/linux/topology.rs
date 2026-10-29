@@ -134,9 +134,9 @@ fn decode(data: &[u8], batch: &mut topologyBatch, limit: usize) {
             }
         };
         if let Some((domain, fixed)) = event {
-            if length < 16 + fixed || !validAttributes(&frame[16 + fixed..length]) {
-                batch.resyncRequired = true;
-            } else if batch.changes.len() == limit {
+            if length < 16 + fixed || !validAttributes(&frame[16 + fixed..length])
+                || batch.changes.len() == limit
+            {
                 batch.resyncRequired = true;
             } else {
                 batch.changes.push(topologyChange {

@@ -347,11 +347,9 @@ pub(super) fn queryError(error: &io::Error) -> networkManagerQueryError {
         let Some(current) = source else {
             break;
         };
-        if let Some(native) = current.downcast_ref::<zbus::Error>() {
-            if let zbus::Error::MethodError(name, _, _) = native {
-                detail.nativeErrorName = Some(name.as_str().to_owned());
-                break;
-            }
+        if let Some(zbus::Error::MethodError(name, _, _)) = current.downcast_ref::<zbus::Error>() {
+            detail.nativeErrorName = Some(name.as_str().to_owned());
+            break;
         }
         if let Some(native) = current.downcast_ref::<zbus::fdo::Error>() {
             if let zbus::fdo::Error::ZBus(inner) = native {

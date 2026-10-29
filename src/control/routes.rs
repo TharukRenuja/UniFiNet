@@ -69,13 +69,12 @@ fn validatePrefix(address: IpAddr, prefixLength: u8) -> io::Result<()> {
 }
 pub(crate) fn validateRoute(route: &routeSpec) -> io::Result<()> {
     validatePrefix(route.destination, route.prefixLength)?;
-    if let Some(gateway) = route.nextHop {
-        if gateway.is_ipv4() != route.destination.is_ipv4()
+    if let Some(gateway) = route.nextHop
+        && (gateway.is_ipv4() != route.destination.is_ipv4()
             || gateway.is_unspecified()
-            || gateway.is_multicast()
-        {
-            return Err(invalid());
-        }
+            || gateway.is_multicast())
+    {
+        return Err(invalid());
     }
     match route.context {
         routeChangeContext::linux {
@@ -440,13 +439,12 @@ pub fn changeNextHopObject(
     if spec.id == 0 || spec.interfaceIndex == 0 || spec.interfaceIndex > i32::MAX as u32 {
         return Err(invalid());
     }
-    if let Some(gateway) = spec.gateway {
-        if gateway.is_ipv4() != (spec.family == crate::system::addressFamily::ipv4)
+    if let Some(gateway) = spec.gateway
+        && (gateway.is_ipv4() != (spec.family == crate::system::addressFamily::ipv4)
             || gateway.is_unspecified()
-            || gateway.is_multicast()
-        {
-            return Err(invalid());
-        }
+            || gateway.is_multicast())
+    {
+        return Err(invalid());
     }
     #[cfg(target_os = "linux")]
     {

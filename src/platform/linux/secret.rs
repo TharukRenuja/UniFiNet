@@ -154,7 +154,7 @@ async fn openOn(connection: Connection, path: &str) -> io::Result<Arc<nativeColl
     body(&reply)?;
     let (output, session): (OwnedValue, OwnedObjectPath) =
         reply.body().deserialize().map_err(|_| invalid())?;
-    if String::try_from(output).map_err(|_| invalid())? != ""
+    if !String::try_from(output).map_err(|_| invalid())?.is_empty()
         || session.as_str() == "/"
         || session.as_str().len() > 512
     {
