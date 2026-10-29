@@ -111,7 +111,7 @@ pub struct routeLookup {
 /// No packets are sent. Not a guarantee for sockets with marks, binding, ports or other selectors.
 /// Native work can overrun the requested deadline; use a worker thread.
 pub fn lookupRoute(destination: IpAddr, timeout: Duration) -> io::Result<routeLookup> {
-    lookupWithSelectors(destination, None, None, timeout)
+    lookupWithSelectors(destination, None, None, None, timeout)
 }
 /// Asks for an outbound route constrained to a native nonzero interface index.
 /// This is an interface selector, not an IPv6 address zone, socket bind, or reachability test.
@@ -129,7 +129,7 @@ pub fn lookupRouteOnInterface(
             "Route interface index must be nonzero",
         ));
     }
-    lookupWithSelectors(destination, Some(interfaceIndex), None, timeout)
+    lookupWithSelectors(destination, Some(interfaceIndex), None, None, timeout)
 }
 /// Outbound route lookup with an explicit native packet mark, including zero.
 /// Linux uses RTA_MARK and the current effective UID; other OSes return Unsupported.
@@ -147,12 +147,51 @@ pub fn lookupRouteWithMark(
             "Route interface index must be nonzero",
         ));
     }
-    lookupWithSelectors(destination, interfaceIndex, Some(packetMark), timeout)
+    lookupWithSelectors(destination, interfaceIndex, Some(packetMark), None, timeout)
+}
+/// Optional route-decision inputs; absent values preserve each OS's native lookup defaults.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct routeLookupSelectors {
+    pub interfaceIndex: Option<u32>,
+    pub sourceAddress: Option<IpAddr>,
+    pub packetMark: Option<u32>,
+}
+/// Native outbound lookup combining supported selectors, without binding a socket or sending data.
+/// Linux supports all fields. Windows source lookup requires an explicit interface and rejects
+/// packet marks. macOS rejects source/mark selectors. Unsupported selectors are never ignored.
+/// Source must exclude unspecified/multicast/global-broadcast addresses and match the destination family; ownership is checked
+/// only by the OS. Missing selectedSource in the reply is not filled from this request.
+pub fn lookupRouteWithSelectors(
+    destination: IpAddr,
+    selectors: routeLookupSelectors,
+    timeout: Duration,
+) -> io::Result<routeLookup> {
+    if selectors.interfaceIndex == Some(0)
+        || selectors.sourceAddress.is_some_and(|source| {
+            source.is_ipv4() != destination.is_ipv4()
+                || source.is_unspecified()
+                || source.is_multicast()
+                || matches!(source, IpAddr::V4(value) if value.is_broadcast())
+        })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid route lookup selectors",
+        ));
+    }
+    lookupWithSelectors(
+        destination,
+        selectors.interfaceIndex,
+        selectors.packetMark,
+        selectors.sourceAddress,
+        timeout,
+    )
 }
 fn lookupWithSelectors(
     destination: IpAddr,
     interfaceIndex: Option<u32>,
     packetMark: Option<u32>,
+    sourceAddress: Option<IpAddr>,
     timeout: Duration,
 ) -> io::Result<routeLookup> {
     if timeout.is_zero() {
@@ -175,13 +214,26 @@ fn lookupWithSelectors(
             "Packet-mark route lookup unavailable on this OS",
         ));
     }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    if sourceAddress.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Source route lookup unavailable on this OS",
+        ));
+    }
     #[cfg(target_os = "linux")]
     {
-        crate::platform::linux::lookupRoute(destination, interfaceIndex, packetMark, deadline)
+        crate::platform::linux::lookupRoute(
+            destination,
+            interfaceIndex,
+            packetMark,
+            sourceAddress,
+            deadline,
+        )
     }
     #[cfg(target_os = "windows")]
     {
-        crate::platform::windows::lookupRoute(destination, interfaceIndex, deadline)
+        crate::platform::windows::lookupRoute(destination, interfaceIndex, sourceAddress, deadline)
     }
     #[cfg(target_os = "macos")]
     {

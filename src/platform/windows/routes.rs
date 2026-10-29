@@ -146,8 +146,16 @@ mod native {
     pub(crate) fn lookupRoute(
         destination: IpAddr,
         interfaceIndex: Option<u32>,
+        sourceAddress: Option<IpAddr>,
         deadline: Instant,
     ) -> io::Result<crate::system::routes::routeLookup> {
+        if sourceAddress.is_some() && interfaceIndex.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Windows source lookup requires an explicit interface",
+            ));
+        }
+        let requestedSource = sourceAddress.map(nativeDestination);
         remaining(deadline)?;
         let destinationAddress = nativeDestination(destination);
         let index = match interfaceIndex {
@@ -176,7 +184,9 @@ mod native {
             GetBestRoute2(
                 std::ptr::null(),
                 index,
-                std::ptr::null(),
+                requestedSource
+                    .as_ref()
+                    .map_or(std::ptr::null(), |source| source as *const _),
                 &destinationAddress,
                 0,
                 &mut row,

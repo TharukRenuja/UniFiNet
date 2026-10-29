@@ -291,6 +291,7 @@ pub(crate) fn lookupRoute(
     destination: IpAddr,
     interfaceIndex: Option<u32>,
     packetMark: Option<u32>,
+    sourceAddress: Option<IpAddr>,
     deadline: Instant,
 ) -> io::Result<crate::system::routes::routeLookup> {
     remaining(deadline)?;
@@ -324,6 +325,13 @@ pub(crate) fn lookupRoute(
     };
     if let Some(index) = interfaceIndex {
         request.attributes.push(RouteAttribute::Oif(index));
+    }
+    if let Some(source) = sourceAddress {
+        request.header.source_prefix_length = if source.is_ipv4() { 32 } else { 128 };
+        request.attributes.push(RouteAttribute::Source(match source {
+            IpAddr::V4(value) => value.into(),
+            IpAddr::V6(value) => value.into(),
+        }));
     }
     if let Some(mark) = packetMark {
         request.attributes.push(RouteAttribute::Mark(mark));

@@ -310,7 +310,7 @@ The macOS `macosXpc` feature compiles `native/macos/protocols.m` with the Apple 
 
 ## Marked and interface route lookup
 
-Build cargo test --locked --offline --no-default-features --features routeInfo --test routes --no-run. As an ordinary user, pass the absolute printed routes executable to sh tests/native/route-lookup.sh /absolute/routes-test. The script validates the fixture, creates a fresh mapped-user/network namespace and applies a35second external limit. The fixture checks namespace isolation, creates disposable veth interfaces/routes and tests IPv4/IPv6 interface selection plus mark/mask/zero-mark policy decisions. It removes its rules and table routes before namespace exit. No host route or rule is changed; no traffic packets are generated. This does not qualify other selectors, forwarding behavior or races with administrators.
+Build cargo test --locked --offline --no-default-features --features routeInfo --test routes --no-run. As an ordinary user, pass the absolute printed routes executable to sh tests/native/route-lookup.sh /absolute/routes-test. The script validates the fixture, creates a fresh mapped-user/network namespace and applies a35second external limit. The fixture checks namespace isolation, creates disposable veth interfaces/routes and tests IPv4/IPv6 interface selection, mark/mask/zero-mark policy decisions, source-address rules and combined source/interface/mark lookups. It removes its rules and table routes before namespace exit. No host route or rule is changed; no traffic packets are generated. This does not qualify protocol/port/ingress selectors, forwarding behavior or races with administrators.
 
 | Runner | Native effect |
 | --- | --- |

@@ -270,6 +270,62 @@ fn isolatedInterfaceRouteLookup() {
             Some(second)
         );
         run(&[flag, "rule", "del", "priority", "999"]);
+        assert_eq!(
+            lookupRoute(destination, Duration::from_secs(2))
+                .unwrap()
+                .route
+                .directNextHop
+                .unwrap()
+                .interfaceIndex,
+            Some(first)
+        );
+        use unifinet::system::routes::{lookupRouteWithSelectors, routeLookupSelectors};
+        let source: std::net::IpAddr = if destination.is_ipv4() {
+            "198.51.100.1"
+        } else {
+            "2001:db8:1::1"
+        }
+        .parse()
+        .unwrap();
+        run(&[
+            flag,
+            "rule",
+            "add",
+            "priority",
+            "998",
+            "from",
+            &source.to_string(),
+            "table",
+            "70000",
+        ]);
+        let selected = lookupRouteWithSelectors(
+            destination,
+            routeLookupSelectors {
+                sourceAddress: Some(source),
+                ..Default::default()
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(
+            selected.route.directNextHop.unwrap().interfaceIndex,
+            Some(second)
+        );
+        run(&[flag, "rule", "del", "priority", "998"]);
+        let selected = lookupRouteWithSelectors(
+            destination,
+            routeLookupSelectors {
+                sourceAddress: Some(source),
+                interfaceIndex: Some(second),
+                packetMark: Some(0x12),
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(
+            selected.route.directNextHop.unwrap().interfaceIndex,
+            Some(second)
+        );
         run(&[flag, "rule", "del", "priority", "1000"]);
         run(&[
             flag, "route", "del", "table", "70000", &host, "dev", "proofb",
@@ -314,4 +370,84 @@ fn markedLookupRejectsInvalidBoundsBeforeNativeWork() {
             capabilityStatus::notImplemented
         }
     );
+}
+
+#[test]
+fn sourceLookupValidatesSelectorsBeforeNativeWork() {
+    use unifinet::system::routes::{lookupRouteWithSelectors, routeLookupSelectors};
+    let destination = "127.0.0.1".parse().unwrap();
+    for source in ["::1", "0.0.0.0", "224.0.0.1", "255.255.255.255"] {
+        let selectors = routeLookupSelectors {
+            sourceAddress: Some(source.parse().unwrap()),
+            ..Default::default()
+        };
+        assert_eq!(
+            lookupRouteWithSelectors(destination, selectors, Duration::from_secs(1))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    let selectors = routeLookupSelectors {
+        interfaceIndex: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(
+        lookupRouteWithSelectors(destination, selectors, Duration::from_secs(1))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            lookupRouteWithSelectors(destination, routeLookupSelectors::default(), timeout)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    assert_eq!(
+        lookupRouteWithSelectors(
+            destination,
+            routeLookupSelectors {
+                sourceAddress: Some(destination),
+                ..Default::default()
+            },
+            Duration::from_secs(1)
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn nativeSourceLookupUsesExplicitLoopbackInterface() {
+    use unifinet::system::routes::{lookupRoute, lookupRouteWithSelectors, routeLookupSelectors};
+    for address in ["127.0.0.1", "::1"] {
+        let destination = address.parse().unwrap();
+        let original = lookupRoute(destination, Duration::from_secs(3)).unwrap();
+        let index = original
+            .route
+            .directNextHop
+            .unwrap()
+            .interfaceIndex
+            .unwrap();
+        let selected = lookupRouteWithSelectors(
+            destination,
+            routeLookupSelectors {
+                sourceAddress: Some(destination),
+                interfaceIndex: Some(index),
+                packetMark: None,
+            },
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        assert_eq!(selected.destination, destination);
+        assert_eq!(
+            selected.route.directNextHop.unwrap().interfaceIndex,
+            Some(index)
+        );
+    }
 }

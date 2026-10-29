@@ -2009,3 +2009,15 @@ The mode strings describe provider configuration. dnssecSupported is the native 
 routeInfo adds lookupRouteWithMark(destination, optionalInterfaceIndex, packetMark, timeout). Linux sends an explicit RTA_MARK, including zero, with the existing current effective UID and optional output-interface selector. This asks the kernel for an outbound decision; it sends no packets and does not set a socket mark or change routing policy. Other platforms return Unsupported after argument/deadline validation.
 
 The answer reflects current policy for those inputs. Source address, protocol, ports, ingress interface and other selectors remain unspecified; it cannot guarantee the route of an application socket with different context. Kernel errors and cooperative deadline limits remain visible. Capability discovery adds inspectionOperation::markedRouteLookup, requiring exhaustive matches to be updated. Mark semantics follow [iproute2 route get](https://man7.org/linux/man-pages/man8/ip-route.8.html).
+
+## Combined route selectors
+
+routeInfo exposes routeLookupSelectors with optional interfaceIndex, sourceAddress and packetMark, plus lookupRouteWithSelectors(destination, selectors, timeout). Default selectors keep native defaults. Sources must match the destination family and exclude unspecified, multicast and global-broadcast addresses; the OS retains responsibility for further validity. No socket binding, packet transmission or policy change occurs.
+
+| Backend | Source selector | Interface | Packet mark |
+| --- | --- | --- | --- |
+| Linux rtnetlink | RTA_SRC, optional | Optional | Optional, including zero |
+| Windows IP Helper | GetBestRoute2 source input; requires explicit interface | Required with source, optional otherwise | Unsupported |
+| macOS routing socket | Unsupported | Optional | Unsupported |
+
+Unsupported combinations return Unsupported; selectors are never silently dropped. This does not yet model protocol/ports/ingress context or guarantee a real socket's path. Requested source is distinct from native selectedSource: missing reply evidence is retained as missing. Windows behavior follows the documented [GetBestRoute2 contract](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getbestroute2). Capability discovery adds sourceRouteLookup, requiring exhaustive matches to be updated. Existing lookupRoute, lookupRouteOnInterface and lookupRouteWithMark remain available.
