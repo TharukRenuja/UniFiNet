@@ -341,3 +341,109 @@ fn updateCheckpointsPreserveRevocationAndRejectReplay() {
     malformed[6..8].copy_from_slice(&1u16.to_be_bytes());
     assert!(flowPolicyUpdate::decode(&malformed).is_err());
 }
+
+#[test]
+fn explicitInboundUsesRemotePrefixAndLocalServicePort() {
+    for (network, prefix, remote, local, outside) in [
+        (
+            "192.0.2.0",
+            24,
+            "192.0.2.5",
+            "198.51.100.1:443",
+            "192.0.3.1",
+        ),
+        (
+            "2001:db8:1::",
+            64,
+            "2001:db8:1::5",
+            "[2001:db8:2::1]:443",
+            "2001:db8:3::1",
+        ),
+    ] {
+        let policy = flowPolicy::new(7, &[rule(network, prefix), rule(network, prefix)]).unwrap();
+        let remote = remote.parse().unwrap();
+        let local: SocketAddr = local.parse().unwrap();
+        let result = policy.evaluateInbound(Some(remote), Some(local), Some(socketProtocol::tcp));
+        assert_eq!(result.revision, 7);
+        assert_eq!(result.decision, flowDecision::block { ruleIndex: 0 });
+        assert_eq!(
+            policy
+                .evaluateInbound(
+                    Some(outside.parse().unwrap()),
+                    Some(local),
+                    Some(socketProtocol::tcp)
+                )
+                .decision,
+            flowDecision::allow
+        );
+        assert_eq!(
+            policy
+                .evaluateInbound(Some(remote), Some(local), Some(socketProtocol::udp))
+                .decision,
+            flowDecision::allow
+        );
+        let mut wrongPort = local;
+        wrongPort.set_port(80);
+        assert_eq!(
+            policy
+                .evaluateInbound(Some(remote), Some(wrongPort), Some(socketProtocol::tcp))
+                .decision,
+            flowDecision::allow
+        );
+        assert_eq!(
+            policy
+                .evaluate(
+                    Some(flowDirection::inbound),
+                    Some(local),
+                    Some(socketProtocol::tcp)
+                )
+                .decision,
+            flowDecision::outOfScope
+        );
+        let empty = flowPolicy::new(8, &[]).unwrap();
+        assert_eq!(
+            empty
+                .evaluateInbound(Some(remote), Some(local), Some(socketProtocol::tcp))
+                .decision,
+            flowDecision::allow
+        );
+        for (source, endpoint, protocol) in [
+            (None, Some(local), Some(socketProtocol::tcp)),
+            (Some(remote), None, Some(socketProtocol::tcp)),
+            (Some(remote), Some(local), None),
+        ] {
+            assert_eq!(
+                empty.evaluateInbound(source, endpoint, protocol).decision,
+                flowDecision::insufficientEvidence
+            );
+        }
+    }
+}
+#[test]
+fn inboundInvalidOrUnknownMetadataCannotAllow() {
+    let policy = flowPolicy::new(1, &[]).unwrap();
+    for (remote, local) in [
+        ("0.0.0.0", "198.51.100.1:443"),
+        ("::", "[2001:db8::1]:443"),
+        ("224.0.0.1", "198.51.100.1:443"),
+        ("ff02::1", "[2001:db8::1]:443"),
+        ("192.0.2.1", "0.0.0.0:443"),
+        ("2001:db8::1", "[::]:443"),
+        ("192.0.2.1", "198.51.100.1:0"),
+        ("2001:db8::1", "[2001:db8::2]:0"),
+        ("192.0.2.1", "[2001:db8::1]:443"),
+        ("2001:db8::1", "198.51.100.1:443"),
+        ("::ffff:192.0.2.1", "198.51.100.1:443"),
+    ] {
+        assert_eq!(
+            policy
+                .evaluateInbound(
+                    Some(remote.parse().unwrap()),
+                    Some(local.parse().unwrap()),
+                    Some(socketProtocol::tcp)
+                )
+                .decision,
+            flowDecision::insufficientEvidence
+        );
+    }
+}

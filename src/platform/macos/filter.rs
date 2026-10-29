@@ -62,6 +62,39 @@ pub(crate) fn evaluate(
     policy.evaluate(nativeDirection, nativeDestination, nativeProtocol)
 }
 #[cfg(target_os = "macos")]
+pub(crate) fn evaluateInbound(
+    policy: &crate::control::flows::flowPolicy,
+    flow: &objc2_network_extension::NEFilterFlow,
+) -> crate::control::flows::flowPolicyResult {
+    use crate::control::flows::{flowDecision, flowDirection, flowPolicyResult};
+    use objc2_network_extension::NEFilterSocketFlow;
+    match direction(unsafe { flow.direction() }.0) {
+        Some(flowDirection::outbound) => {
+            return flowPolicyResult {
+                revision: policy.revision(),
+                decision: flowDecision::outOfScope,
+            };
+        }
+        None => {
+            return flowPolicyResult {
+                revision: policy.revision(),
+                decision: flowDecision::insufficientEvidence,
+            };
+        }
+        Some(flowDirection::inbound) => (),
+    }
+    let Some(socket) = flow.downcast_ref::<NEFilterSocketFlow>() else {
+        return policy.evaluateInbound(None, None, None);
+    };
+    policy.evaluateInbound(
+        endpoint(socket, false).map(|remote| remote.ip()),
+        endpoint(socket, true),
+        protocol(unsafe { socket.socketType() }, unsafe {
+            socket.socketProtocol()
+        }),
+    )
+}
+#[cfg(target_os = "macos")]
 #[allow(deprecated)] // Public legacy endpoint API; no DNS guessing from remoteHostname.
 pub(crate) fn endpoint(
     socket: &objc2_network_extension::NEFilterSocketFlow,

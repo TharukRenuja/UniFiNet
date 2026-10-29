@@ -70,16 +70,7 @@ impl flowPolicy {
             (Some(flowDirection::outbound), Some(destination), Some(protocol))
                 if destination.port() != 0 && !destination.ip().is_unspecified() =>
             {
-                self.rules
-                    .iter()
-                    .position(|rule| {
-                        rule.port == destination.port()
-                            && rule.protocol == protocol
-                            && contains(rule, destination.ip())
-                    })
-                    .map_or(flowDecision::allow, |ruleIndex| flowDecision::block {
-                        ruleIndex,
-                    })
+                self.endpointDecision(destination.ip(), destination.port(), protocol)
             }
             _ => flowDecision::insufficientEvidence,
         };
@@ -87,6 +78,50 @@ impl flowPolicy {
             revision: self.revision,
             decision,
         }
+    }
+    /// Explicit inbound evaluation: rules match the remote source prefix and LOCAL service port.
+    /// Keep inbound policy in a separately authenticated/published scope from outbound policy;
+    /// the existing record format does not carry a direction. No native controller is changed.
+    /// Missing/unspecified endpoints, local port zero, multicast source or different IP families
+    /// remain insufficient evidence. Remote source port is not a selector. No DNS, allocation,
+    /// socket state, interface filtering or existing-flow re-evaluation is performed.
+    pub fn evaluateInbound(
+        &self,
+        remoteAddress: Option<IpAddr>,
+        localEndpoint: Option<SocketAddr>,
+        protocol: Option<socketProtocol>,
+    ) -> flowPolicyResult {
+        let decision = match (remoteAddress, localEndpoint, protocol) {
+            (Some(remote), Some(local), Some(protocol))
+                if !remote.is_unspecified()
+                    && !remote.is_multicast()
+                    && !local.ip().is_unspecified()
+                    && local.port() != 0
+                    && remote.is_ipv4() == local.is_ipv4() =>
+            {
+                self.endpointDecision(remote, local.port(), protocol)
+            }
+            _ => flowDecision::insufficientEvidence,
+        };
+        flowPolicyResult {
+            revision: self.revision,
+            decision,
+        }
+    }
+    fn endpointDecision(
+        &self,
+        address: IpAddr,
+        port: u16,
+        protocol: socketProtocol,
+    ) -> flowDecision {
+        self.rules
+            .iter()
+            .position(|rule| {
+                rule.port == port && rule.protocol == protocol && contains(rule, address)
+            })
+            .map_or(flowDecision::allow, |ruleIndex| flowDecision::block {
+                ruleIndex,
+            })
     }
 }
 /// In-memory publication state for an authorized host; no authentication, persistence,
@@ -160,6 +195,12 @@ pub use objc2_network_extension::{NEFilterFlow, NEFilterNewFlowVerdict};
 #[cfg(all(feature = "macosFilter", target_os = "macos"))]
 pub fn evaluateMacosFlow(policy: &flowPolicy, flow: &NEFilterFlow) -> flowPolicyResult {
     crate::platform::macos::filter::evaluate(policy, flow)
+}
+/// Explicit inbound callback evaluation. Non-inbound flows are outOfScope; unknown direction
+/// stays insufficient. Supply a policy authenticated for inbound source/local-port semantics.
+#[cfg(all(feature = "macosFilter", target_os = "macos"))]
+pub fn evaluateMacosInboundFlow(policy: &flowPolicy, flow: &NEFilterFlow) -> flowPolicyResult {
+    crate::platform::macos::filter::evaluateInbound(policy, flow)
 }
 /// Converts only definite allow/block decisions. None requires the host's explicit native
 /// deferral/out-of-scope policy; it must never be silently treated as an allow verdict.
