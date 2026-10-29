@@ -1969,3 +1969,5 @@ Capture metadata decoding also recognizes native DLT_LOOP108, using the shared b
 
 
 With `systemDns`, `system::dns::getDnsLinkConfiguration(interfaceIndex)` reads an existing systemd-resolved Link on Linux. It returns that interface's DNS servers, search/routing domains and DNS `defaultRoute` flag. The flag concerns DNS routing, not the IP default route. This blocking read pins the existing service owner, uses three-second per-call deadlines and does not activate a service or change settings. A disappearing interface or unavailable provider returns an error; other platforms currently return `Unsupported`. The snapshot does not predict every application's resolver choice, resolve provider precedence, or provide an atomic view across interface changes. Link fallback servers are unreported (`None`).
+
+Native macOS filter reports leave `appIdentifier` unknown because `NEFilterFlow.sourceAppIdentifier` is unavailable on macOS. Explicit process capture uses the separately represented source-app/source-process audit-token evidence; it does not invent a bundle identifier from a PID.

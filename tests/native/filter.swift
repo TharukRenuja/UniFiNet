@@ -28,7 +28,7 @@ final class filterProbe: NEFilterDataProvider {
         _ = report.bytesInboundCount
         _ = report.bytesOutboundCount
         _ = report.flow?.identifier.uuidString
-        _ = report.flow?.sourceAppIdentifier
+        _ = report.flow?.sourceAppAuditToken
     }
 
     override func stopFilter(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {

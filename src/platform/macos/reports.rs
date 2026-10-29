@@ -16,10 +16,8 @@ pub(crate) fn decode(
         super::filter::boundedString(&identifier, 36)
             .filter(|value| value.len() == 36 && value.is_ascii())
     });
-    let appIdentifier = flow
-        .as_ref()
-        .and_then(|value| unsafe { value.sourceAppIdentifier() })
-        .and_then(|value| super::filter::boundedString(&value, 1024));
+    // sourceAppIdentifier is unavailable on macOS; audit evidence is separate.
+    let appIdentifier = None;
     Ok(macosFlowReport {
         processes: if captureProcesses {
             Some(match flow.as_deref() {
