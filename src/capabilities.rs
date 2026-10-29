@@ -9,6 +9,7 @@ pub enum controlOperation {
     socketCgroupBlock,
     applicationPathBlock,
     interfaceTokenBucket,
+    interfaceFairQueue,
     socketFlowShape,
     packetDevice,
     /// Guarded lease receiver; compiled support does not supply durable authority.
@@ -96,7 +97,7 @@ pub fn getCompiledCapability(operation: controlOperation) -> compiledCapability 
             windows,
             nativeScope::windowsPathIdentity,
         ),
-        interfaceTokenBucket => (
+        interfaceTokenBucket | interfaceFairQueue => (
             cfg!(feature = "queueControl"),
             linux,
             nativeScope::interfaceEgress,
@@ -183,6 +184,8 @@ pub enum inspectionOperation {
     tcpConnectionInfo,
     processTcpConnectionInfo,
     processInventory,
+    processImageReference,
+    dnsLinkConfiguration,
     processSockets,
     socketTables,
     socketDescriptors,
@@ -254,6 +257,8 @@ pub fn getCompiledInspection(operation: inspectionOperation) -> capabilityStatus
         tcpConnectionInfo => (cfg!(feature = "tcpConnections"), linux),
         processTcpConnectionInfo => (cfg!(feature = "processTcpInfo"), linux),
         processInventory => (cfg!(feature = "processInfo"), desktop),
+        processImageReference => (cfg!(feature = "processInfo"), linux),
+        dnsLinkConfiguration => (cfg!(feature = "systemDns"), linux),
         processSockets => (cfg!(feature = "processSockets"), desktop),
         socketTables => (cfg!(feature = "socketInfo"), linux || windows),
         socketDescriptors | processSocketDetails => (cfg!(feature = "socketInfo"), linux || mac),
@@ -491,5 +496,26 @@ mod inboundDiscoveryChecks {
                 }
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod addedOperationChecks {
+    use super::*;
+    #[test]
+    fn newNativeOperationsPreserveFeatureAndPlatformBoundaries() {
+        let fair = getCompiledCapability(controlOperation::interfaceFairQueue);
+        assert_eq!(
+            fair,
+            getCompiledCapability(controlOperation::interfaceTokenBucket)
+        );
+        assert_eq!(
+            getCompiledInspection(inspectionOperation::processImageReference),
+            classify(cfg!(feature = "processInfo"), cfg!(target_os = "linux"))
+        );
+        assert_eq!(
+            getCompiledInspection(inspectionOperation::dnsLinkConfiguration),
+            classify(cfg!(feature = "systemDns"), cfg!(target_os = "linux"))
+        );
     }
 }
