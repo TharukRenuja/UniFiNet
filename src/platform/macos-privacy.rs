@@ -64,13 +64,8 @@ pub(crate) fn validate(file: &File) -> io::Result<()> {
 }
 #[cfg(test)]
 mod checks {
-    use std::{fs::File, io, os::fd::AsRawFd};
-    fn denied() -> io::Error {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Policy storage ownership or permissions rejected",
-        )
-    }
+    use super::{acl_free, emptyAcl};
+    use std::{ffi::c_void, ptr};
     unsafe extern "C" {
         fn acl_init(count: libc::c_int) -> *mut c_void;
         fn acl_create_entry(acl: *mut *mut c_void, entry: *mut *mut c_void) -> libc::c_int;

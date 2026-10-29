@@ -15,7 +15,15 @@ fn main() {
     } else {
         "bpfeb"
     };
-    let status = std::process::Command::new("clang")
+    let mut compiler = std::process::Command::new("clang");
+    // Debian keeps target UAPI asm headers outside the generic include directory.
+    if let Some(tuple) = multiarchTuple(&std::env::var("CARGO_CFG_TARGET_ARCH").unwrap()) {
+        let include = std::path::PathBuf::from("/usr/include").join(tuple);
+        if include.join("asm/types.h").is_file() {
+            compiler.arg("-isystem").arg(include);
+        }
+    }
+    let status = compiler
         .args([
             "-O2",
             "-g",
@@ -34,4 +42,22 @@ fn main() {
         status.success(),
         "trafficObserve kernel asset compilation failed"
     );
+}
+
+fn multiarchTuple(architecture: &str) -> Option<&'static str> {
+    match architecture {
+        "x86_64" => Some("x86_64-linux-gnu"),
+        "aarch64" => Some("aarch64-linux-gnu"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod checks {
+    #[test]
+    fn uapiHeadersFollowTargetArchitecture() {
+        assert_eq!(super::multiarchTuple("x86_64"), Some("x86_64-linux-gnu"));
+        assert_eq!(super::multiarchTuple("aarch64"), Some("aarch64-linux-gnu"));
+        assert_eq!(super::multiarchTuple("unknown"), None);
+    }
 }

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """CI planner tests; no native activation or network access."""
+import contextlib
+import io
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -32,6 +34,15 @@ class ciChecks(unittest.TestCase):
                     self.assertIn("--offline", command)
                 else:
                     self.assertIn(command[1], ["tests/native/filter.sh", "tests/native/xpc.sh"])
+
+    def testEarlierFailureRemainsVisibleAfterPassingFinalCommand(self):
+        output = io.StringIO()
+        report = {"commands": [{"group": "all-features-build", "state": "failed", "exitCode": 101},
+                               {"group": "capture-parser", "state": "passed", "exitCode": 0}]}
+        with contextlib.redirect_stdout(output):
+            ci.printSummary(report)
+        self.assertIn("all-features-build: failed (exit 101)", output.getvalue())
+        self.assertIn("capture-parser: passed (exit 0)", output.getvalue())
 
     def testMismatchedHostCannotMasqueradeAsNativeExecution(self):
         result = subprocess.CompletedProcess([], 0, "rustc test\nhost: x86_64-unknown-linux-gnu\n", "")

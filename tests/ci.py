@@ -43,6 +43,14 @@ def verifyTarget(target):
     return result.stdout.strip()
 
 
+def printSummary(report):
+    print("\nVerification summary:", flush=True)
+    for row in report["commands"]:
+        print(f"  {row['group']}: {row['state']} (exit {row.get('exitCode', 'unknown')})", flush=True)
+    if "reason" in report:
+        print(f"  Runner error: {report['reason']}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
@@ -87,6 +95,7 @@ def main():
             report["reason"] = type(error).__name__
         finally:
             save()
+            printSummary(report)
     return 0 if report["state"] == "passed" else 1
 
 

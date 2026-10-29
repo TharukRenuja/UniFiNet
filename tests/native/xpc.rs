@@ -48,6 +48,7 @@ fn signedServerRole() {
                 action: 1,
                 flowId: None,
                 appIdentifier: None,
+                processes: None,
                 direction: None,
                 socketFamily: None,
                 socketType: None,
