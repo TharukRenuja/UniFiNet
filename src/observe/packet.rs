@@ -16,6 +16,8 @@ pub enum packetFormat {
     loopbackBigEndian,
     /// Libpcap PPP layout, with optional ff03 address/control and compressed protocol field.
     ppp,
+    /// PPPoE session header and payload, excluding the Ethernet header.
+    pppoe,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,7 +31,7 @@ pub struct packetMetadata {
     pub fragmented: bool,
 }
 
-/// Decodes explicitly selected Ethernet, raw IP, PPP, loopback or Linux cooked byte layouts.
+/// Decodes explicitly selected Ethernet, raw IP, PPP/PPPoE, loopback or Linux cooked byte layouts.
 /// Requires complete declared IP/transport lengths; no checksum validation or reassembly.
 /// Unsupported links/non-IP records are errors. Loopback byte order must match the capture source.
 pub fn decodePacket(format: packetFormat, data: &[u8]) -> io::Result<packetMetadata> {
@@ -45,6 +47,7 @@ pub fn decodePacket(format: packetFormat, data: &[u8]) -> io::Result<packetMetad
         packetFormat::rawIp => SlicedPacket::from_ip(data),
         packetFormat::linuxSll2 => SlicedPacket::from_ip(cooked2Payload(data)?),
         packetFormat::ppp => SlicedPacket::from_ip(pppPayload(data)?),
+        packetFormat::pppoe => SlicedPacket::from_ip(pppoePayload(data)?),
         packetFormat::loopbackLittleEndian => SlicedPacket::from_ip(loopbackPayload(data, true)?),
         packetFormat::loopbackBigEndian => SlicedPacket::from_ip(loopbackPayload(data, false)?),
     }
@@ -676,6 +679,91 @@ mod pppChecks {
                 pppPayload(bytes).unwrap_err().kind(),
                 io::ErrorKind::InvalidData
             );
+        }
+    }
+}
+
+/// RFC 2516 starts at Protocol-ID; negotiated protocol compression is permitted.
+fn pppoePayload(bytes: &[u8]) -> io::Result<&[u8]> {
+    if bytes.len() < 7
+        || bytes[0] != 0x11
+        || bytes[1] != 0
+        || matches!(u16::from_be_bytes([bytes[2], bytes[3]]), 0 | 0xffff)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid PPPoE session header",
+        ));
+    }
+    let length = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+    let payload = bytes
+        .get(6..6 + length)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Truncated PPPoE payload"))?;
+    if payload.starts_with(&[0xff, 0x03]) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "PPPoE excludes PPP address/control fields",
+        ));
+    }
+    pppPayload(payload)
+}
+
+#[cfg(test)]
+mod pppoeChecks {
+    use super::*;
+    #[test]
+    fn sessionLengthsProtocolsAndHeadersAreValidated() {
+        for ipv6 in [false, true] {
+            let builder = if ipv6 {
+                etherparse::PacketBuilder::ipv6([1; 16], [2; 16], 64).udp(123, 456)
+            } else {
+                etherparse::PacketBuilder::ipv4([1, 2, 3, 4], [5, 6, 7, 8], 64).udp(123, 456)
+            };
+            let mut ip = Vec::new();
+            builder.write(&mut ip, b"fixture").unwrap();
+            let expected = decodePacket(packetFormat::rawIp, &ip).unwrap();
+            let mut bytes = vec![0x11, 0, 0, 1];
+            bytes.extend_from_slice(&((ip.len() + 2) as u16).to_be_bytes());
+            bytes.extend_from_slice(&[0, if ipv6 { 0x57 } else { 0x21 }]);
+            bytes.extend_from_slice(&ip);
+            assert_eq!(decodePacket(packetFormat::pppoe, &bytes).unwrap(), expected);
+            for end in 0..bytes.len() {
+                assert!(decodePacket(packetFormat::pppoe, &bytes[..end]).is_err());
+            }
+            let mut compressed = bytes.clone();
+            compressed.remove(6);
+            compressed[4..6].copy_from_slice(&((ip.len() + 1) as u16).to_be_bytes());
+            assert_eq!(
+                decodePacket(packetFormat::pppoe, &compressed).unwrap(),
+                expected
+            );
+            let mut padded = bytes.clone();
+            padded.extend_from_slice(&[0xff; 16]);
+            assert_eq!(
+                decodePacket(packetFormat::pppoe, &padded).unwrap(),
+                expected
+            );
+            for (index, value) in [
+                (0, 0x21),
+                (0, 0x12),
+                (1, 9),
+                (3, 0),
+                (6, 0xff),
+                (7, 0x20),
+                (8, 0),
+            ] {
+                let mut invalid = bytes.clone();
+                invalid[index] = value;
+                assert!(decodePacket(packetFormat::pppoe, &invalid).is_err());
+            }
+            for length in [0u16, 1, 2, u16::MAX] {
+                let mut invalid = bytes.clone();
+                invalid[4..6].copy_from_slice(&length.to_be_bytes());
+                assert!(decodePacket(packetFormat::pppoe, &invalid).is_err());
+            }
+            bytes[2..4].copy_from_slice(&0xffffu16.to_be_bytes());
+            assert!(decodePacket(packetFormat::pppoe, &bytes).is_err());
         }
     }
 }

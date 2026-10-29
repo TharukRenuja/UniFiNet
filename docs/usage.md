@@ -1981,3 +1981,9 @@ With `queueControl`, `control::queues::createFairQueue(timeout, fairQueueRequest
 macOS route snapshots use the route-header interface index when available. Differing link-layer gateway/interface indices do not invalidate the route; their attribute slots are reported as unmodeled so callers do not mistake the simplified next-hop model for complete link metadata.
 
 Capability discovery includes `controlOperation::interfaceFairQueue`, `inspectionOperation::processImageReference` and `inspectionOperation::dnsLinkConfiguration`. Their feature and platform states stay separate from runtime permissions, kernel/provider presence and native verification. FQ-CoDel and TBF share an interface-egress scope but have different semantics; capability equality does not make their policies interchangeable. Consumers exhaustively matching the control-operation enum must handle the added variant.
+
+## PPPoE session metadata
+
+With packetInfo, decodePacket(packetFormat::pppoe, bytes) accepts a PPPoE session header followed by its PPP payload, excluding the Ethernet header. IPv4/IPv6 reuse existing complete IP/transport validation. The parser checks version/type, session code, session ID and declared payload length; bytes after that length are padding and ignored. Compressed and uncompressed PPP protocol IDs are accepted; address/control fields and non-IP protocols are rejected.
+
+This is a pure byte parser: no discovery, authentication, session management, native capture layout auto-detection, checksum validation or reassembly. Existing Ethernet decoding and capture snapshot behavior are unchanged. Exhaustive packetFormat matches must handle the new pppoe variant. Header rules follow [RFC 2516](https://www.rfc-editor.org/rfc/rfc2516), sections 4, 6 and 7.
