@@ -41,7 +41,8 @@ fn prefix(mask: &[u8], family: addressFamily) -> io::Result<u8> {
     } else {
         (8, 16, 30)
     };
-    if mask.len() > 1 && ![0, nativeFamily].contains(&mask[1]) {
+    // Native radix masks can fill skipped sockaddr header bytes with ones.
+    if mask.len() > 1 && ![0, nativeFamily, 255].contains(&mask[1]) {
         return Err(invalid("Route mask family mismatch"));
     }
     let mut ones = 0u8;
@@ -588,6 +589,20 @@ mod checks {
         assert!(row.preferredSource.is_none());
         assert_eq!(row.unhandledAttributes, vec![5]);
         assert!(row.nextHops.is_empty());
+    }
+    #[test]
+    fn radixMaskHeaderDoesNotChangeAddressPrefix() {
+        for (family, offset, width) in [(addressFamily::ipv4, 4, 4), (addressFamily::ipv6, 8, 16)] {
+            let mut mask = vec![255; offset + width];
+            mask[0] = mask.len() as u8;
+            assert_eq!(prefix(&mask, family).unwrap(), (width * 8) as u8);
+            mask[offset + width - 1] = 0;
+            assert_eq!(prefix(&mask, family).unwrap(), ((width - 1) * 8) as u8);
+            mask[offset] = 127;
+            assert!(prefix(&mask, family).is_err());
+            mask[1] = 18;
+            assert_eq!(prefix(&mask, family).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
     }
     #[test]
     fn invalidMasksAndInterfacesFail() {
