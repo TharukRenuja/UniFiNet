@@ -244,3 +244,7 @@ required-features = ["legacyAccounting"]
 [[example]]
 name = "dns-link"
 required-features = ["systemDns"]
+
+[[example]]
+name = "systemd-dns-plan"
+required-features = ["systemDns"]

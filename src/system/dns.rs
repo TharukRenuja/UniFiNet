@@ -394,6 +394,169 @@ mod domainMatchChecks {
     }
 }
 
+#[cfg(all(test, feature = "systemDns", target_os = "linux"))]
+mod systemdRoutePlanChecks {
+    use super::*;
+
+    fn server(interfaceIndex: Option<u32>) -> dnsServer {
+        dnsServer {
+            providerScope: None,
+            interfaceIndex,
+            address: "192.0.2.53".parse().unwrap(),
+            scopeId: None,
+            port: None,
+            tlsServerName: None,
+        }
+    }
+
+    fn domain(interfaceIndex: Option<u32>, name: &str) -> dnsDomain {
+        dnsDomain {
+            providerScope: None,
+            interfaceIndex,
+            name: name.to_owned(),
+            role: dnsDomainRole::routing,
+            routeOnly: Some(true),
+        }
+    }
+
+    fn global(
+        domains: Vec<dnsDomain>,
+        servers: Vec<dnsServer>,
+        fallback: Option<Vec<dnsServer>>,
+    ) -> dnsConfiguration {
+        dnsConfiguration {
+            provider: "systemdResolved",
+            servers,
+            fallbackServers: fallback,
+            domains,
+        }
+    }
+
+    fn link(interfaceIndex: u32, defaultRoute: bool) -> dnsLinkConfiguration {
+        dnsLinkConfiguration {
+            interfaceIndex,
+            defaultRoute,
+            dnsOverTls: None,
+            dnssec: None,
+            dnssecSupported: None,
+            nativeScopesMask: None,
+            configuration: dnsConfiguration {
+                provider: "systemdResolvedLink",
+                servers: vec![server(Some(interfaceIndex))],
+                fallbackServers: None,
+                domains: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn longestDomainWinsAndKeepsAllBestLinkTies() {
+        let configuration = global(
+            vec![
+                domain(Some(1), "."),
+                domain(Some(2), "corp.example.com"),
+                domain(Some(3), "corp.example.com"),
+            ],
+            vec![server(Some(1)), server(Some(2)), server(Some(3))],
+            Some(vec![server(None)]),
+        );
+        let routes = planSystemdResolvedDnsRoutes(
+            &configuration,
+            &[link(1, true), link(2, true), link(3, false)],
+            "host.corp.example.com",
+        )
+        .unwrap();
+        assert_eq!(
+            routes
+                .iter()
+                .map(|route| (route.interfaceIndex, route.matchedLabels))
+                .collect::<Vec<_>>(),
+            [(Some(2), Some(3)), (Some(3), Some(3))]
+        );
+    }
+
+    #[test]
+    fn noDomainMatchUsesGlobalAndDefaultRouteServers() {
+        let configuration = global(
+            Vec::new(),
+            vec![server(None), server(Some(1)), server(Some(2))],
+            Some(vec![server(None)]),
+        );
+        let routes = planSystemdResolvedDnsRoutes(
+            &configuration,
+            &[link(1, true), link(2, false)],
+            "host.example.net",
+        )
+        .unwrap();
+        assert_eq!(
+            routes
+                .iter()
+                .map(|route| route.interfaceIndex)
+                .collect::<Vec<_>>(),
+            [None, Some(1)]
+        );
+        assert!(
+            routes
+                .iter()
+                .all(|route| route.reason == systemdResolvedRouteReason::defaultRoute)
+        );
+    }
+
+    #[test]
+    fn fallbackIsUsedOnlyWhenNoDefaultRouteOrGlobalServerExists() {
+        let configuration = global(Vec::new(), Vec::new(), Some(vec![server(None)]));
+        let routes =
+            planSystemdResolvedDnsRoutes(&configuration, &[link(1, true)], "host.example.net")
+                .unwrap();
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].reason, systemdResolvedRouteReason::fallback);
+
+        let configuration = global(Vec::new(), Vec::new(), None);
+        assert!(
+            planSystemdResolvedDnsRoutes(&configuration, &[link(1, true)], "host.example.net")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn localNamesRequireAnExplicitLocalRoutingDomain() {
+        let configuration = global(vec![domain(Some(1), ".")], vec![server(Some(1))], None);
+        assert!(
+            planSystemdResolvedDnsRoutes(&configuration, &[link(1, true)], "host.local")
+                .unwrap()
+                .is_empty()
+        );
+
+        let configuration = global(vec![domain(Some(1), "local")], vec![server(Some(1))], None);
+        let routes =
+            planSystemdResolvedDnsRoutes(&configuration, &[link(1, true)], "host.local").unwrap();
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].interfaceIndex, Some(1));
+    }
+
+    #[test]
+    fn invalidOrSingleLabelInputsFailBeforePlanning() {
+        let configuration = global(Vec::new(), vec![server(None)], None);
+        assert_eq!(
+            planSystemdResolvedDnsRoutes(&configuration, &[link(1, true)], "host")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            planSystemdResolvedDnsRoutes(
+                &configuration,
+                &[link(1, true), link(1, false)],
+                "host.example.net"
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+}
+
 #[cfg(feature = "transportAsync")]
 #[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -473,6 +636,179 @@ pub struct dnsLinkConfiguration {
     /// Provider-native active DNS/LLMNR/mDNS scope bits, including unknown bits.
     pub nativeScopesMask: Option<u64>,
     pub configuration: dnsConfiguration,
+}
+
+/// Why systemd-resolved includes a scope in a unicast DNS route plan.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum systemdResolvedRouteReason {
+    matchedDomain,
+    defaultRoute,
+    fallback,
+}
+
+/// A DNS scope that systemd-resolved's documented routing rules may query.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct systemdResolvedRouteCandidate {
+    /// None is the global systemd-resolved scope; Some(index) is one interface link.
+    pub interfaceIndex: Option<u32>,
+    pub reason: systemdResolvedRouteReason,
+    /// Set only when a search/routing domain matched; equal best matches are all retained.
+    pub matchedLabels: Option<usize>,
+}
+
+/// Plans candidate unicast DNS scopes for a multi-label name from systemd-resolved snapshots.
+///
+/// Best matching search/routing domains win by label count, preserving all ties. With no
+/// usable matching domain, global servers and links marked DefaultRoute are candidates;
+/// reported fallback servers are used only when neither is available. This is a snapshot-based
+/// plan, not a query or a guarantee of the resolver's eventual answer. Supply all current links.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+pub fn planSystemdResolvedDnsRoutes(
+    globalConfiguration: &dnsConfiguration,
+    links: &[dnsLinkConfiguration],
+    queryName: &str,
+) -> io::Result<Vec<systemdResolvedRouteCandidate>> {
+    if globalConfiguration.provider != "systemdResolved"
+        || links.len() > 256
+        || globalConfiguration.domains.len() > 16384
+        || globalConfiguration.servers.len() > 16384
+        || globalConfiguration
+            .fallbackServers
+            .as_ref()
+            .is_some_and(|servers| servers.len() > 16384)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected bounded systemd-resolved DNS snapshots",
+        ));
+    }
+    let queryName = validateDnsName(queryName)?.to_ascii_lowercase();
+    if !queryName.is_empty() && !queryName.contains('.') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Systemd DNS route planning requires a multi-label name",
+        ));
+    }
+    let mut linkIndices = Vec::with_capacity(links.len());
+    let mut linkRowCount = 0usize;
+    for link in links {
+        linkRowCount = linkRowCount
+            .checked_add(link.configuration.servers.len())
+            .and_then(|count| count.checked_add(link.configuration.domains.len()))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "DNS link row count overflow")
+            })?;
+        if link.interfaceIndex == 0
+            || link.configuration.provider != "systemdResolvedLink"
+            || link.configuration.servers.len() > 16384
+            || link.configuration.domains.len() > 16384
+            || linkIndices.contains(&link.interfaceIndex)
+            || link
+                .configuration
+                .servers
+                .iter()
+                .any(|server| server.interfaceIndex != Some(link.interfaceIndex))
+            || link
+                .configuration
+                .domains
+                .iter()
+                .any(|domain| domain.interfaceIndex != Some(link.interfaceIndex))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Inconsistent systemd-resolved link snapshot",
+            ));
+        }
+        linkIndices.push(link.interfaceIndex);
+    }
+
+    if linkRowCount > 65536 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "DNS link snapshots exceed the row limit",
+        ));
+    }
+    let serverScopes = globalConfiguration
+        .servers
+        .iter()
+        .map(|server| server.interfaceIndex)
+        .collect::<std::collections::HashSet<_>>();
+    let localName = queryName == "local" || queryName.ends_with(".local");
+    let mut domainMatches = Vec::new();
+    for matched in globalConfiguration.matchDomainSuffixes(&queryName)? {
+        let domain = &globalConfiguration.domains[matched.domainIndex];
+        if !matches!(domain.role, dnsDomainRole::search | dnsDomainRole::routing) {
+            continue;
+        }
+        if localName {
+            let suffix = validateDnsName(&domain.name)?.to_ascii_lowercase();
+            if suffix.is_empty() || !(suffix == "local" || suffix.ends_with(".local")) {
+                continue;
+            }
+        }
+        if serverScopes.contains(&domain.interfaceIndex) {
+            domainMatches.push((domain.interfaceIndex, matched.matchedLabels));
+        }
+    }
+    if let Some(bestLabels) = domainMatches.iter().map(|(_, labels)| *labels).max() {
+        let mut candidates = Vec::new();
+        for (interfaceIndex, matchedLabels) in domainMatches {
+            if matchedLabels == bestLabels
+                && !candidates
+                    .iter()
+                    .any(|candidate: &systemdResolvedRouteCandidate| {
+                        candidate.interfaceIndex == interfaceIndex
+                    })
+            {
+                candidates.push(systemdResolvedRouteCandidate {
+                    interfaceIndex,
+                    reason: systemdResolvedRouteReason::matchedDomain,
+                    matchedLabels: Some(matchedLabels),
+                });
+            }
+        }
+        return Ok(candidates);
+    }
+    if localName {
+        return Ok(Vec::new());
+    }
+
+    let mut candidates = Vec::new();
+    if serverScopes.contains(&None) {
+        candidates.push(systemdResolvedRouteCandidate {
+            interfaceIndex: None,
+            reason: systemdResolvedRouteReason::defaultRoute,
+            matchedLabels: None,
+        });
+    }
+    for link in links {
+        if link.defaultRoute && serverScopes.contains(&Some(link.interfaceIndex)) {
+            candidates.push(systemdResolvedRouteCandidate {
+                interfaceIndex: Some(link.interfaceIndex),
+                reason: systemdResolvedRouteReason::defaultRoute,
+                matchedLabels: None,
+            });
+        }
+    }
+    if !candidates.is_empty() {
+        return Ok(candidates);
+    }
+    if globalConfiguration
+        .fallbackServers
+        .as_ref()
+        .is_some_and(|servers| !servers.is_empty())
+    {
+        return Ok(vec![systemdResolvedRouteCandidate {
+            interfaceIndex: None,
+            reason: systemdResolvedRouteReason::fallback,
+            matchedLabels: None,
+        }]);
+    }
+    Ok(Vec::new())
 }
 
 /// Reads resolved's existing Link object without activation, DNS queries or setting changes.
