@@ -51,6 +51,18 @@ fn nativeRoutesAndRecordLimit() {
         assert!(limited.records.len() <= 1);
     }
 }
+#[cfg(all(target_os = "linux", feature = "topology"))]
+#[test]
+fn observedRouteGraphReportsWatcherEvidence() {
+    use unifinet::system::routes::listObservedRouteGraph;
+    let result =
+        listObservedRouteGraph(addressFamily::ipv4, Duration::from_secs(3), 16384, 16384).unwrap();
+    assert_eq!(result.graph.routes.family, addressFamily::ipv4);
+    assert!(result.routeEvidence.is_ok());
+    if let Err(error) = result.nextHopEvidence {
+        assert_eq!(error.kind, io::ErrorKind::Unsupported);
+    }
+}
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 #[test]
 fn unavailableBackendIsExplicit() {

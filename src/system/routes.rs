@@ -158,17 +158,7 @@ pub fn listRouteGraph(
     maxRoutes: usize,
     maxNextHops: usize,
 ) -> io::Result<routeGraphSnapshot> {
-    if timeout.is_zero()
-        || maxRoutes == 0
-        || maxRoutes > 16384
-        || maxNextHops == 0
-        || maxNextHops > 16384
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Route graph needs a nonzero timeout and 1..=16384 route/object limits",
-        ));
-    }
+    validateRouteGraphInput(timeout, maxRoutes, maxNextHops)?;
     let started = Instant::now();
     let deadline = started.checked_add(timeout).ok_or_else(|| {
         io::Error::new(
@@ -197,6 +187,109 @@ pub fn listRouteGraph(
         routesCompletedAfter,
         nextHopsStartedAfter,
         nextHopsCompletedAfter,
+    })
+}
+
+fn validateRouteGraphInput(
+    timeout: Duration,
+    maxRoutes: usize,
+    maxNextHops: usize,
+) -> io::Result<()> {
+    if timeout.is_zero()
+        || maxRoutes == 0
+        || maxRoutes > 16384
+        || maxNextHops == 0
+        || maxNextHops > 16384
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Route graph needs a nonzero timeout and 1..=16384 route/object limits",
+        ));
+    }
+    Ok(())
+}
+
+/// Route/next-hop graph plus native invalidation evidence collected around the snapshots.
+/// An empty `changes` list does not prove an atomic or unchanged kernel view; native
+/// notifications can coalesce or be lost. Use `resyncRequired` to discard cached state and reread.
+#[cfg(feature = "topology")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct observedRouteGraph {
+    pub graph: routeGraphSnapshot,
+    pub routeEvidence: Result<routeGraphChangeEvidence, snapshotFailure>,
+    /// Unsupported on providers without native next-hop object notifications.
+    pub nextHopEvidence: Result<routeGraphChangeEvidence, snapshotFailure>,
+}
+
+/// Topology notifications received after the baseline drain and during graph collection.
+#[cfg(feature = "topology")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct routeGraphChangeEvidence {
+    pub changes: Vec<super::topology::topologyChange>,
+    pub resyncRequired: bool,
+}
+
+#[cfg(feature = "topology")]
+fn graphChangeEvidence(
+    baseline: &super::topology::topologyBatch,
+    current: super::topology::topologyBatch,
+) -> routeGraphChangeEvidence {
+    routeGraphChangeEvidence {
+        changes: current.changes,
+        resyncRequired: baseline.budgetExhausted
+            || current.resyncRequired
+            || current.budgetExhausted,
+    }
+}
+
+#[cfg(feature = "topology")]
+fn finishGraphChangeEvidence(
+    watcher: &mut Result<super::topology::topologyWatcher, snapshotFailure>,
+    baseline: Option<io::Result<super::topology::topologyBatch>>,
+) -> Result<routeGraphChangeEvidence, snapshotFailure> {
+    let watcher = watcher.as_mut().map_err(|error| error.clone())?;
+    let baseline = baseline.ok_or_else(|| snapshotFailure {
+        kind: io::ErrorKind::Other,
+        message: "Topology baseline was not collected".to_owned(),
+    })??;
+    let current = watcher.readChanges(256).map_err(snapshotFailure::from)?;
+    Ok(graphChangeEvidence(&baseline, current))
+}
+
+/// Reads the route/next-hop graph between native topology invalidation drains.
+/// The watchers are subscribed before the baseline drain. Notifications after that drain
+/// are returned as evidence; a loss/overflow requests a fresh snapshot. This cannot make
+/// separate native dumps atomic, and silent notification loss remains provider-dependent.
+#[cfg(feature = "topology")]
+pub fn listObservedRouteGraph(
+    family: addressFamily,
+    timeout: Duration,
+    maxRoutes: usize,
+    maxNextHops: usize,
+) -> io::Result<observedRouteGraph> {
+    validateRouteGraphInput(timeout, maxRoutes, maxNextHops)?;
+    let started = Instant::now();
+    let deadline = started.checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Route graph deadline is not representable",
+        )
+    })?;
+    let mut routeWatcher = super::topology::openTopologyWatcher().map_err(snapshotFailure::from);
+    let routeBaseline = routeWatcher
+        .as_mut()
+        .ok()
+        .map(|watcher| watcher.readChanges(256));
+    let mut nextHopWatcher = super::topology::openNextHopWatcher().map_err(snapshotFailure::from);
+    let nextHopBaseline = nextHopWatcher
+        .as_mut()
+        .ok()
+        .map(|watcher| watcher.readChanges(256));
+    let graph = listRouteGraph(family, remaining(deadline)?, maxRoutes, maxNextHops)?;
+    Ok(observedRouteGraph {
+        graph,
+        routeEvidence: finishGraphChangeEvidence(&mut routeWatcher, routeBaseline),
+        nextHopEvidence: finishGraphChangeEvidence(&mut nextHopWatcher, nextHopBaseline),
     })
 }
 
@@ -428,5 +521,41 @@ mod checks {
             graph.resolveRouteNextHops(0, 1).unwrap_err().kind,
             io::ErrorKind::InvalidInput
         );
+    }
+
+    #[cfg(feature = "topology")]
+    #[test]
+    fn graphChangeEvidencePreservesPostBaselineEventsAndLoss() {
+        use super::super::topology::{
+            topologyBatch, topologyChange, topologyChangeKind, topologyDomain,
+        };
+        let baseline = topologyBatch {
+            changes: Vec::new(),
+            resyncRequired: true,
+            budgetExhausted: false,
+        };
+        let current = topologyBatch {
+            changes: vec![topologyChange {
+                domain: topologyDomain::route,
+                kind: topologyChangeKind::changed,
+            }],
+            resyncRequired: false,
+            budgetExhausted: false,
+        };
+        let evidence = graphChangeEvidence(&baseline, current);
+        assert_eq!(evidence.changes.len(), 1);
+        assert!(!evidence.resyncRequired);
+
+        let incompleteBaseline = topologyBatch {
+            changes: Vec::new(),
+            resyncRequired: false,
+            budgetExhausted: true,
+        };
+        let current = topologyBatch {
+            changes: Vec::new(),
+            resyncRequired: false,
+            budgetExhausted: false,
+        };
+        assert!(graphChangeEvidence(&incompleteBaseline, current).resyncRequired);
     }
 }
