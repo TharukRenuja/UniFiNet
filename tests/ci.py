@@ -21,12 +21,15 @@ def ciPlan(host, target):
     commands += runner.suitePlan(host, offline=True)
     if host != "Windows":
         commands.append(("capture-parser", runner.cargoChecks("capture,packetInfo", ["capture"], True) + ["--offline"]))
+    if host == "Linux" and target == "x86_64-unknown-linux-gnu":
+        commands.append(("feature-isolation", ["python", "-I", "tests/feature-check.py"]))
     for _, command in commands:
         if "--ignored" in command:
             raise ValueError("Hosted CI cannot select ignored native mutation fixtures")
         if command[0] == "cargo":
             command[2:2] = ["--target", target]
-        elif command not in [["sh", "tests/native/filter.sh", "--offline"], ["sh", "tests/native/xpc.sh", "--offline"]]:
+        elif command not in [["sh", "tests/native/filter.sh", "--offline"], ["sh", "tests/native/xpc.sh", "--offline"],
+                             ["python", "-I", "tests/feature-check.py"]]:
             raise ValueError("Unreviewed hosted SDK script")
     return commands
 
@@ -65,8 +68,8 @@ def main():
     root = Path(__file__).resolve().parent.parent
     report = {"schema": 1, "state": "running", "host": host, "architecture": platform.machine(), "osVersion": platform.version(), "target": args.target,
               "executionContext": "CI process privileges; not ordinary-user qualification",
-              "coverage": "All-feature compile plus selected non-ignored runtime groups; not complete native qualification",
-              "pending": ["privileged/native mutation and driver tests", "signed provider deployment", "Windows capture SDK/runtime", "ordinary-user Windows IPC admission", "all-feature Clippy and repository formatting baseline"], "commands": []}
+              "coverage": "All-feature compile, selected runtime groups, and isolated Cargo feature library builds on x86_64 Linux; not complete native qualification",
+              "pending": ["privileged/native mutation and driver tests", "signed provider deployment", "Windows capture SDK/runtime", "ordinary-user Windows IPC admission", "ignored tests and unselected API paths (feature-isolation covers x86_64 Linux library builds only)", "all-feature Clippy and repository formatting baseline"], "commands": []}
     path = Path(args.report)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

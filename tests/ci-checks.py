@@ -24,6 +24,7 @@ class ciChecks(unittest.TestCase):
             groups = [group for group, _ in plan]
             self.assertIn("all-features-build", groups)
             self.assertIn("lint-default", groups)
+            self.assertEqual("feature-isolation" in groups, host == "Linux" and target == "x86_64-unknown-linux-gnu")
             self.assertNotIn("windowsIpc", groups)
             self.assertEqual("capture-parser" in groups, host != "Windows")
             for _, command in plan:
@@ -32,6 +33,8 @@ class ciChecks(unittest.TestCase):
                     self.assertEqual(command[command.index("--target") + 1], target)
                     self.assertIn("--locked", command)
                     self.assertIn("--offline", command)
+                elif command[0] == "python":
+                    self.assertEqual(command, ["python", "-I", "tests/feature-check.py"])
                 else:
                     self.assertIn(command[1], ["tests/native/filter.sh", "tests/native/xpc.sh"])
 
