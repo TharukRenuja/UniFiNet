@@ -1,23 +1,30 @@
 //! Raw global Dynamic Store proxy evidence, not normalized/effective URL proxy policy.
 #![allow(non_snake_case)]
+use crate::system::proxies::{proxyCandidate, proxyResolution};
 use crate::system::{
     proxies::{macosProxyServer, macosProxySettings, nativeProxyConfiguration, proxyProviderError},
     timeout::remaining,
 };
-use std::{io, time::Instant};
+use std::{ffi::c_void, io, ptr, time::Instant};
 use system_configuration::{
     core_foundation::{
         array::CFArray,
-        base::{CFRange, CFType, TCFType},
+        base::{CFRange, CFType, TCFType, kCFAllocatorDefault},
         dictionary::CFDictionary,
         number::CFNumber,
         string::{CFString, CFStringGetCharacters},
+        url::CFURL,
     },
     dynamic_store::SCDynamicStoreBuilder,
 };
 #[link(name = "SystemConfiguration", kind = "framework")]
 unsafe extern "C" {
     fn SCError() -> i32;
+}
+#[link(name = "CFNetwork", kind = "framework")]
+unsafe extern "C" {
+    fn CFNetworkCopySystemProxySettings() -> *const c_void;
+    fn CFNetworkCopyProxiesForURL(url: *const c_void, settings: *const c_void) -> *const c_void;
 }
 fn nativeError() -> io::Error {
     io::Error::other(proxyProviderError {
@@ -246,4 +253,127 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(translate(&CFDictionary::from_CFType_pairs(&pairs).into_untyped()).is_err());
     }
+}
+
+pub(crate) fn resolveProxyForUri(uri: &str, deadline: Instant) -> io::Result<proxyResolution> {
+    remaining(deadline)?;
+    let settings = unsafe { CFNetworkCopySystemProxySettings() };
+    if settings.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "CFNetwork system proxy settings unavailable",
+        ));
+    }
+    let settings = unsafe {
+        CFDictionary::<*const c_void, *const c_void>::wrap_under_create_rule(settings as _)
+    };
+    let target = CFString::new(uri);
+    let url = unsafe {
+        system_configuration::core_foundation::url::CFURLCreateWithString(
+            kCFAllocatorDefault,
+            target.as_concrete_TypeRef(),
+            ptr::null(),
+        )
+    };
+    if url.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid native proxy URL",
+        ));
+    }
+    let url = unsafe { CFURL::wrap_under_create_rule(url) };
+    let candidates = unsafe {
+        CFNetworkCopyProxiesForURL(
+            url.as_concrete_TypeRef() as _,
+            settings.as_concrete_TypeRef() as _,
+        )
+    };
+    if candidates.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "CFNetwork URL proxy resolution failed",
+        ));
+    }
+    let candidates = unsafe { CFArray::<*const c_void>::wrap_under_create_rule(candidates as _) };
+    if candidates.len() < 0 || candidates.len() > 256 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "CFNetwork proxy candidate count exceeds limit",
+        ));
+    }
+    let mut budget = 128 * 1024usize;
+    let mut output = Vec::with_capacity(candidates.len() as usize);
+    for index in 0..candidates.len() {
+        remaining(deadline)?;
+        let value = candidates
+            .get(index)
+            .ok_or_else(|| invalid("Missing CFNetwork proxy candidate"))?;
+        let dictionary = unsafe {
+            CFDictionary::<*const c_void, *const c_void>::wrap_under_get_rule(*value as _)
+        };
+        if dictionary.len() > 32 {
+            return Err(invalid("CFNetwork proxy candidate exceeds key limit"));
+        }
+        let proxyType = string(&dictionary, "kCFProxyTypeKey", &mut budget)?
+            .ok_or_else(|| invalid("CFNetwork proxy type missing"))?;
+        let nativeUri = match proxyType.as_str() {
+            "kCFProxyTypeNone" => "direct://".to_owned(),
+            "kCFProxyTypeAutoConfigurationURL" => {
+                let value = property(&dictionary, "kCFProxyAutoConfigurationURLKey")
+                    .ok_or_else(|| invalid("CFNetwork PAC URL missing"))?;
+                let value = value
+                    .downcast::<CFURL>()
+                    .ok_or_else(|| invalid("Invalid CFNetwork PAC URL"))?;
+                let text = value.get_string();
+                let length = usize::try_from(text.char_len())
+                    .map_err(|_| invalid("Invalid PAC URL length"))?;
+                if length > 32768 || length > budget {
+                    return Err(invalid("CFNetwork PAC URL exceeds string budget"));
+                }
+                budget -= length;
+                text.to_string()
+            }
+            "kCFProxyTypeHTTP" | "kCFProxyTypeHTTPS" | "kCFProxyTypeSOCKS" => {
+                let host = string(&dictionary, "kCFProxyHostNameKey", &mut budget)?
+                    .ok_or_else(|| invalid("CFNetwork proxy host missing"))?;
+                if host.is_empty()
+                    || host.len() > 32768
+                    || host.bytes().any(|byte| byte <= 32 || byte == 127)
+                {
+                    return Err(invalid("Invalid CFNetwork proxy host"));
+                }
+                let port = number(&dictionary, "kCFProxyPortNumberKey", 65535)?
+                    .filter(|port| *port != 0)
+                    .ok_or_else(|| invalid("CFNetwork proxy port missing or invalid"))?;
+                let authority = if host.contains(':') && !host.starts_with('[') {
+                    format!("[{host}]:{port}")
+                } else {
+                    format!("{host}:{port}")
+                };
+                let scheme = match proxyType.as_str() {
+                    "kCFProxyTypeHTTP" => "http",
+                    "kCFProxyTypeHTTPS" => "https",
+                    _ => "socks5",
+                };
+                format!("{scheme}://{authority}")
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Unsupported CFNetwork proxy candidate type",
+                ));
+            }
+        };
+        if nativeUri.len() > 65536 || nativeUri.len() > budget {
+            return Err(invalid("CFNetwork proxy candidates exceed string budget"));
+        }
+        budget -= nativeUri.len();
+        output.push(proxyCandidate { nativeUri });
+    }
+    remaining(deadline)?;
+    Ok(proxyResolution {
+        provider: "macosCFNetwork",
+        nativeResolverType: "CFNetworkCopyProxiesForURL".to_owned(),
+        candidates: output,
+    })
 }

@@ -41,6 +41,8 @@ pub(crate) mod addresses;
 mod proxies;
 #[cfg(feature = "proxyInfo")]
 pub(crate) use proxies::readProxyConfiguration;
+#[cfg(feature = "proxyResolve")]
+pub(crate) use proxies::resolveProxyForUri;
 
 #[cfg(feature = "wifiInfo")]
 pub(crate) mod wifi;

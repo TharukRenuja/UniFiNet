@@ -436,7 +436,11 @@ pub fn resolveProxyForUri(uri: &str, timeout: std::time::Duration) -> io::Result
     {
         crate::platform::linux::resolveProxyForUri(target.as_str(), deadline)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::resolveProxyForUri(target.as_str(), deadline)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = target;
         Err(io::Error::new(
