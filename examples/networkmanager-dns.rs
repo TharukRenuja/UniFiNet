@@ -52,6 +52,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         defaultIpv6Connections,
         active.truncated
     );
+    if snapshot.mode == "default" {
+        let plan = unifinet::system::dns::planNetworkManagerDefaultDnsEntries(&snapshot)?;
+        println!(
+            "defaultPriorityPlan eligibleEntries={} excludedEntries={} negativePriorityExclusion={}",
+            plan.orderedEntryIndices.len(),
+            plan.excludedEntryIndices.len(),
+            plan.negativePriorityExclusion
+        );
+    }
     if let Some(queryName) = std::env::args().nth(1) {
         let plan =
             unifinet::system::dns::planNetworkManagerDnsCandidates(&snapshot, &active, &queryName)?;

@@ -117,6 +117,19 @@ pub struct networkManagerDnsConfiguration {
     pub entries: Vec<networkManagerDnsEntry>,
 }
 
+/// Priority ordering for NetworkManager's aggregate `dns=default` entries.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerDefaultDnsPlan {
+    /// Indices into `networkManagerDnsConfiguration::entries`, lowest priority value first.
+    /// Equal priorities retain the native snapshot order.
+    pub orderedEntryIndices: Vec<usize>,
+    /// Entries excluded because a negative priority selected a stricter lowest-priority set.
+    pub excludedEntryIndices: Vec<usize>,
+    pub negativePriorityExclusion: bool,
+}
+
 /// DNS settings reported by one active NetworkManager IP configuration. Domain strings remain
 /// native values; a leading `~` marks a routing-only domain on providers that use that syntax.
 #[cfg(all(feature = "systemDns", target_os = "linux"))]
@@ -353,6 +366,55 @@ pub fn readResolvConfConfiguration() -> io::Result<dnsConfiguration> {
 #[cfg(all(feature = "systemDns", target_os = "linux"))]
 pub fn getNetworkManagerDnsConfiguration() -> io::Result<networkManagerDnsConfiguration> {
     crate::platform::linux::getNetworkManagerDnsConfiguration()
+}
+
+/// Orders aggregate NetworkManager DNS entries for `dns=default` mode.
+/// A negative priority excludes entries with numerically greater priorities. This is not a
+/// server-response prediction; equal-priority route-metric ordering and per-server fallback
+/// behavior remain native resolver decisions. Split-DNS modes use per-domain planning instead.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+pub fn planNetworkManagerDefaultDnsEntries(
+    configuration: &networkManagerDnsConfiguration,
+) -> io::Result<networkManagerDefaultDnsPlan> {
+    if configuration.mode.len() > 255
+        || configuration.mode.contains('\0')
+        || configuration.entries.len() > 256
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid or excessive NetworkManager DNS configuration",
+        ));
+    }
+    if configuration.mode != "default" {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Aggregate DNS priority planning requires NetworkManager dns=default mode",
+        ));
+    }
+    let negativePriorityExclusion = configuration.entries.iter().any(|entry| entry.priority < 0);
+    let lowestPriority = configuration
+        .entries
+        .iter()
+        .map(|entry| entry.priority)
+        .min();
+    let mut orderedEntryIndices: Vec<_> = configuration
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            (!negativePriorityExclusion || Some(entry.priority) == lowestPriority).then_some(index)
+        })
+        .collect();
+    orderedEntryIndices.sort_by_key(|index| configuration.entries[*index].priority);
+    let mut excludedEntryIndices: Vec<_> = (0..configuration.entries.len())
+        .filter(|index| !orderedEntryIndices.contains(index))
+        .collect();
+    excludedEntryIndices.sort_unstable();
+    Ok(networkManagerDefaultDnsPlan {
+        orderedEntryIndices,
+        excludedEntryIndices,
+        negativePriorityExclusion,
+    })
 }
 
 /// Reads active NetworkManager connection DNS domains/searches with at most `maxConnections`
@@ -678,6 +740,16 @@ mod domainMatchChecks {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn networkManagerDnsEntryFixture(priority: i32) -> networkManagerDnsEntry {
+        networkManagerDnsEntry {
+            priority,
+            interface: None,
+            vpn: None,
+            servers: Vec::new(),
+        }
+    }
+
     #[test]
     fn matchesLabelBoundariesAndSortsBySpecificity() {
         let configuration = dnsConfiguration {
@@ -808,6 +880,50 @@ mod domainMatchChecks {
         assert_eq!(plan.candidates.len(), 1);
         assert_eq!(plan.candidates[0].connectionIndex, 0);
         assert_eq!(plan.candidates[0].domain.as_deref(), Some("~corp.example"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn networkManagerDefaultDnsPlanOrdersAndExcludesByPriority() {
+        let configuration = networkManagerDnsConfiguration {
+            mode: "default".to_owned(),
+            rcManager: "symlink".to_owned(),
+            entries: vec![
+                networkManagerDnsEntryFixture(100),
+                networkManagerDnsEntryFixture(-10),
+                networkManagerDnsEntryFixture(-5),
+            ],
+        };
+        let plan = planNetworkManagerDefaultDnsEntries(&configuration).unwrap();
+        assert!(plan.negativePriorityExclusion);
+        assert_eq!(plan.orderedEntryIndices, [1]);
+        assert_eq!(plan.excludedEntryIndices, [0, 2]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn networkManagerDefaultDnsPlanKeepsStableTiesAndRejectsSplitDnsModes() {
+        let configuration = networkManagerDnsConfiguration {
+            mode: "default".to_owned(),
+            rcManager: "symlink".to_owned(),
+            entries: vec![
+                networkManagerDnsEntryFixture(100),
+                networkManagerDnsEntryFixture(10),
+                networkManagerDnsEntryFixture(10),
+            ],
+        };
+        let plan = planNetworkManagerDefaultDnsEntries(&configuration).unwrap();
+        assert!(!plan.negativePriorityExclusion);
+        assert_eq!(plan.orderedEntryIndices, [1, 2, 0]);
+        assert!(plan.excludedEntryIndices.is_empty());
+
+        let splitDns = networkManagerSplitDnsFixture();
+        assert_eq!(
+            planNetworkManagerDefaultDnsEntries(&splitDns)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
     }
 
     #[test]
