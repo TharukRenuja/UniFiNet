@@ -28,6 +28,39 @@ fn nativeError() -> io::Error {
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
+
+pub(crate) fn getDnsServiceOrder() -> io::Result<Option<Vec<String>>> {
+    use system_configuration::sys::{network_configuration::*, preferences::SCPreferencesCreate};
+    let name = CFString::new("unifinet");
+    let preferences =
+        unsafe { SCPreferencesCreate(ptr::null(), name.as_concrete_TypeRef(), ptr::null()) };
+    if preferences.is_null() {
+        return Err(nativeError());
+    }
+    let preferences = unsafe { CFType::wrap_under_create_rule(preferences) };
+    let set = unsafe { SCNetworkSetCopyCurrent(preferences.as_CFTypeRef()) };
+    if set.is_null() {
+        return Ok(None);
+    }
+    let set = unsafe { CFType::wrap_under_create_rule(set) };
+    let order = unsafe { SCNetworkSetGetServiceOrder(set.as_CFTypeRef()) };
+    if order.is_null() {
+        return Ok(None);
+    }
+    let order: CFArray = unsafe { CFArray::wrap_under_get_rule(order) };
+    if order.len() > 4096 {
+        return Err(invalid("Service order exceeds limit"));
+    }
+    let mut result = Vec::new();
+    for pointer in order.iter() {
+        let value = string(&unsafe { CFType::wrap_under_get_rule(*pointer) }, 255)?;
+        if value.is_empty() || result.contains(&value) {
+            return Err(invalid("Invalid or duplicate service identifier"));
+        }
+        result.push(value);
+    }
+    Ok(Some(result))
+}
 fn interfaceIndex(name: &str) -> io::Result<u32> {
     let name =
         CString::new(name).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;

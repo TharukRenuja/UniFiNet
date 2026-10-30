@@ -368,6 +368,24 @@ pub fn getNetworkManagerDnsConfiguration() -> io::Result<networkManagerDnsConfig
     crate::platform::linux::getNetworkManagerDnsConfiguration()
 }
 
+/// Reads the current macOS network location's user-specified service order.
+/// None means no current location or no specified order. Service identifiers can be matched
+/// to Dynamic Store provider scopes; this order does not establish DNS resolver precedence.
+#[cfg(feature = "systemDns")]
+pub fn getMacosDnsServiceOrder() -> io::Result<Option<Vec<String>>> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::getDnsServiceOrder()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "macOS service order requires macOS",
+        ))
+    }
+}
+
 /// Orders aggregate NetworkManager DNS entries for `dns=default` mode.
 /// A negative priority excludes entries with numerically greater priorities. This is not a
 /// server-response prediction; equal-priority route-metric ordering and per-server fallback
