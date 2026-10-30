@@ -129,3 +129,178 @@ pub fn scanProcessSockets(
     }
     Ok(report)
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum visibleSocketScanStop {
+    allAttempted,
+    processLimit,
+    recordLimit,
+    deadline,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct visibleSocketFailure {
+    pub kind: io::ErrorKind,
+    pub message: String,
+}
+impl From<io::Error> for visibleSocketFailure {
+    fn from(error: io::Error) -> Self {
+        Self {
+            kind: error.kind(),
+            message: error.to_string(),
+        }
+    }
+}
+pub struct visibleSocketAttempt {
+    pub processId: u32,
+    pub identity: Option<processIdentity>,
+    pub result: Result<processSocketSnapshot, visibleSocketFailure>,
+}
+impl fmt::Debug for visibleSocketAttempt {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output
+            .debug_struct("visibleSocketAttempt")
+            .field("processId", &self.processId)
+            .field("identityKnown", &self.identity.is_some())
+            .field("succeeded", &self.result.is_ok())
+            .field(
+                "records",
+                &self
+                    .result
+                    .as_ref()
+                    .ok()
+                    .map(|value| value.snapshot.records.len()),
+            )
+            .finish_non_exhaustive()
+    }
+}
+pub struct visibleProcessSocketScan {
+    pub inventoryProvider: &'static str,
+    pub inventoryTruncated: bool,
+    pub attempts: Vec<visibleSocketAttempt>,
+    pub remainingProcesses: usize,
+    pub stopReason: visibleSocketScanStop,
+}
+impl fmt::Debug for visibleProcessSocketScan {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output
+            .debug_struct("visibleProcessSocketScan")
+            .field("inventoryProvider", &self.inventoryProvider)
+            .field("inventoryTruncated", &self.inventoryTruncated)
+            .field("attempts", &self.attempts)
+            .field("remainingProcesses", &self.remainingProcesses)
+            .field("stopReason", &self.stopReason)
+            .finish()
+    }
+}
+/// Discovers and scans up to 256 visible processes using one cooperative deadline and a
+/// total socket-row bound. Inventory, process-open and per-process descriptor failures remain
+/// visible; truncation never means complete system coverage. This is a process scan, not a
+/// native global socket table or an atomic snapshot. No elevation or network probe is performed.
+pub fn scanVisibleProcessSockets(
+    family: addressFamily,
+    protocol: socketProtocol,
+    timeout: Duration,
+    maxProcesses: usize,
+    maxRecords: usize,
+) -> io::Result<visibleProcessSocketScan> {
+    if timeout.is_zero() || !(1..=256).contains(&maxProcesses) || !(1..=16384).contains(&maxRecords)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Visible socket scan needs a positive deadline, 1..=256 processes and 1..=16384 records",
+        ));
+    }
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Visible socket scan deadline overflows",
+        )
+    })?;
+    let inventory = super::processes::listProcesses(remaining(deadline)?, maxProcesses)?;
+    let mut report = visibleProcessSocketScan {
+        inventoryProvider: inventory.provider,
+        inventoryTruncated: inventory.truncated,
+        attempts: Vec::with_capacity(inventory.processIds.len()),
+        remainingProcesses: inventory.processIds.len(),
+        stopReason: if inventory.truncated {
+            visibleSocketScanStop::processLimit
+        } else {
+            visibleSocketScanStop::allAttempted
+        },
+    };
+    let mut returned = 0;
+    for processId in inventory.processIds {
+        let budget = match remaining(deadline) {
+            Ok(value) => value,
+            Err(_) => {
+                report.stopReason = visibleSocketScanStop::deadline;
+                break;
+            }
+        };
+        if returned == maxRecords {
+            report.stopReason = visibleSocketScanStop::recordLimit;
+            break;
+        }
+        let process = match super::processes::openProcess(processId) {
+            Ok(value) => value,
+            Err(error) => {
+                report.attempts.push(visibleSocketAttempt {
+                    processId,
+                    identity: None,
+                    result: Err(error.into()),
+                });
+                report.remainingProcesses -= 1;
+                continue;
+            }
+        };
+        let identity = process.identity().clone();
+        let available = maxRecords - returned;
+        let result =
+            listProcessSockets(&process, family, protocol, budget, available).map_err(Into::into);
+        let expired = remaining(deadline).is_err();
+        let result = if expired {
+            Err(visibleSocketFailure {
+                kind: io::ErrorKind::TimedOut,
+                message: "Visible socket scan deadline expired".to_owned(),
+            })
+        } else {
+            result
+        };
+        if let Ok(snapshot) = &result {
+            returned += snapshot.snapshot.records.len();
+        }
+        report.attempts.push(visibleSocketAttempt {
+            processId,
+            identity: Some(identity),
+            result,
+        });
+        report.remainingProcesses -= 1;
+        if expired {
+            report.stopReason = visibleSocketScanStop::deadline;
+            break;
+        }
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod visibleScanChecks {
+    use super::*;
+
+    #[test]
+    fn visibleScanRejectsInvalidBoundsBeforeInventory() {
+        assert_eq!(
+            scanVisibleProcessSockets(
+                addressFamily::ipv4,
+                socketProtocol::tcp,
+                Duration::from_secs(1),
+                0,
+                1,
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}

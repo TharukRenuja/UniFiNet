@@ -300,4 +300,6 @@ pub fn listProcessSockets(
 #[cfg(feature = "processSockets")]
 pub use super::scan::{
     processScanStop, processSocketAttempt, processSocketScan, scanProcessSockets,
+    scanVisibleProcessSockets, visibleProcessSocketScan, visibleSocketAttempt,
+    visibleSocketFailure, visibleSocketScanStop,
 };
