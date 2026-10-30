@@ -52,6 +52,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         defaultIpv6Connections,
         active.truncated
     );
+    if let Some(queryName) = std::env::args().nth(1) {
+        let plan =
+            unifinet::system::dns::planNetworkManagerDnsCandidates(&snapshot, &active, &queryName)?;
+        let domainCandidates = plan
+            .candidates
+            .iter()
+            .filter(|candidate| {
+                candidate.source
+                    != unifinet::system::dns::networkManagerDnsCandidateSource::defaultRoute
+            })
+            .count();
+        let fallbackCandidates = plan.candidates.len() - domainCandidates;
+        println!(
+            "queryPlan splitDnsSupport={:?} candidates={} domainCandidates={} defaultRouteFallbacks={} snapshotTruncated={}",
+            plan.splitDnsSupport,
+            plan.candidates.len(),
+            domainCandidates,
+            fallbackCandidates,
+            plan.snapshotTruncated
+        );
+    }
     Ok(())
 }
 

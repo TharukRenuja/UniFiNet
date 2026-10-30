@@ -156,6 +156,63 @@ pub struct networkManagerActiveDnsSnapshot {
     pub truncated: bool,
 }
 
+/// NetworkManager DNS scope used as candidate evidence for a query name.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum networkManagerDnsCandidateSource {
+    domain,
+    search,
+    defaultRoute,
+}
+
+/// Whether the configured NetworkManager DNS mode is documented to support connection split DNS.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum networkManagerSplitDnsSupport {
+    supported,
+    unsupported,
+    unknown,
+}
+
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum networkManagerDnsAddressFamily {
+    ipv4,
+    ipv6,
+}
+
+/// One active connection that has a configured DNS domain matching the requested name.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerDnsCandidate {
+    pub connectionIndex: usize,
+    pub family: networkManagerDnsAddressFamily,
+    pub source: networkManagerDnsCandidateSource,
+    /// Original NetworkManager value, including `~` for route-only domains.
+    pub domain: Option<String>,
+    pub matchedLabels: usize,
+    /// Raw active IP-config priority; zero may resolve to a global or VPN/device default.
+    pub priority: i32,
+    pub vpn: bool,
+    pub defaultRoute: bool,
+    pub routeOnly: bool,
+}
+
+/// Candidate scopes, not a prediction of which resolver or server will answer.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerDnsCandidatePlan {
+    pub mode: String,
+    pub splitDnsSupport: networkManagerSplitDnsSupport,
+    pub candidates: Vec<networkManagerDnsCandidate>,
+    pub snapshotTruncated: bool,
+}
+
 /// A configured domain suffix matching a query name, ordered by suffix specificity.
 #[cfg(feature = "systemDns")]
 #[allow(non_camel_case_types)]
@@ -312,6 +369,159 @@ pub fn getNetworkManagerActiveDnsConfigurations(
         ));
     }
     crate::platform::linux::getNetworkManagerActiveDnsConfigurations(maxConnections)
+}
+
+fn networkManagerDomainSuffixMatch(
+    queryName: &str,
+    value: &str,
+) -> io::Result<Option<(usize, bool)>> {
+    let (value, routeOnly) = value
+        .strip_prefix('~')
+        .map_or((value, false), |domain| (domain, true));
+    let suffix = validateDnsName(value)?.to_ascii_lowercase();
+    let matches = suffix.is_empty()
+        || queryName == suffix
+        || queryName
+            .strip_suffix(&suffix)
+            .is_some_and(|prefix| prefix.ends_with('.') && !prefix.is_empty());
+    Ok(matches.then(|| {
+        (
+            if suffix.is_empty() {
+                0
+            } else {
+                suffix.split('.').count()
+            },
+            routeOnly,
+        )
+    }))
+}
+
+/// Returns matching NetworkManager connection scopes for a query name, most-specific suffix
+/// first. In documented split-DNS modes, if no configured domain matches, returns active DNS
+/// connections owning a default route. Candidates retain ties and raw profile priorities; no
+/// server association, priority normalization, global DNS override, search expansion or effective
+/// resolver winner is inferred.
+/// This uses only already-collected snapshots and performs no DNS query or system change.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+pub fn planNetworkManagerDnsCandidates(
+    configuration: &networkManagerDnsConfiguration,
+    active: &networkManagerActiveDnsSnapshot,
+    queryName: &str,
+) -> io::Result<networkManagerDnsCandidatePlan> {
+    if configuration.mode.len() > 255
+        || configuration.mode.contains('\0')
+        || active.connections.len() > 16
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid or excessive NetworkManager DNS planning input",
+        ));
+    }
+    let queryName = validateDnsName(queryName)?.to_ascii_lowercase();
+    let splitDnsSupport = match configuration.mode.as_str() {
+        "dnsmasq" | "systemd-resolved" => networkManagerSplitDnsSupport::supported,
+        "default" | "none" => networkManagerSplitDnsSupport::unsupported,
+        _ => networkManagerSplitDnsSupport::unknown,
+    };
+    let mut candidates = Vec::new();
+    for (connectionIndex, connection) in active.connections.iter().enumerate() {
+        if connection.state != 2 {
+            continue;
+        }
+        for (family, dns, defaultRoute) in [
+            (
+                networkManagerDnsAddressFamily::ipv4,
+                connection.ipv4.as_ref(),
+                connection.defaultIpv4,
+            ),
+            (
+                networkManagerDnsAddressFamily::ipv6,
+                connection.ipv6.as_ref(),
+                connection.defaultIpv6,
+            ),
+        ] {
+            let Some(dns) = dns else {
+                continue;
+            };
+            if dns.domains.len() > 256 || dns.searches.len() > 256 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "NetworkManager DNS planner domain limit exceeded",
+                ));
+            }
+            for (values, source) in [
+                (
+                    dns.domains.as_slice(),
+                    networkManagerDnsCandidateSource::domain,
+                ),
+                (
+                    dns.searches.as_slice(),
+                    networkManagerDnsCandidateSource::search,
+                ),
+            ] {
+                for value in values {
+                    if let Some((matchedLabels, routeOnly)) =
+                        networkManagerDomainSuffixMatch(&queryName, value)?
+                    {
+                        candidates.push(networkManagerDnsCandidate {
+                            connectionIndex,
+                            family,
+                            source,
+                            domain: Some(value.clone()),
+                            matchedLabels,
+                            priority: dns.priority,
+                            vpn: connection.vpn,
+                            defaultRoute,
+                            routeOnly,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if candidates.is_empty() && splitDnsSupport == networkManagerSplitDnsSupport::supported {
+        for (connectionIndex, connection) in active.connections.iter().enumerate() {
+            if connection.state != 2 {
+                continue;
+            }
+            for (family, dns, defaultRoute) in [
+                (
+                    networkManagerDnsAddressFamily::ipv4,
+                    connection.ipv4.as_ref(),
+                    connection.defaultIpv4,
+                ),
+                (
+                    networkManagerDnsAddressFamily::ipv6,
+                    connection.ipv6.as_ref(),
+                    connection.defaultIpv6,
+                ),
+            ] {
+                let Some(dns) = dns else {
+                    continue;
+                };
+                if defaultRoute {
+                    candidates.push(networkManagerDnsCandidate {
+                        connectionIndex,
+                        family,
+                        source: networkManagerDnsCandidateSource::defaultRoute,
+                        domain: None,
+                        matchedLabels: 0,
+                        priority: dns.priority,
+                        vpn: connection.vpn,
+                        defaultRoute,
+                        routeOnly: false,
+                    });
+                }
+            }
+        }
+    }
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.matchedLabels));
+    Ok(networkManagerDnsCandidatePlan {
+        mode: configuration.mode.clone(),
+        splitDnsSupport,
+        candidates,
+        snapshotTruncated: active.truncated,
+    })
 }
 
 /// Reads configured DNS through a native provider without changing settings or querying DNS.
