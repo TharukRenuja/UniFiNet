@@ -62,8 +62,9 @@ pub struct processHandle {
 }
 impl processHandle {
     /// Samples and retains the current executable file without reopening its display path.
-    /// Concurrent exec can race the sample. This does not detect exec away-and-back,
-    /// interpreter/script identity, code injection or later policy changes. Native errors remain.
+    /// Linux compares a second executable sample and returns `Interrupted` when they differ.
+    /// Exec after that comparison or exec away-and-back can escape detection; this does not
+    /// establish script identity, code integrity or trust. Native errors remain explicit.
     pub fn pinImage(&self) -> io::Result<processImageReference> {
         #[cfg(target_os = "linux")]
         {
