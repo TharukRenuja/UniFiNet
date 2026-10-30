@@ -340,6 +340,24 @@ fn nativeMacProxyResolution() {
 
 #[cfg(all(windows, feature = "proxyResolve"))]
 #[test]
+#[ignore = "Manual current-user WinHTTP resolution; may evaluate PAC or perform WPAD/DNS/network work"]
+fn nativeWindowsSystemProxyResolution() {
+    use std::time::Duration;
+    let target =
+        std::env::var("unifinetProxyTarget").expect("set an explicit non-sensitive test URL");
+    let result =
+        unifinet::system::proxies::resolveWindowsProxyForUri(&target, Duration::from_secs(10))
+            .unwrap();
+    println!(
+        "nativeAccessType={} proxyPresent={} bypassPresent={}",
+        result.nativeAccessType,
+        result.nativeProxyList.is_some(),
+        result.nativeBypassList.is_some()
+    );
+}
+
+#[cfg(all(windows, feature = "proxyResolve"))]
+#[test]
 #[ignore = "Explicit native WinHTTP PAC evaluation with a loopback script; no global proxy changes"]
 fn nativeExplicitPacUsesLoopbackScriptWithoutApplyingProxy() {
     use std::{

@@ -454,6 +454,21 @@ pub fn resolveProxyForUri(uri: &str, timeout: std::time::Duration) -> io::Result
 mod resolutionChecks {
     use super::*;
     #[test]
+    fn windowsProxyTargetRequiresHttpWithoutFragments() {
+        assert_eq!(
+            windowsProxyTarget("HTTPS://EXAMPLE.invalid/path")
+                .unwrap()
+                .as_str(),
+            "https://example.invalid/path"
+        );
+        for target in ["file:///private", "https://example.invalid/#fragment"] {
+            assert_eq!(
+                windowsProxyTarget(target).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
+    #[test]
     fn targetParsingNormalizesWithoutLookingUpHosts() {
         assert_eq!(
             proxyTarget("HTTP://EXAMPLE.invalid:80/path?q=private")
@@ -468,20 +483,22 @@ mod resolutionChecks {
 
 /// Raw WinHTTP result; lists use Windows syntax, not portable proxy-candidate URIs.
 #[derive(Clone, PartialEq, Eq)]
-pub struct windowsPacResolution {
+pub struct windowsProxyResolution {
     pub nativeAccessType: u32,
     pub nativeProxyList: Option<OsString>,
     pub nativeBypassList: Option<OsString>,
 }
-impl fmt::Debug for windowsPacResolution {
+impl fmt::Debug for windowsProxyResolution {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("windowsPacResolution")
+            .debug_struct("windowsProxyResolution")
             .field("nativeAccessType", &self.nativeAccessType)
             .field("lists", &"[redacted]")
             .finish()
     }
 }
+/// Compatibility name for the explicit PAC helper's Windows-native result.
+pub type windowsPacResolution = windowsProxyResolution;
 #[cfg(feature = "proxyResolve")]
 fn pacTarget(uri: &str) -> io::Result<url::Url> {
     let target = proxyTarget(uri)?;
@@ -492,6 +509,50 @@ fn pacTarget(uri: &str) -> io::Result<url::Url> {
         ));
     }
     Ok(target)
+}
+#[cfg(feature = "proxyResolve")]
+fn windowsProxyTarget(uri: &str) -> io::Result<url::Url> {
+    let target = proxyTarget(uri)?;
+    if !matches!(target.scheme(), "http" | "https") || target.fragment().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Windows proxy resolution requires HTTP(S) URLs without fragments",
+        ));
+    }
+    Ok(target)
+}
+/// Resolves the current Windows user's WinHTTP policy for one target URL.
+/// May evaluate PAC or perform configured WPAD/DNS/network work; returns raw WinHTTP lists.
+/// No target request is sent, no proxy is applied, and domain credentials are not auto-sent.
+/// Synchronous native calls have cooperative deadlines; use a worker thread.
+#[cfg(feature = "proxyResolve")]
+pub fn resolveWindowsProxyForUri(
+    uri: &str,
+    timeout: std::time::Duration,
+) -> io::Result<windowsProxyResolution> {
+    let deadline = std::time::Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid Windows proxy resolution deadline",
+            )
+        })?;
+    let target = windowsProxyTarget(uri)?;
+    super::timeout::remaining(deadline)?;
+    #[cfg(windows)]
+    {
+        crate::platform::windows::resolveSystemProxy(target.as_str(), deadline)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows URL proxy resolution unavailable",
+        ))
+    }
 }
 /// Explicit WinHTTP PAC evaluation, potentially fetching script and performing DNS/network work.
 /// Authorize both target and PAC URL. No WPAD, auto-logon, proxy application or global changes.

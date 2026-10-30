@@ -129,4 +129,4 @@ pub(crate) mod divert;
 pub(crate) mod divertModel;
 
 #[cfg(feature = "proxyResolve")]
-pub(crate) use proxies::resolvePac;
+pub(crate) use proxies::{resolvePac, resolveSystemProxy};

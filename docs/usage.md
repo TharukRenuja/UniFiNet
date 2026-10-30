@@ -1795,6 +1795,14 @@ Stop acceptance is asynchronous and arbitrated: `forceDisconnect=false` can leav
 Late acceptance returns the retained object with `acknowledgementLate()==true`, so status inspection remains available. Drop releases its reference without another stop, force or rollback. Deadlines are cooperative, service IDs are not retained configuration lifetimes, and concurrent configuration writers must be coordinated. This does not control NetworkExtension/IPSec, supply leak protection or restore routes/DNS. Native SDK/real-provider execution remains pending.
 
 
+## Windows current-user URL proxy resolution
+
+With `proxyResolve`, `system::proxies::resolveWindowsProxyForUri(uri, timeout)` asks WinHTTP to resolve the caller's current-user/system proxy configuration for one HTTP(S) URL. It can evaluate configured PAC or WPAD and may perform DHCP/DNS/network work. It returns raw `windowsProxyResolution` fields in Windows syntax; do not treat those lists as portable URI candidates or universal application policy. The generic `resolveProxyForUri` API remains Unsupported on Windows because WinHTTP's native alternatives and bypass semantics are not losslessly represented by `proxyCandidate`.
+
+The caller's current identity and loaded profile determine visible per-user settings; this does not impersonate the desktop user. Domain credentials are not automatically sent for PAC retrieval. The call does not send the target request, apply the returned proxy, or change proxy settings. Timeout checks are cooperative around synchronous native calls; use a worker. Native PAC/WPAD work can run late. This API requires Windows 10 version 1703 or newer for WinHTTP's static/autoconfig resolution options. Avoid logging returned proxy and bypass strings.
+
+On Windows, an ignored manual test is available in `tests/proxies.rs`. Set `unifinetProxyTarget` to a non-sensitive HTTP(S) URL and run only `nativeWindowsSystemProxyResolution`; it may perform network discovery or fetch a PAC script. The test prints presence flags, not proxy values.
+
 ## Explicit Windows PAC resolution
 
 With `proxyResolve`, `system::proxies::resolveWindowsPacForUri(uri, pacUri, timeout)` asks WinHTTP to evaluate one explicitly supplied PAC URL for one target. Both URLs must be bounded HTTP(S) host URLs without inline credentials, fragments or controls. Authorize/trust the script and target before calling: native evaluation may fetch script, perform DNS/network work and use OS service/cache policy. This is independent of the default Linux GIO resolver and does not claim universal app settings precedence.
