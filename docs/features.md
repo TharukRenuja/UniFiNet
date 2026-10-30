@@ -40,3 +40,5 @@ packetInfo adds explicit `packetFormat::ieee80211` and `packetFormat::radiotap` 
 firewall adds a separate inboundBlocker/createTransientInboundBlocker with explicit source/local-port replacement. New controlOperation::inboundBlock and nativeScope::networkNamespaceInputPackets/windowsAleReceiveAccept enum variants require downstream exhaustive matches to be updated. No new dependencies/default features; native scope differences and runtime gates remain explicit.
 
 With `routeInfo,topology`, `system::routes::listObservedRouteGraph` brackets the route/next-hop graph read with native invalidation evidence. It reports queued changes, loss/resync requests, and unsupported next-hop watchers. A clean notification interval is not an atomic snapshot or proof that the kernel view did not change.
+
+With Linux `systemDns`, the NetworkManager split-DNS candidate planner applies explicit duplicate-domain priority and negative-parent shadowing rules. A raw priority of zero remains unresolved and retains possible candidates; this is not a winning-resolver prediction.

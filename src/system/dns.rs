@@ -178,7 +178,7 @@ pub enum networkManagerSplitDnsSupport {
 
 #[cfg(all(feature = "systemDns", target_os = "linux"))]
 #[allow(non_camel_case_types)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum networkManagerDnsAddressFamily {
     ipv4,
     ipv6,
@@ -397,11 +397,102 @@ fn networkManagerDomainSuffixMatch(
     }))
 }
 
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+fn networkManagerDomainKey(value: &str) -> io::Result<String> {
+    let value = value.strip_prefix('~').unwrap_or(value);
+    Ok(validateDnsName(value)?.to_ascii_lowercase())
+}
+
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+fn applyNetworkManagerSplitDnsPrecedence(
+    candidates: &mut Vec<networkManagerDnsCandidate>,
+) -> io::Result<()> {
+    use std::collections::{HashMap, HashSet};
+
+    let mut candidatesWithKeys: Vec<_> = candidates
+        .drain(..)
+        .map(|candidate| {
+            let domain = candidate
+                .domain
+                .as_deref()
+                .map(networkManagerDomainKey)
+                .transpose()?;
+            Ok((candidate, domain))
+        })
+        .collect::<io::Result<_>>()?;
+    let mut priorities = HashMap::new();
+    for (candidate, domain) in &candidatesWithKeys {
+        let Some(domain) = domain else {
+            continue;
+        };
+        let key = (candidate.family, domain.clone());
+        let entry = priorities.entry(key).or_insert((true, candidate.priority));
+        entry.0 &= candidate.priority != 0;
+        entry.1 = entry.1.min(candidate.priority);
+    }
+    candidatesWithKeys.retain(|(candidate, domain)| {
+        let Some(domain) = domain else {
+            return true;
+        };
+        let key = (candidate.family, domain.clone());
+        priorities
+            .get(&key)
+            .is_none_or(|(known, best)| !known || candidate.priority == *best)
+    });
+
+    let mut negativeParents: HashMap<(networkManagerDnsAddressFamily, String), HashSet<usize>> =
+        HashMap::new();
+    for (candidate, domain) in candidatesWithKeys
+        .iter()
+        .filter(|(candidate, _)| candidate.priority < 0)
+    {
+        let Some(domain) = domain else {
+            continue;
+        };
+        negativeParents
+            .entry((candidate.family, domain.clone()))
+            .or_default()
+            .insert(candidate.connectionIndex);
+    }
+    candidatesWithKeys.retain(|(candidate, domain)| {
+        let Some(domain) = domain else {
+            return true;
+        };
+        let mut suffix = domain.as_str();
+        while let Some((_, parent)) = suffix.split_once('.') {
+            if negativeParents
+                .get(&(candidate.family, parent.to_owned()))
+                .is_some_and(|connections| {
+                    connections
+                        .iter()
+                        .any(|connection| *connection != candidate.connectionIndex)
+                })
+            {
+                return false;
+            }
+            suffix = parent;
+        }
+        !negativeParents
+            .get(&(candidate.family, String::new()))
+            .is_some_and(|connections| {
+                connections
+                    .iter()
+                    .any(|connection| *connection != candidate.connectionIndex)
+            })
+    });
+    *candidates = candidatesWithKeys
+        .into_iter()
+        .map(|(candidate, _)| candidate)
+        .collect();
+    Ok(())
+}
+
 /// Returns matching NetworkManager connection scopes for a query name, most-specific suffix
-/// first. In documented split-DNS modes, if no configured domain matches, returns active DNS
-/// connections owning a default route. Candidates retain ties and raw profile priorities; no
-/// server association, priority normalization, global DNS override, search expansion or effective
-/// resolver winner is inferred.
+/// first. In documented split-DNS modes, applies explicit same-domain priority selection and
+/// negative-priority parent shadowing. If a priority is zero, candidates for that domain are
+/// retained because the active value depends on global/provider defaults. If no domain matches,
+/// returns active DNS connections owning a default route. This does not normalize priorities,
+/// apply global DNS overrides, expand search names or predict a resolver winner.
 /// This uses only already-collected snapshots and performs no DNS query or system change.
 #[cfg(all(feature = "systemDns", target_os = "linux"))]
 pub fn planNetworkManagerDnsCandidates(
@@ -516,6 +607,9 @@ pub fn planNetworkManagerDnsCandidates(
             }
         }
     }
+    if splitDnsSupport == networkManagerSplitDnsSupport::supported {
+        applyNetworkManagerSplitDnsPrecedence(&mut candidates)?;
+    }
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.matchedLabels));
     Ok(networkManagerDnsCandidatePlan {
         mode: configuration.mode.clone(),
@@ -552,6 +646,37 @@ pub fn getDnsConfiguration() -> io::Result<dnsConfiguration> {
 #[cfg(all(test, feature = "systemDns"))]
 mod domainMatchChecks {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    fn networkManagerConnectionFixture(
+        id: &str,
+        priority: i32,
+        domains: &[&str],
+    ) -> networkManagerActiveDnsConnection {
+        networkManagerActiveDnsConnection {
+            activeConnectionPath: format!("/org/freedesktop/NetworkManager/ActiveConnection/{id}"),
+            state: 2,
+            devicePaths: Vec::new(),
+            vpn: false,
+            defaultIpv4: false,
+            defaultIpv6: false,
+            ipv4: Some(networkManagerConnectionDnsFamily {
+                priority,
+                domains: domains.iter().map(|domain| (*domain).to_owned()).collect(),
+                searches: Vec::new(),
+            }),
+            ipv6: None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn networkManagerSplitDnsFixture() -> networkManagerDnsConfiguration {
+        networkManagerDnsConfiguration {
+            mode: "systemd-resolved".to_owned(),
+            rcManager: "unmanaged".to_owned(),
+            entries: Vec::new(),
+        }
+    }
 
     #[test]
     fn matchesLabelBoundariesAndSortsBySpecificity() {
@@ -620,6 +745,69 @@ mod domainMatchChecks {
                 io::ErrorKind::InvalidInput
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn networkManagerSplitDnsUsesExplicitPriorityForDuplicateDomains() {
+        let active = networkManagerActiveDnsSnapshot {
+            connections: vec![
+                networkManagerConnectionFixture("1", 100, &["~corp.example"]),
+                networkManagerConnectionFixture("2", 20, &["corp.example"]),
+            ],
+            truncated: false,
+        };
+        let plan = planNetworkManagerDnsCandidates(
+            &networkManagerSplitDnsFixture(),
+            &active,
+            "host.corp.example",
+        )
+        .unwrap();
+        assert_eq!(plan.candidates.len(), 1);
+        assert_eq!(plan.candidates[0].connectionIndex, 1);
+        assert_eq!(plan.candidates[0].priority, 20);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn networkManagerSplitDnsRetainsCandidatesWhenPriorityIsUnresolved() {
+        let active = networkManagerActiveDnsSnapshot {
+            connections: vec![
+                networkManagerConnectionFixture("1", 0, &["~corp.example"]),
+                networkManagerConnectionFixture("2", 20, &["corp.example"]),
+            ],
+            truncated: false,
+        };
+        let plan = planNetworkManagerDnsCandidates(
+            &networkManagerSplitDnsFixture(),
+            &active,
+            "host.corp.example",
+        )
+        .unwrap();
+        assert_eq!(plan.candidates.len(), 2);
+        assert_eq!(plan.candidates[0].priority, 0);
+        assert_eq!(plan.candidates[1].priority, 20);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn networkManagerNegativeParentPriorityShadowsSubdomainOnOtherConnection() {
+        let active = networkManagerActiveDnsSnapshot {
+            connections: vec![
+                networkManagerConnectionFixture("1", -10, &["~corp.example"]),
+                networkManagerConnectionFixture("2", -100, &["~api.corp.example"]),
+            ],
+            truncated: false,
+        };
+        let plan = planNetworkManagerDnsCandidates(
+            &networkManagerSplitDnsFixture(),
+            &active,
+            "host.api.corp.example",
+        )
+        .unwrap();
+        assert_eq!(plan.candidates.len(), 1);
+        assert_eq!(plan.candidates[0].connectionIndex, 0);
+        assert_eq!(plan.candidates[0].domain.as_deref(), Some("~corp.example"));
     }
 
     #[test]
