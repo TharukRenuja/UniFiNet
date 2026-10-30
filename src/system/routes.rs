@@ -98,6 +98,81 @@ pub fn listRoutes(
         ))
     }
 }
+/// Sequential route and next-hop reads made under one caller budget. This is not an
+/// atomic kernel snapshot; completion offsets expose the interval between the two reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct routeGraphSnapshot {
+    pub routes: routeSnapshot,
+    /// Unsupported providers or a later timeout/error leave route data available here.
+    pub nextHops: Result<super::nexthops::nextHopSnapshot, snapshotFailure>,
+    pub routesCompletedAfter: Duration,
+    pub nextHopsStartedAfter: Option<Duration>,
+    pub nextHopsCompletedAfter: Option<Duration>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct snapshotFailure {
+    pub kind: io::ErrorKind,
+    pub message: String,
+}
+impl From<io::Error> for snapshotFailure {
+    fn from(error: io::Error) -> Self {
+        Self {
+            kind: error.kind(),
+            message: error.to_string(),
+        }
+    }
+}
+/// Reads one route family and then native next-hop objects within a shared time budget.
+/// The reads are sequential and can race with network changes; offsets report their timing,
+/// not a consistency guarantee. A next-hop failure preserves the completed route snapshot.
+pub fn listRouteGraph(
+    family: addressFamily,
+    timeout: Duration,
+    maxRoutes: usize,
+    maxNextHops: usize,
+) -> io::Result<routeGraphSnapshot> {
+    if timeout.is_zero()
+        || maxRoutes == 0
+        || maxRoutes > 16384
+        || maxNextHops == 0
+        || maxNextHops > 16384
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Route graph needs a nonzero timeout and 1..=16384 route/object limits",
+        ));
+    }
+    let started = Instant::now();
+    let deadline = started.checked_add(timeout).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Route graph deadline is not representable",
+        )
+    })?;
+    let routes = listRoutes(family, timeout, maxRoutes)?;
+    let routesCompletedAfter = started.elapsed();
+    let (nextHops, nextHopsStartedAfter, nextHopsCompletedAfter) = match remaining(deadline) {
+        Ok(remaining) => {
+            let nextHopsStartedAfter = started.elapsed();
+            let nextHops =
+                super::nexthops::listNextHopObjects(remaining, maxNextHops).map_err(Into::into);
+            (
+                nextHops,
+                Some(nextHopsStartedAfter),
+                Some(started.elapsed()),
+            )
+        }
+        Err(error) => (Err(error.into()), None, None),
+    };
+    Ok(routeGraphSnapshot {
+        routes,
+        nextHops,
+        routesCompletedAfter,
+        nextHopsStartedAfter,
+        nextHopsCompletedAfter,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct routeLookup {
     pub provider: &'static str,
@@ -277,4 +352,31 @@ pub(crate) fn checkPrefix(address: IpAddr, prefixLength: u8) -> io::Result<route
         prefixLength,
         scopeId: None,
     })
+}
+
+#[cfg(test)]
+mod checks {
+    use super::*;
+
+    #[test]
+    fn routeGraphRejectsInvalidLimitsBeforeNativeReads() {
+        assert_eq!(
+            listRouteGraph(addressFamily::ipv4, Duration::ZERO, 1, 1)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            listRouteGraph(addressFamily::ipv4, Duration::from_secs(1), 0, 1)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            listRouteGraph(addressFamily::ipv4, Duration::from_secs(1), 1, 16385)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
 }
