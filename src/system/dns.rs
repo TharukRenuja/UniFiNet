@@ -95,6 +95,64 @@ pub struct dnsConfiguration {
     pub domains: Vec<dnsDomain>,
 }
 
+/// A configured domain suffix matching a query name, ordered by suffix specificity.
+#[cfg(feature = "systemDns")]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct dnsDomainMatch {
+    pub domainIndex: usize,
+    pub matchedLabels: usize,
+}
+#[cfg(feature = "systemDns")]
+fn validateDnsName(name: &str) -> io::Result<&str> {
+    let name = name.strip_suffix('.').unwrap_or(name);
+    if name.is_empty() || name.len() > 253 || name.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid DNS name length",
+        ));
+    }
+    if name
+        .split('.')
+        .any(|label| label.is_empty() || label.len() > 63)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid DNS label length",
+        ));
+    }
+    Ok(name)
+}
+#[cfg(feature = "systemDns")]
+impl dnsConfiguration {
+    /// Returns configured suffix matches, most specific first. This is match evidence only:
+    /// it does not select servers, reconcile interfaces/providers, or predict OS resolution.
+    pub fn matchDomainSuffixes(&self, queryName: &str) -> io::Result<Vec<dnsDomainMatch>> {
+        let queryName = validateDnsName(queryName)?.to_ascii_lowercase();
+        let mut matches = Vec::new();
+        for (domainIndex, domain) in self.domains.iter().enumerate() {
+            let suffix = validateDnsName(&domain.name)?.to_ascii_lowercase();
+            let matchesSuffix = queryName == suffix
+                || queryName
+                    .strip_suffix(&suffix)
+                    .is_some_and(|prefix| prefix.ends_with('.') && !prefix.is_empty());
+            if matchesSuffix {
+                matches.push(dnsDomainMatch {
+                    domainIndex,
+                    matchedLabels: suffix.split('.').count(),
+                });
+            }
+        }
+        matches.sort_by(|left, right| {
+            right
+                .matchedLabels
+                .cmp(&left.matchedLabels)
+                .then_with(|| left.domainIndex.cmp(&right.domainIndex))
+        });
+        Ok(matches)
+    }
+}
+
 /// Reads configured DNS through a native provider without changing settings or querying DNS.
 /// Blocking: call from a worker thread. Provider errors retain their native source.
 /// Linux currently requires an already-running systemd-resolved with DNSEx properties.
@@ -117,6 +175,84 @@ pub fn getDnsConfiguration() -> io::Result<dnsConfiguration> {
         io::ErrorKind::Unsupported,
         "Configured DNS backend is not implemented for this OS",
     ))
+}
+
+#[cfg(all(test, feature = "systemDns"))]
+mod domainMatchChecks {
+    use super::*;
+
+    #[test]
+    fn matchesLabelBoundariesAndSortsBySpecificity() {
+        let configuration = dnsConfiguration {
+            provider: "fixture",
+            servers: Vec::new(),
+            fallbackServers: None,
+            domains: vec![
+                dnsDomain {
+                    providerScope: None,
+                    interfaceIndex: Some(1),
+                    name: "example.com".to_owned(),
+                    role: dnsDomainRole::search,
+                    routeOnly: None,
+                },
+                dnsDomain {
+                    providerScope: None,
+                    interfaceIndex: Some(2),
+                    name: "corp.example.com".to_owned(),
+                    role: dnsDomainRole::routing,
+                    routeOnly: Some(true),
+                },
+                dnsDomain {
+                    providerScope: None,
+                    interfaceIndex: None,
+                    name: "ample.com".to_owned(),
+                    role: dnsDomainRole::defaultDomain,
+                    routeOnly: None,
+                },
+            ],
+        };
+        assert_eq!(
+            configuration
+                .matchDomainSuffixes("HOST.CORP.EXAMPLE.COM.")
+                .unwrap()
+                .iter()
+                .map(|value| value.domainIndex)
+                .collect::<Vec<_>>(),
+            [1, 0]
+        );
+        assert!(
+            configuration
+                .matchDomainSuffixes("notexample.com")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            configuration
+                .matchDomainSuffixes("host.ample.com")
+                .unwrap()
+                .iter()
+                .map(|value| value.domainIndex)
+                .collect::<Vec<_>>(),
+            [2]
+        );
+    }
+
+    #[test]
+    fn rejectsMalformedNames() {
+        let configuration = dnsConfiguration {
+            provider: "fixture",
+            servers: Vec::new(),
+            fallbackServers: None,
+            domains: Vec::new(),
+        };
+        assert_eq!(
+            configuration
+                .matchDomainSuffixes("a..example")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
 }
 
 #[cfg(feature = "transportAsync")]

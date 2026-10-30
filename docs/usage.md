@@ -154,6 +154,8 @@ The backend returns configured numeric server addresses, optional ServerPort, in
 
 This public view omits aggregate private resolver state, resolver/service priorities, multicast/private resolver configuration, encrypted-DNS profiles and application overrides. It is not an implementation of scutil --dns or a prediction of all split-DNS decisions. Framework failures carry dnsProviderError with a native SystemConfiguration code, rather than treating those codes as Unix errno. This blocking provider has no added whole-operation cancellation/deadline.
 
+With `systemDns`, `dnsConfiguration::matchDomainSuffixes(queryName)` returns configured suffix matches ordered by label specificity and retains each original domain index/role. It validates DNS label lengths, handles ASCII case-insensitively and requires label boundaries. This is only a string match over one provider snapshot: it does not select servers or reconcile interface/provider precedence, search behavior, inactive records, or OS-specific resolver policy.
+
 macOS production code passes a Darwin target build check; native framework execution remains pending. Pure Rust address/interface translation checks run on Linux without pretending to exercise CoreFoundation.
 
 ## Inspect socket state
