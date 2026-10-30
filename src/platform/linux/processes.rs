@@ -6,29 +6,44 @@ use std::{
     io::{self, Read},
     mem::MaybeUninit,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    os::unix::ffi::OsStringExt,
+    os::unix::{ffi::OsStringExt, fs::MetadataExt},
 };
 pub(crate) struct pinnedProcess {
     descriptor: OwnedFd,
+}
+fn openExecutable(directory: &File) -> io::Result<File> {
+    let descriptor = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            c"exe".as_ptr(),
+            libc::O_PATH | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+fn sameFile(left: &File, right: &File) -> io::Result<bool> {
+    let left = left.metadata()?;
+    let right = right.metadata()?;
+    Ok(left.dev() == right.dev() && left.ino() == right.ino())
 }
 impl pinnedProcess {
     pub(crate) fn pinImage(&self, identity: &processIdentity) -> io::Result<File> {
         self.image(identity)?;
         let directory = File::open(format!("/proc/{}", identity.processId))?;
         requireProcfs(&directory)?;
-        let descriptor = unsafe {
-            libc::openat(
-                directory.as_raw_fd(),
-                c"exe".as_ptr(),
-                libc::O_PATH | libc::O_CLOEXEC,
-            )
-        };
-        if descriptor < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let file = unsafe { File::from_raw_fd(descriptor) };
+        let file = openExecutable(&directory)?;
         if !file.metadata()?.is_file() {
             return Err(invalid("Native process executable is not a regular file"));
+        }
+        let current = openExecutable(&directory)?;
+        if !sameFile(&file, &current)? {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Process executable changed during image sample",
+            ));
         }
         self.image(identity)?;
         Ok(file)
@@ -258,6 +273,8 @@ mod checks {
     fn imageReferenceIsPathOnlyAndNotInherited() {
         let (identity, process) = openProcess(std::process::id()).unwrap();
         let file = process.pinImage(&identity).unwrap();
+        let current = process.pinImage(&identity).unwrap();
+        assert!(sameFile(&file, &current).unwrap());
         let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
         assert!(flags >= 0);
         assert_ne!(flags & libc::FD_CLOEXEC, 0);
