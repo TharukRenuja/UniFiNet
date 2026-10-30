@@ -176,8 +176,10 @@ impl fmt::Debug for visibleSocketAttempt {
 }
 pub struct visibleProcessSocketScan {
     pub inventoryProvider: &'static str,
+    /// The native PID inventory reached its bound; other visible processes may be omitted.
     pub inventoryTruncated: bool,
     pub attempts: Vec<visibleSocketAttempt>,
+    /// Unattempted candidates from `processIds`; excludes processes omitted by truncated inventory.
     pub remainingProcesses: usize,
     pub stopReason: visibleSocketScanStop,
 }
