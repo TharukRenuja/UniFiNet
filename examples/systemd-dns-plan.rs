@@ -5,6 +5,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::collections::BTreeSet;
     use unifinet::system::dns::{
         getDnsConfiguration, getDnsLinkConfiguration, planSystemdResolvedDnsRoutes,
+        planSystemdResolvedSingleLabelSearches,
     };
 
     let mut arguments = std::env::args().skip(1);
@@ -31,21 +32,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into_iter()
         .map(getDnsLinkConfiguration)
         .collect::<Result<Vec<_>, _>>()?;
-    let candidates = planSystemdResolvedDnsRoutes(&global, &links, &queryName)?;
-    println!(
-        "provider={} links={} candidates={}",
-        global.provider,
-        links.len(),
-        candidates.len()
-    );
-    for candidate in candidates {
+    if queryName.contains('.') {
+        let candidates = planSystemdResolvedDnsRoutes(&global, &links, &queryName)?;
         println!(
-            "scope={} reason={:?} matchedLabels={:?}",
-            candidate
-                .interfaceIndex
-                .map_or_else(|| "global".to_owned(), |index| index.to_string()),
-            candidate.reason,
-            candidate.matchedLabels
+            "provider={} links={} candidates={}",
+            global.provider,
+            links.len(),
+            candidates.len()
+        );
+        for candidate in candidates {
+            println!(
+                "scope={} reason={:?} matchedLabels={:?}",
+                candidate
+                    .interfaceIndex
+                    .map_or_else(|| "global".to_owned(), |index| index.to_string()),
+                candidate.reason,
+                candidate.matchedLabels
+            );
+        }
+    } else {
+        let plan = planSystemdResolvedSingleLabelSearches(&global, &links, &queryName)?;
+        let routeCount = plan
+            .candidates
+            .iter()
+            .map(|candidate| candidate.routes.len())
+            .sum::<usize>();
+        println!(
+            "provider={} links={} searchCandidates={} routeCandidates={} truncated={}",
+            global.provider,
+            links.len(),
+            plan.candidates.len(),
+            routeCount,
+            plan.truncated
         );
     }
     Ok(())

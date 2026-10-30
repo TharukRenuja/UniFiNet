@@ -986,6 +986,28 @@ pub struct systemdResolvedRouteCandidate {
     pub matchedLabels: Option<usize>,
 }
 
+/// One configured search suffix and the DNS scopes matching its expanded name.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct systemdResolvedSearchCandidate {
+    /// None is the global configuration; Some(index) is a per-link search domain.
+    pub interfaceIndex: Option<u32>,
+    pub searchDomainIndex: usize,
+    pub searchDomain: String,
+    pub expandedName: String,
+    pub routes: Vec<systemdResolvedRouteCandidate>,
+}
+
+/// Search suffix candidates in snapshot order; `truncated` reports omitted suffixes.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct systemdResolvedSearchPlan {
+    pub candidates: Vec<systemdResolvedSearchCandidate>,
+    pub truncated: bool,
+}
+
 /// Plans candidate unicast DNS scopes for a multi-label name from systemd-resolved snapshots.
 ///
 /// Best matching search/routing domains win by label count, preserving all ties. With no
@@ -998,20 +1020,7 @@ pub fn planSystemdResolvedDnsRoutes(
     links: &[dnsLinkConfiguration],
     queryName: &str,
 ) -> io::Result<Vec<systemdResolvedRouteCandidate>> {
-    if globalConfiguration.provider != "systemdResolved"
-        || links.len() > 256
-        || globalConfiguration.domains.len() > 16384
-        || globalConfiguration.servers.len() > 16384
-        || globalConfiguration
-            .fallbackServers
-            .as_ref()
-            .is_some_and(|servers| servers.len() > 16384)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Expected bounded systemd-resolved DNS snapshots",
-        ));
-    }
+    let serverScopes = validateSystemdResolvedSnapshots(globalConfiguration, links)?;
     let queryName = validateDnsName(queryName)?.to_ascii_lowercase();
     if !queryName.is_empty() && !queryName.contains('.') {
         return Err(io::Error::new(
@@ -1019,50 +1028,6 @@ pub fn planSystemdResolvedDnsRoutes(
             "Systemd DNS route planning requires a multi-label name",
         ));
     }
-    let mut linkIndices = Vec::with_capacity(links.len());
-    let mut linkRowCount = 0usize;
-    for link in links {
-        linkRowCount = linkRowCount
-            .checked_add(link.configuration.servers.len())
-            .and_then(|count| count.checked_add(link.configuration.domains.len()))
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "DNS link row count overflow")
-            })?;
-        if link.interfaceIndex == 0
-            || link.configuration.provider != "systemdResolvedLink"
-            || link.configuration.servers.len() > 16384
-            || link.configuration.domains.len() > 16384
-            || linkIndices.contains(&link.interfaceIndex)
-            || link
-                .configuration
-                .servers
-                .iter()
-                .any(|server| server.interfaceIndex != Some(link.interfaceIndex))
-            || link
-                .configuration
-                .domains
-                .iter()
-                .any(|domain| domain.interfaceIndex != Some(link.interfaceIndex))
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Inconsistent systemd-resolved link snapshot",
-            ));
-        }
-        linkIndices.push(link.interfaceIndex);
-    }
-
-    if linkRowCount > 65536 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "DNS link snapshots exceed the row limit",
-        ));
-    }
-    let serverScopes = globalConfiguration
-        .servers
-        .iter()
-        .map(|server| server.interfaceIndex)
-        .collect::<std::collections::HashSet<_>>();
     let localName = queryName == "local" || queryName.ends_with(".local");
     let mut domainMatches = Vec::new();
     for matched in globalConfiguration.matchDomainSuffixes(&queryName)? {
@@ -1135,6 +1100,124 @@ pub fn planSystemdResolvedDnsRoutes(
         }]);
     }
     Ok(Vec::new())
+}
+
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+fn validateSystemdResolvedSnapshots(
+    globalConfiguration: &dnsConfiguration,
+    links: &[dnsLinkConfiguration],
+) -> io::Result<std::collections::HashSet<Option<u32>>> {
+    if globalConfiguration.provider != "systemdResolved"
+        || links.len() > 256
+        || globalConfiguration.domains.len() > 16384
+        || globalConfiguration.servers.len() > 16384
+        || globalConfiguration
+            .fallbackServers
+            .as_ref()
+            .is_some_and(|servers| servers.len() > 16384)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected bounded systemd-resolved DNS snapshots",
+        ));
+    }
+    let mut linkIndices = Vec::with_capacity(links.len());
+    let mut linkRowCount = 0usize;
+    for link in links {
+        linkRowCount = linkRowCount
+            .checked_add(link.configuration.servers.len())
+            .and_then(|count| count.checked_add(link.configuration.domains.len()))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "DNS link row count overflow")
+            })?;
+        if link.interfaceIndex == 0
+            || link.configuration.provider != "systemdResolvedLink"
+            || link.configuration.servers.len() > 16384
+            || link.configuration.domains.len() > 16384
+            || linkIndices.contains(&link.interfaceIndex)
+            || link
+                .configuration
+                .servers
+                .iter()
+                .any(|server| server.interfaceIndex != Some(link.interfaceIndex))
+            || link
+                .configuration
+                .domains
+                .iter()
+                .any(|domain| domain.interfaceIndex != Some(link.interfaceIndex))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Inconsistent systemd-resolved link snapshot",
+            ));
+        }
+        linkIndices.push(link.interfaceIndex);
+    }
+    if linkRowCount > 65536 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "DNS link snapshots exceed the row limit",
+        ));
+    }
+    Ok(globalConfiguration
+        .servers
+        .iter()
+        .map(|server| server.interfaceIndex)
+        .collect())
+}
+
+/// Expands a single-label hostname through configured search domains, then plans DNS scopes for
+/// each resulting multi-label name. The D-Bus snapshots do not expose `ResolveUnicastSingleLabel`,
+/// so an empty result does not prove that direct single-label forwarding is disabled.
+/// Multi-label inputs are rejected; systemd-resolved does not apply search suffixes to them.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+pub fn planSystemdResolvedSingleLabelSearches(
+    globalConfiguration: &dnsConfiguration,
+    links: &[dnsLinkConfiguration],
+    queryLabel: &str,
+) -> io::Result<systemdResolvedSearchPlan> {
+    validateSystemdResolvedSnapshots(globalConfiguration, links)?;
+    if queryLabel.contains('.') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Systemd DNS search expansion requires a single-label name",
+        ));
+    }
+    let queryLabel = validateDnsName(queryLabel)?.to_ascii_lowercase();
+    if queryLabel.is_empty() || queryLabel.contains('.') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Systemd DNS search expansion requires a single-label name",
+        ));
+    }
+    let mut candidates = Vec::new();
+    let mut truncated = false;
+    for (searchDomainIndex, domain) in globalConfiguration.domains.iter().enumerate() {
+        if domain.role != dnsDomainRole::search || domain.routeOnly == Some(true) {
+            continue;
+        }
+        let suffix = validateDnsName(&domain.name)?;
+        if suffix.is_empty() {
+            continue;
+        }
+        if candidates.len() == 256 {
+            truncated = true;
+            break;
+        }
+        let expandedName = format!("{queryLabel}.{}", suffix.to_ascii_lowercase());
+        let routes = planSystemdResolvedDnsRoutes(globalConfiguration, links, &expandedName)?;
+        candidates.push(systemdResolvedSearchCandidate {
+            interfaceIndex: domain.interfaceIndex,
+            searchDomainIndex,
+            searchDomain: domain.name.clone(),
+            expandedName,
+            routes,
+        });
+    }
+    Ok(systemdResolvedSearchPlan {
+        candidates,
+        truncated,
+    })
 }
 
 /// Reads resolved's existing Link object without activation, DNS queries or setting changes.
