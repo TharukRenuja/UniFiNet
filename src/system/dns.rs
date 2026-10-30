@@ -371,6 +371,7 @@ pub fn getNetworkManagerActiveDnsConfigurations(
     crate::platform::linux::getNetworkManagerActiveDnsConfigurations(maxConnections)
 }
 
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
 fn networkManagerDomainSuffixMatch(
     queryName: &str,
     value: &str,

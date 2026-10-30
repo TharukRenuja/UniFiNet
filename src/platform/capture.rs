@@ -138,6 +138,10 @@ fn packet<'a>(
             "Invalid native capture timestamp",
         )
     })?;
+    #[cfg(target_pointer_width = "64")]
+    let seconds = header.ts.tv_sec;
+    #[cfg(target_pointer_width = "32")]
+    let seconds = i64::from(header.ts.tv_sec);
     if micros >= 1_000_000
         || header.caplen > snapshotLength
         || header.caplen > header.len
@@ -150,7 +154,7 @@ fn packet<'a>(
     }
     Ok(capturedPacket {
         timestamp: captureTimestamp {
-            seconds: header.ts.tv_sec as i64,
+            seconds,
             microseconds: micros,
         },
         reportedLength: header.len,
@@ -178,7 +182,10 @@ impl session {
 }
 
 #[cfg(feature = "packetInfo")]
-use crate::observe::packet::{cooked2Payload, cookedPayload, etherPayload, loopbackPayload, pppPayload, pppoePayload};
+use crate::observe::packet::{
+    cooked2Payload, cookedPayload, etherPayload, loopbackPayload, pppPayload, pppoePayload,
+    radiotapPayload, wifiPayload,
+};
 
 #[cfg(feature = "packetInfo")]
 pub(crate) fn decodeMetadata(
@@ -195,6 +202,8 @@ pub(crate) fn decodeMetadata(
         9 => pppPayload(bytes)?,
         51 => pppoePayload(bytes, false)?,
         12 => bytes, // Native DLT_RAW is 12 on supported hosts; savefile LINKTYPE_RAW is 101.
+        105 => wifiPayload(bytes)?,
+        127 => wifiPayload(radiotapPayload(bytes)?)?,
         228 => etherPayload(0x0800, bytes)?,
         229 => etherPayload(0x86dd, bytes)?,
         0 => {
@@ -268,13 +277,17 @@ mod checks {
             };
             builder.write(&mut ip, &[42; 100]).unwrap();
             let expected = decodeMetadata(12, &ip).unwrap();
-            for header in [vec![0,if ipv6 {0x57} else {0x21}],vec![0xff,0x03,if ipv6 {0x57} else {0x21}]] {
-                let mut ppp=header.clone();ppp.extend(&ip);
-                assert_eq!(decodeMetadata(9,&ppp).unwrap(),expected);
-                let headers=if ipv6 {48} else {28};
-                let partial=decodeMetadata(9,&ppp[..header.len()+headers]).unwrap();
+            for header in [
+                vec![0, if ipv6 { 0x57 } else { 0x21 }],
+                vec![0xff, 0x03, if ipv6 { 0x57 } else { 0x21 }],
+            ] {
+                let mut ppp = header.clone();
+                ppp.extend(&ip);
+                assert_eq!(decodeMetadata(9, &ppp).unwrap(), expected);
+                let headers = if ipv6 { 48 } else { 28 };
+                let partial = decodeMetadata(9, &ppp[..header.len() + headers]).unwrap();
                 assert!(partial.incompletePayload);
-                assert_eq!(partial.metadata,expected.metadata);
+                assert_eq!(partial.metadata, expected.metadata);
             }
             let mut pppoe = vec![0x11, 0, 0, 1];
             pppoe.extend_from_slice(&((ip.len() + 2) as u16).to_be_bytes());
@@ -296,6 +309,15 @@ mod checks {
             ethernet.extend(protocol.to_be_bytes());
             ethernet.extend(&ip);
             assert_eq!(decodeMetadata(1, &ethernet).unwrap(), expected);
+            let mut wifi = vec![0x08, 0];
+            wifi.extend([0; 22]);
+            wifi.extend([0xaa, 0xaa, 0x03, 0, 0, 0]);
+            wifi.extend(protocol.to_be_bytes());
+            wifi.extend(&ip);
+            assert_eq!(decodeMetadata(105, &wifi).unwrap(), expected);
+            let mut radiotap = vec![0, 0, 8, 0, 0, 0, 0, 0];
+            radiotap.extend(&wifi);
+            assert_eq!(decodeMetadata(127, &radiotap).unwrap(), expected);
             let mut vlan = ethernet[..12].to_vec();
             vlan.extend([0x81, 0, 0, 1]);
             vlan.extend(&ethernet[12..]);
@@ -334,19 +356,30 @@ mod checks {
             let mut loopback = if ipv6 { ipv6Family } else { 2 }.to_ne_bytes().to_vec();
             loopback.extend(&ip);
             assert_eq!(decodeMetadata(0, &loopback).unwrap(), expected);
-            for family in if ipv6 { vec![10u32, 24, 28, 30] } else { vec![2] } {
+            for family in if ipv6 {
+                vec![10u32, 24, 28, 30]
+            } else {
+                vec![2]
+            } {
                 let mut networkLoopback = family.to_be_bytes().to_vec();
                 networkLoopback.extend(&ip);
                 assert_eq!(decodeMetadata(108, &networkLoopback).unwrap(), expected);
                 let headers = if ipv6 { 48 } else { 28 };
-                assert!(decodeMetadata(108, &networkLoopback[..4 + headers]).unwrap().incompletePayload);
+                assert!(
+                    decodeMetadata(108, &networkLoopback[..4 + headers])
+                        .unwrap()
+                        .incompletePayload
+                );
                 for length in 0..4 {
                     assert!(decodeMetadata(108, &networkLoopback[..length]).is_err());
                 }
                 networkLoopback[4] = if ipv6 { 0x45 } else { 0x60 };
                 assert!(decodeMetadata(108, &networkLoopback).is_err());
             }
-            assert_eq!(decodeMetadata(108, &[0; 4]).unwrap_err().kind(), io::ErrorKind::Unsupported);
+            assert_eq!(
+                decodeMetadata(108, &[0; 4]).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
             assert!(decodeMetadata(101, &ip).is_err());
             assert!(decodeMetadata(if ipv6 { 228 } else { 229 }, &ip).is_err());
             for length in 0..14 {

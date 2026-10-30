@@ -14,6 +14,10 @@ pub enum packetFormat {
     loopbackLittleEndian,
     /// Four-byte big-endian family header (LINKTYPE_LOOP or big-endian LINKTYPE_NULL).
     loopbackBigEndian,
+    /// Unencrypted IEEE 802.11 data frames carrying RFC 1042 LLC/SNAP IP.
+    ieee80211,
+    /// Radiotap metadata followed by an unencrypted IEEE 802.11 data frame.
+    radiotap,
     /// Libpcap PPP layout, with optional ff03 address/control and compressed protocol field.
     ppp,
     /// PPPoE session header and payload, excluding the Ethernet header.
@@ -31,7 +35,7 @@ pub struct packetMetadata {
     pub fragmented: bool,
 }
 
-/// Decodes explicitly selected Ethernet, raw IP, PPP/PPPoE, loopback or Linux cooked byte layouts.
+/// Decodes explicitly selected Ethernet, raw IP, PPP/PPPoE, loopback, Linux cooked or Wi-Fi layouts.
 /// Requires complete declared IP/transport lengths; no checksum validation or reassembly.
 /// Unsupported links/non-IP records are errors. Loopback byte order must match the capture source.
 pub fn decodePacket(format: packetFormat, data: &[u8]) -> io::Result<packetMetadata> {
@@ -50,6 +54,8 @@ pub fn decodePacket(format: packetFormat, data: &[u8]) -> io::Result<packetMetad
         packetFormat::pppoe => SlicedPacket::from_ip(pppoePayload(data, true)?),
         packetFormat::loopbackLittleEndian => SlicedPacket::from_ip(loopbackPayload(data, true)?),
         packetFormat::loopbackBigEndian => SlicedPacket::from_ip(loopbackPayload(data, false)?),
+        packetFormat::ieee80211 => SlicedPacket::from_ip(wifiPayload(data)?),
+        packetFormat::radiotap => SlicedPacket::from_ip(wifiPayload(radiotapPayload(data)?)?),
     }
     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let net = parsed.net.as_ref().ok_or_else(|| {
@@ -545,6 +551,107 @@ pub(crate) fn cooked2Payload(bytes: &[u8]) -> io::Result<&[u8]> {
     )
 }
 
+pub(crate) fn radiotapPayload(bytes: &[u8]) -> io::Result<&[u8]> {
+    if bytes.len() < 8 || bytes[0] != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid Radiotap header",
+        ));
+    }
+    let headerLength = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+    if headerLength < 8 || headerLength > bytes.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid Radiotap header length",
+        ));
+    }
+    let mut bitmapOffset = 4;
+    loop {
+        let word = bytes.get(bitmapOffset..bitmapOffset + 4).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Truncated Radiotap presence bitmap",
+            )
+        })?;
+        bitmapOffset += 4;
+        if u32::from_le_bytes(word.try_into().unwrap()) & (1 << 31) == 0 {
+            break;
+        }
+        if bitmapOffset + 4 > headerLength {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Truncated Radiotap extended presence bitmap",
+            ));
+        }
+    }
+    Ok(&bytes[headerLength..])
+}
+
+pub(crate) fn wifiPayload(bytes: &[u8]) -> io::Result<&[u8]> {
+    let frameControl = u16::from_le_bytes(
+        bytes
+            .get(..2)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Truncated 802.11 header"))?
+            .try_into()
+            .unwrap(),
+    );
+    let subtype = ((frameControl >> 4) & 0x0f) as u8;
+    let toDs = frameControl & (1 << 8) != 0;
+    let fromDs = frameControl & (1 << 9) != 0;
+    let qos = subtype & 8 != 0;
+    if frameControl & 3 != 0
+        || (frameControl >> 2) & 3 != 2
+        || subtype & 4 != 0
+        || frameControl & (1 << 14) != 0
+        || frameControl & (1 << 10) != 0
+        || (frameControl & (1 << 15) != 0 && !qos)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "802.11 frame is not an unfragmented, unencrypted data frame",
+        ));
+    }
+    let mut headerLength = 24 + usize::from(toDs && fromDs) * 6;
+    if qos {
+        let qosOffset = headerLength;
+        let qosControl = bytes.get(qosOffset..qosOffset + 2).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "Truncated 802.11 QoS header")
+        })?;
+        if u16::from_le_bytes(qosControl.try_into().unwrap()) & (1 << 7) != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "802.11 A-MSDU aggregation is unsupported",
+            ));
+        }
+        headerLength += 2;
+        if frameControl & (1 << 15) != 0 {
+            headerLength += 4;
+        }
+    }
+    let sequenceControl = bytes.get(22..24).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Truncated 802.11 sequence header",
+        )
+    })?;
+    if u16::from_le_bytes(sequenceControl.try_into().unwrap()) & 0x0f != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "802.11 fragmented frame is unsupported",
+        ));
+    }
+    let payload = bytes.get(headerLength..).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "Truncated 802.11 data header")
+    })?;
+    if payload.len() < 8 || payload[..6] != [0xaa, 0xaa, 0x03, 0, 0, 0] {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "802.11 payload is not RFC 1042 LLC/SNAP",
+        ));
+    }
+    etherPayload(u16::from_be_bytes([payload[6], payload[7]]), &payload[8..])
+}
+
 #[cfg(test)]
 mod cooked2Checks {
     use super::*;
@@ -785,6 +892,94 @@ mod pppoeChecks {
             }
             bytes[2..4].copy_from_slice(&0xffffu16.to_be_bytes());
             assert!(decodePacket(packetFormat::pppoe, &bytes).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod wifiChecks {
+    use super::*;
+
+    fn ipv4Packet() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        etherparse::PacketBuilder::ipv4([1, 2, 3, 4], [5, 6, 7, 8], 64)
+            .udp(123, 456)
+            .write(&mut bytes, b"wifi")
+            .unwrap();
+        bytes
+    }
+
+    fn dataFrame(frameControl: u16, qosControl: Option<u16>) -> Vec<u8> {
+        let mut bytes = frameControl.to_le_bytes().to_vec();
+        bytes.extend([0; 22]);
+        if frameControl & (1 << 8) != 0 && frameControl & (1 << 9) != 0 {
+            bytes.extend([0; 6]);
+        }
+        if let Some(qosControl) = qosControl {
+            bytes.extend(qosControl.to_le_bytes());
+            if frameControl & (1 << 15) != 0 {
+                bytes.extend([0; 4]);
+            }
+        }
+        bytes.extend([0xaa, 0xaa, 0x03, 0, 0, 0, 0x08, 0x00]);
+        bytes.extend(ipv4Packet());
+        bytes
+    }
+
+    #[test]
+    fn decodesWifiDataAndRadiotapWithoutRetainingMetadata() {
+        let expected = decodePacket(packetFormat::rawIp, &ipv4Packet()).unwrap();
+        for frameControl in [0x0008, 0x0388, 0x8388] {
+            let frame = dataFrame(frameControl, (frameControl & 0x0080 != 0).then_some(0));
+            assert_eq!(
+                decodePacket(packetFormat::ieee80211, &frame).unwrap(),
+                expected
+            );
+            let mut radiotap = vec![0, 0, 8, 0, 0, 0, 0, 0];
+            radiotap.extend(&frame);
+            assert_eq!(
+                decodePacket(packetFormat::radiotap, &radiotap).unwrap(),
+                expected
+            );
+        }
+        let frame = dataFrame(0x0088, Some(0));
+        assert_eq!(
+            decodePacket(packetFormat::ieee80211, &frame).unwrap(),
+            expected
+        );
+        let mut radiotap = vec![0, 0, 12, 0, 0, 0, 0, 0x80, 0, 0, 0, 0];
+        radiotap.extend(frame);
+        assert_eq!(
+            decodePacket(packetFormat::radiotap, &radiotap).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn rejectsUnsupportedOrMalformedWifiRecords() {
+        let frame = dataFrame(0x0008, None);
+        for malformed in [&frame[..23], &frame[..24], &frame[..31]] {
+            assert!(decodePacket(packetFormat::ieee80211, malformed).is_err());
+        }
+        for frameControl in [0x0004, 0x0009, 0x000c, 0x4008, 0x0408, 0x8008, 0x0000] {
+            let invalid = dataFrame(frameControl, (frameControl & 0x0080 != 0).then_some(0));
+            assert!(decodePacket(packetFormat::ieee80211, &invalid).is_err());
+        }
+        let mut fragmented = dataFrame(0x0008, None);
+        fragmented[22] = 1;
+        assert!(decodePacket(packetFormat::ieee80211, &fragmented).is_err());
+        let mut amsdu = dataFrame(0x0088, Some(1 << 7));
+        assert!(decodePacket(packetFormat::ieee80211, &amsdu).is_err());
+        amsdu[26] = 0;
+        assert!(decodePacket(packetFormat::ieee80211, &amsdu).is_err());
+        for bytes in [
+            vec![],
+            vec![1, 0, 8, 0, 0, 0, 0, 0],
+            vec![0, 0, 7, 0, 0, 0, 0, 0],
+            vec![0, 0, 8, 0, 0, 0, 0, 0x80],
+            vec![0, 0, 12, 0, 0, 0, 0, 0x80],
+        ] {
+            assert!(radiotapPayload(&bytes).is_err());
         }
     }
 }
