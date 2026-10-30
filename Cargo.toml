@@ -248,3 +248,7 @@ required-features = ["systemDns"]
 [[example]]
 name = "systemd-dns-plan"
 required-features = ["systemDns"]
+
+[[example]]
+name = "resolv-conf"
+required-features = ["systemDns"]

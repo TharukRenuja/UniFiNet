@@ -104,7 +104,7 @@ pub struct dnsDomainMatch {
     pub matchedLabels: usize,
 }
 #[cfg(feature = "systemDns")]
-fn validateDnsName(name: &str) -> io::Result<&str> {
+pub(crate) fn validateDnsName(name: &str) -> io::Result<&str> {
     if name == "." {
         return Ok("");
     }
@@ -209,6 +209,24 @@ pub fn matchDnsDomainSuffixes(
             .then_with(|| left.domainIndex.cmp(&right.domainIndex))
     });
     Ok(matches)
+}
+
+/// Reads the Linux `/etc/resolv.conf` nameserver/search view without changing settings.
+/// This is distinct from the systemd-resolved snapshot and may contain only a local stub.
+/// Blocking file I/O; non-Linux platforms return Unsupported.
+#[cfg(feature = "systemDns")]
+pub fn readResolvConfConfiguration() -> io::Result<dnsConfiguration> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::readResolvConfConfiguration()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Linux resolv.conf provider is unavailable on this OS",
+        ))
+    }
 }
 
 /// Reads configured DNS through a native provider without changing settings or querying DNS.

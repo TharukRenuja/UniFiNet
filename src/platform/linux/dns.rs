@@ -3,7 +3,8 @@
 use crate::system::dns::{dnsConfiguration, dnsDomain, dnsDomainRole, dnsServer};
 use std::{
     collections::HashMap,
-    io,
+    fs::File,
+    io::{self, Read},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     time::Duration,
 };
@@ -15,6 +16,105 @@ use zbus::{
 
 type nativeDnsServer = (i32, i32, Vec<u8>, u16, String);
 type nativeDnsDomain = (i32, String, bool);
+
+#[allow(non_upper_case_globals)]
+const resolvConfMaxBytes: usize = 65536;
+#[allow(non_upper_case_globals)]
+const resolvConfMaxServers: usize = 64;
+#[allow(non_upper_case_globals)]
+const resolvConfMaxDomains: usize = 256;
+
+fn decodeResolvConf(contents: &str) -> io::Result<dnsConfiguration> {
+    if contents.len() > resolvConfMaxBytes || contents.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Resolver file exceeds limits or contains NUL",
+        ));
+    }
+    let mut servers = Vec::new();
+    let mut searchDomains = None;
+    for line in contents.lines() {
+        let line = line.split(['#', ';']).next().unwrap_or_default().trim();
+        let mut fields = line.split_whitespace();
+        let Some(directive) = fields.next() else {
+            continue;
+        };
+        match directive {
+            "nameserver" => {
+                let address = fields.next().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "Missing DNS nameserver address")
+                })?;
+                if fields.next().is_some() || servers.len() == resolvConfMaxServers {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Invalid or excessive DNS nameserver entry",
+                    ));
+                }
+                let address = address.parse().map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "Invalid DNS nameserver address")
+                })?;
+                servers.push(dnsServer {
+                    providerScope: None,
+                    interfaceIndex: None,
+                    address,
+                    scopeId: None,
+                    port: None,
+                    tlsServerName: None,
+                });
+            }
+            "search" | "domain" => {
+                let names = fields.collect::<Vec<_>>();
+                if (directive == "domain" && names.len() != 1) || names.len() > resolvConfMaxDomains
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Invalid or excessive DNS search-domain list",
+                    ));
+                }
+                for name in &names {
+                    crate::system::dns::validateDnsName(name).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "Invalid DNS search domain")
+                    })?;
+                }
+                searchDomains = Some(names);
+            }
+            _ => {}
+        }
+    }
+    let domains = searchDomains
+        .unwrap_or_default()
+        .into_iter()
+        .map(|name| dnsDomain {
+            providerScope: None,
+            interfaceIndex: None,
+            name: name.to_owned(),
+            role: dnsDomainRole::search,
+            routeOnly: None,
+        })
+        .collect();
+    Ok(dnsConfiguration {
+        provider: "linuxResolvConf",
+        servers,
+        fallbackServers: None,
+        domains,
+    })
+}
+
+pub(crate) fn readResolvConfConfiguration() -> io::Result<dnsConfiguration> {
+    let file = File::open("/etc/resolv.conf")?;
+    let mut contents = Vec::with_capacity(4096);
+    file.take((resolvConfMaxBytes + 1) as u64)
+        .read_to_end(&mut contents)?;
+    if contents.len() > resolvConfMaxBytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Resolver file exceeds the size limit",
+        ));
+    }
+    let contents = std::str::from_utf8(&contents)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Resolver file is not UTF-8"))?;
+    decodeResolvConf(contents)
+}
 
 fn interfaceIndex(index: i32) -> io::Result<Option<u32>> {
     match index {
@@ -271,6 +371,84 @@ pub(crate) fn getDnsLinkConfiguration(
 }
 
 #[cfg(test)]
+mod resolvConfChecks {
+    use super::*;
+
+    #[test]
+    fn preservesNameserverOrderAndLastSearchDirective() {
+        let configuration = decodeResolvConf(
+            "nameserver 192.0.2.1\nsearch first.example second.example # old\ndomain final.example\nnameserver 2001:db8::53\noptions ndots:2\n",
+        )
+        .unwrap();
+        assert_eq!(configuration.provider, "linuxResolvConf");
+        assert_eq!(
+            configuration
+                .servers
+                .iter()
+                .map(|server| server.address)
+                .collect::<Vec<_>>(),
+            [
+                "192.0.2.1".parse::<IpAddr>().unwrap(),
+                "2001:db8::53".parse::<IpAddr>().unwrap()
+            ]
+        );
+        assert_eq!(configuration.servers[0].port, None);
+        assert_eq!(configuration.servers[0].interfaceIndex, None);
+        assert_eq!(
+            configuration
+                .domains
+                .iter()
+                .map(|domain| domain.name.as_str())
+                .collect::<Vec<_>>(),
+            ["final.example"]
+        );
+        assert_eq!(configuration.domains[0].routeOnly, None);
+        assert_eq!(configuration.fallbackServers, None);
+    }
+
+    #[test]
+    fn emptySearchDirectiveClearsEarlierList() {
+        let configuration = decodeResolvConf("search corp.example\nsearch\n").unwrap();
+        assert!(configuration.domains.is_empty());
+    }
+
+    #[test]
+    fn malformedKnownDirectivesFailInsteadOfReturningPartialData() {
+        for contents in [
+            "nameserver\n",
+            "nameserver not-an-ip\n",
+            "nameserver 192.0.2.1 extra\n",
+            "domain one.example two.example\n",
+            "search a..example\n",
+            "search \0\n",
+        ] {
+            assert_eq!(
+                decodeResolvConf(contents).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    fn parserRejectsOversizedFilesAndSearchLists() {
+        assert_eq!(
+            decodeResolvConf(&"#".repeat(resolvConfMaxBytes + 1))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        let longSearch = format!(
+            "search {}\n",
+            vec!["a.example"; resolvConfMaxDomains + 1].join(" ")
+        );
+        assert_eq!(
+            decodeResolvConf(&longSearch).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+}
+
+#[cfg(test)]
 mod checks {
     use super::*;
     use zbus::zvariant::Value;
@@ -312,15 +490,22 @@ mod checks {
     fn linkSecurityPropertiesPreserveUnknownAndEmptyValues() {
         for mode in ["", "yes", "future-native-mode"] {
             for supported in [false, true] {
-                let snapshot = decodeLinkSnapshot(7, HashMap::from([
-                    ("DefaultRoute".into(), property(false)),
-                    ("DNSEx".into(), property(Vec::<(i32, Vec<u8>, u16, String)>::new())),
-                    ("Domains".into(), property(Vec::<(String, bool)>::new())),
-                    ("DNSOverTLS".into(), property(mode.to_owned())),
-                    ("DNSSEC".into(), property(mode.to_owned())),
-                    ("DNSSECSupported".into(), property(supported)),
-                    ("ScopesMask".into(), property(u64::MAX)),
-                ])).unwrap();
+                let snapshot = decodeLinkSnapshot(
+                    7,
+                    HashMap::from([
+                        ("DefaultRoute".into(), property(false)),
+                        (
+                            "DNSEx".into(),
+                            property(Vec::<(i32, Vec<u8>, u16, String)>::new()),
+                        ),
+                        ("Domains".into(), property(Vec::<(String, bool)>::new())),
+                        ("DNSOverTLS".into(), property(mode.to_owned())),
+                        ("DNSSEC".into(), property(mode.to_owned())),
+                        ("DNSSECSupported".into(), property(supported)),
+                        ("ScopesMask".into(), property(u64::MAX)),
+                    ]),
+                )
+                .unwrap();
                 assert_eq!(snapshot.dnsOverTls.as_deref(), Some(mode));
                 assert_eq!(snapshot.dnssec.as_deref(), Some(mode));
                 assert_eq!(snapshot.dnssecSupported, Some(supported));

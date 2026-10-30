@@ -1,7 +1,9 @@
 #[cfg(feature = "systemDns")]
 mod dns;
 #[cfg(feature = "systemDns")]
-pub(crate) use dns::{getDnsConfiguration, getDnsLinkConfiguration};
+pub(crate) use dns::{
+    getDnsConfiguration, getDnsLinkConfiguration, readResolvConfConfiguration,
+};
 #[cfg(feature = "socketInfo")]
 mod sockets;
 #[cfg(feature = "socketInfo")]
