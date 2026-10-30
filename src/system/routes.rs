@@ -122,6 +122,33 @@ impl From<io::Error> for snapshotFailure {
         }
     }
 }
+impl routeGraphSnapshot {
+    /// Resolves the native object reference on one route row. Returns `None` when that
+    /// route has no object reference; this never flattens a route into a forwarding path.
+    pub fn resolveRouteNextHops(
+        &self,
+        routeIndex: usize,
+        maxObjects: usize,
+    ) -> Result<Option<super::nexthops::nextHopResolution<'_>>, snapshotFailure> {
+        let route = self
+            .routes
+            .records
+            .get(routeIndex)
+            .ok_or_else(|| snapshotFailure {
+                kind: io::ErrorKind::InvalidInput,
+                message: "Route index is outside the snapshot".to_owned(),
+            })?;
+        let Some(id) = route.nextHopId else {
+            return Ok(None);
+        };
+        self.nextHops
+            .as_ref()
+            .map_err(Clone::clone)?
+            .resolve(id, maxObjects)
+            .map(Some)
+            .map_err(Into::into)
+    }
+}
 /// Reads one route family and then native next-hop objects within a shared time budget.
 /// The reads are sequential and can race with network changes; offsets report their timing,
 /// not a consistency guarantee. A next-hop failure preserves the completed route snapshot.
@@ -376,6 +403,29 @@ mod checks {
             listRouteGraph(addressFamily::ipv4, Duration::from_secs(1), 1, 16385)
                 .unwrap_err()
                 .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn routeGraphRejectsUnknownRouteIndex() {
+        let graph = routeGraphSnapshot {
+            routes: routeSnapshot {
+                provider: "fixture",
+                family: addressFamily::ipv4,
+                records: Vec::new(),
+                truncated: false,
+            },
+            nextHops: Err(snapshotFailure {
+                kind: io::ErrorKind::Unsupported,
+                message: "fixture".to_owned(),
+            }),
+            routesCompletedAfter: Duration::ZERO,
+            nextHopsStartedAfter: None,
+            nextHopsCompletedAfter: None,
+        };
+        assert_eq!(
+            graph.resolveRouteNextHops(0, 1).unwrap_err().kind,
             io::ErrorKind::InvalidInput
         );
     }
