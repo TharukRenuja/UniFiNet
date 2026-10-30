@@ -197,7 +197,7 @@ impl fmt::Debug for visibleProcessSocketScan {
 /// total socket-row bound. Inventory, process-open and per-process descriptor failures remain
 /// visible; truncation never means complete system coverage. This is a process scan, not a
 /// native global socket table or an atomic snapshot. No elevation or network probe is performed.
-pub fn scanVisibleProcessSockets(
+pub fn scanMacosVisibleProcessSockets(
     family: addressFamily,
     protocol: socketProtocol,
     timeout: Duration,
@@ -211,77 +211,100 @@ pub fn scanVisibleProcessSockets(
             "Visible socket scan needs a positive deadline, 1..=256 processes and 1..=16384 records",
         ));
     }
-    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Visible socket scan deadline overflows",
-        )
-    })?;
-    let inventory = super::processes::listProcesses(remaining(deadline)?, maxProcesses)?;
-    let mut report = visibleProcessSocketScan {
-        inventoryProvider: inventory.provider,
-        inventoryTruncated: inventory.truncated,
-        attempts: Vec::with_capacity(inventory.processIds.len()),
-        remainingProcesses: inventory.processIds.len(),
-        stopReason: if inventory.truncated {
-            visibleSocketScanStop::processLimit
-        } else {
-            visibleSocketScanStop::allAttempted
-        },
-    };
-    let mut returned = 0;
-    for processId in inventory.processIds {
-        let budget = match remaining(deadline) {
-            Ok(value) => value,
-            Err(_) => {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (family, protocol, maxProcesses, maxRecords);
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Visible-process socket discovery scan is implemented only for macOS",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Visible socket scan deadline overflows",
+            )
+        })?;
+        let inventory = super::processes::listProcesses(remaining(deadline)?, maxProcesses)?;
+        let mut report = visibleProcessSocketScan {
+            inventoryProvider: inventory.provider,
+            inventoryTruncated: inventory.truncated,
+            attempts: Vec::with_capacity(inventory.processIds.len()),
+            remainingProcesses: inventory.processIds.len(),
+            stopReason: if inventory.truncated {
+                visibleSocketScanStop::processLimit
+            } else {
+                visibleSocketScanStop::allAttempted
+            },
+        };
+        let mut returned = 0;
+        for processId in inventory.processIds {
+            let budget = match remaining(deadline) {
+                Ok(value) => value,
+                Err(_) => {
+                    report.stopReason = visibleSocketScanStop::deadline;
+                    break;
+                }
+            };
+            if returned == maxRecords {
+                report.stopReason = visibleSocketScanStop::recordLimit;
+                break;
+            }
+            let process = match super::processes::openProcess(processId) {
+                Ok(value) => value,
+                Err(error) => {
+                    let expired = remaining(deadline).is_err();
+                    report.attempts.push(visibleSocketAttempt {
+                        processId,
+                        identity: None,
+                        result: Err(if expired {
+                            visibleSocketFailure {
+                                kind: io::ErrorKind::TimedOut,
+                                message: "Visible socket scan deadline expired".to_owned(),
+                            }
+                        } else {
+                            error.into()
+                        }),
+                    });
+                    report.remainingProcesses -= 1;
+                    if expired {
+                        report.stopReason = visibleSocketScanStop::deadline;
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let identity = process.identity().clone();
+            let available = maxRecords - returned;
+            let result = listProcessSockets(&process, family, protocol, budget, available)
+                .map_err(Into::into);
+            let expired = remaining(deadline).is_err();
+            let result = if expired {
+                Err(visibleSocketFailure {
+                    kind: io::ErrorKind::TimedOut,
+                    message: "Visible socket scan deadline expired".to_owned(),
+                })
+            } else {
+                result
+            };
+            if let Ok(snapshot) = &result {
+                returned += snapshot.snapshot.records.len();
+            }
+            report.attempts.push(visibleSocketAttempt {
+                processId,
+                identity: Some(identity),
+                result,
+            });
+            report.remainingProcesses -= 1;
+            if expired {
                 report.stopReason = visibleSocketScanStop::deadline;
                 break;
             }
-        };
-        if returned == maxRecords {
-            report.stopReason = visibleSocketScanStop::recordLimit;
-            break;
         }
-        let process = match super::processes::openProcess(processId) {
-            Ok(value) => value,
-            Err(error) => {
-                report.attempts.push(visibleSocketAttempt {
-                    processId,
-                    identity: None,
-                    result: Err(error.into()),
-                });
-                report.remainingProcesses -= 1;
-                continue;
-            }
-        };
-        let identity = process.identity().clone();
-        let available = maxRecords - returned;
-        let result =
-            listProcessSockets(&process, family, protocol, budget, available).map_err(Into::into);
-        let expired = remaining(deadline).is_err();
-        let result = if expired {
-            Err(visibleSocketFailure {
-                kind: io::ErrorKind::TimedOut,
-                message: "Visible socket scan deadline expired".to_owned(),
-            })
-        } else {
-            result
-        };
-        if let Ok(snapshot) = &result {
-            returned += snapshot.snapshot.records.len();
-        }
-        report.attempts.push(visibleSocketAttempt {
-            processId,
-            identity: Some(identity),
-            result,
-        });
-        report.remainingProcesses -= 1;
-        if expired {
-            report.stopReason = visibleSocketScanStop::deadline;
-            break;
-        }
+        Ok(report)
     }
-    Ok(report)
 }
 
 #[cfg(test)]
@@ -291,7 +314,7 @@ mod visibleScanChecks {
     #[test]
     fn visibleScanRejectsInvalidBoundsBeforeInventory() {
         assert_eq!(
-            scanVisibleProcessSockets(
+            scanMacosVisibleProcessSockets(
                 addressFamily::ipv4,
                 socketProtocol::tcp,
                 Duration::from_secs(1),
