@@ -153,6 +153,56 @@ impl dnsConfiguration {
     }
 }
 
+/// A suffix match across multiple provider snapshots. Provider/configuration identity is
+/// preserved; equal-specificity matches are not resolved into a winning provider.
+#[cfg(feature = "systemDns")]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct dnsProviderDomainMatch {
+    pub configurationIndex: usize,
+    pub provider: &'static str,
+    pub domainIndex: usize,
+    pub matchedLabels: usize,
+}
+/// Matches one query against up to 256 provider snapshots, ranked by suffix specificity.
+/// Ties retain all matching providers in input order; this does not predict resolver precedence.
+#[cfg(feature = "systemDns")]
+pub fn matchDnsDomainSuffixes(
+    configurations: &[&dnsConfiguration],
+    queryName: &str,
+) -> io::Result<Vec<dnsProviderDomainMatch>> {
+    let domainCount = configurations
+        .iter()
+        .try_fold(0usize, |count, configuration| {
+            count.checked_add(configuration.domains.len())
+        });
+    if configurations.len() > 256 || domainCount.is_none_or(|count| count > 65536) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "DNS match needs at most 256 providers and 65536 domains",
+        ));
+    }
+    let mut matches = Vec::new();
+    for (configurationIndex, configuration) in configurations.iter().enumerate() {
+        for matched in configuration.matchDomainSuffixes(queryName)? {
+            matches.push(dnsProviderDomainMatch {
+                configurationIndex,
+                provider: configuration.provider,
+                domainIndex: matched.domainIndex,
+                matchedLabels: matched.matchedLabels,
+            });
+        }
+    }
+    matches.sort_by(|left, right| {
+        right
+            .matchedLabels
+            .cmp(&left.matchedLabels)
+            .then_with(|| left.configurationIndex.cmp(&right.configurationIndex))
+            .then_with(|| left.domainIndex.cmp(&right.domainIndex))
+    });
+    Ok(matches)
+}
+
 /// Reads configured DNS through a native provider without changing settings or querying DNS.
 /// Blocking: call from a worker thread. Provider errors retain their native source.
 /// Linux currently requires an already-running systemd-resolved with DNSEx properties.
@@ -234,6 +284,38 @@ mod domainMatchChecks {
                 .map(|value| value.domainIndex)
                 .collect::<Vec<_>>(),
             [2]
+        );
+    }
+
+    #[test]
+    fn preservesTiedMatchesAcrossProviders() {
+        let first = dnsConfiguration {
+            provider: "first",
+            servers: Vec::new(),
+            fallbackServers: None,
+            domains: vec![dnsDomain {
+                providerScope: None,
+                interfaceIndex: Some(1),
+                name: "corp.example.com".to_owned(),
+                role: dnsDomainRole::routing,
+                routeOnly: Some(true),
+            }],
+        };
+        let second = dnsConfiguration {
+            provider: "second",
+            servers: Vec::new(),
+            fallbackServers: None,
+            domains: first.domains.clone(),
+        };
+        let matches = matchDnsDomainSuffixes(&[&first, &second], "host.corp.example.com").unwrap();
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].matchedLabels, matches[1].matchedLabels);
+        assert_eq!(
+            matches
+                .iter()
+                .map(|value| value.provider)
+                .collect::<Vec<_>>(),
+            ["first", "second"]
         );
     }
 
