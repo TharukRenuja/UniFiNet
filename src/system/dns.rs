@@ -95,6 +95,28 @@ pub struct dnsConfiguration {
     pub domains: Vec<dnsDomain>,
 }
 
+/// One NetworkManager DNS source. Its priority is native relative priority; lower values rank
+/// ahead of higher ones. It is not sufficient to predict the resolver's effective decision.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerDnsEntry {
+    pub priority: i32,
+    pub interface: Option<String>,
+    pub vpn: Option<bool>,
+    pub servers: Vec<std::net::IpAddr>,
+}
+
+/// NetworkManager's DNS manager snapshot, separate from resolved and resolv.conf views.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerDnsConfiguration {
+    pub mode: String,
+    pub rcManager: String,
+    pub entries: Vec<networkManagerDnsEntry>,
+}
+
 /// A configured domain suffix matching a query name, ordered by suffix specificity.
 #[cfg(feature = "systemDns")]
 #[allow(non_camel_case_types)]
@@ -227,6 +249,14 @@ pub fn readResolvConfConfiguration() -> io::Result<dnsConfiguration> {
             "Linux resolv.conf provider is unavailable on this OS",
         ))
     }
+}
+
+/// Reads NetworkManager's current DNS manager entries without changing configuration.
+/// The snapshot retains native priorities and VPN/interface evidence; NetworkManager does not
+/// expose routing domains in this property, so this is not a split-DNS or effective-policy plan.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+pub fn getNetworkManagerDnsConfiguration() -> io::Result<networkManagerDnsConfiguration> {
+    crate::platform::linux::getNetworkManagerDnsConfiguration()
 }
 
 /// Reads configured DNS through a native provider without changing settings or querying DNS.

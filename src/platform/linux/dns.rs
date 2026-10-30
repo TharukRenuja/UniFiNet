@@ -224,6 +224,148 @@ fn decodeSnapshot(mut values: HashMap<String, OwnedValue>) -> io::Result<dnsConf
     })
 }
 
+#[allow(non_upper_case_globals)]
+const networkManagerMaxEntries: usize = 256;
+#[allow(non_upper_case_globals)]
+const networkManagerMaxServers: usize = 16384;
+
+fn takeNetworkManagerProperty(
+    values: &mut HashMap<String, OwnedValue>,
+    name: &str,
+) -> io::Result<OwnedValue> {
+    values.remove(name).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("NetworkManager DNS entry does not expose {name}"),
+        )
+    })
+}
+
+fn decodeNetworkManagerEntry(
+    mut values: HashMap<String, OwnedValue>,
+) -> io::Result<crate::system::dns::networkManagerDnsEntry> {
+    use crate::system::dns::networkManagerDnsEntry;
+    let nameservers: Vec<String> = takeNetworkManagerProperty(&mut values, "nameservers")?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let priority: i32 = takeNetworkManagerProperty(&mut values, "priority")?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let interface = values
+        .remove("interface")
+        .map(String::try_from)
+        .transpose()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let vpn = values
+        .remove("vpn")
+        .map(bool::try_from)
+        .transpose()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if interface
+        .as_deref()
+        .is_some_and(|name| name.is_empty() || name.len() > 255 || name.contains('\0'))
+        || nameservers.len() > networkManagerMaxServers
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid or excessive NetworkManager DNS entry",
+        ));
+    }
+    let servers = nameservers
+        .into_iter()
+        .map(|address| {
+            address.parse().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid NetworkManager DNS server address",
+                )
+            })
+        })
+        .collect::<io::Result<Vec<IpAddr>>>()?;
+    Ok(networkManagerDnsEntry {
+        priority,
+        interface,
+        vpn,
+        servers,
+    })
+}
+
+fn decodeNetworkManagerSnapshot(
+    mode: String,
+    rcManager: String,
+    entries: Vec<HashMap<String, OwnedValue>>,
+) -> io::Result<crate::system::dns::networkManagerDnsConfiguration> {
+    use crate::system::dns::networkManagerDnsConfiguration;
+    if mode.len() > 255
+        || rcManager.len() > 255
+        || mode.contains('\0')
+        || rcManager.contains('\0')
+        || entries.len() > networkManagerMaxEntries
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid or excessive NetworkManager DNS snapshot",
+        ));
+    }
+    let entries = entries
+        .into_iter()
+        .map(decodeNetworkManagerEntry)
+        .collect::<io::Result<Vec<_>>>()?;
+    if entries
+        .iter()
+        .map(|entry| entry.servers.len())
+        .sum::<usize>()
+        > networkManagerMaxServers
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "NetworkManager DNS server count exceeds limit",
+        ));
+    }
+    Ok(networkManagerDnsConfiguration {
+        mode,
+        rcManager,
+        entries,
+    })
+}
+
+pub(crate) fn getNetworkManagerDnsConfiguration()
+-> io::Result<crate::system::dns::networkManagerDnsConfiguration> {
+    let connection = Builder::system()
+        .map_err(io::Error::other)?
+        .method_timeout(Duration::from_secs(3))
+        .build()
+        .map_err(io::Error::other)?;
+    let bus = DBusProxy::new(&connection).map_err(io::Error::other)?;
+    let owner = bus
+        .get_name_owner(
+            BusName::try_from("org.freedesktop.NetworkManager").map_err(io::Error::other)?,
+        )
+        .map_err(io::Error::other)?;
+    let message = connection
+        .call_method(
+            Some(owner),
+            "/org/freedesktop/NetworkManager/DnsManager",
+            Some("org.freedesktop.DBus.Properties"),
+            "GetAll",
+            &("org.freedesktop.NetworkManager.DnsManager",),
+        )
+        .map_err(io::Error::other)?;
+    let mut values: HashMap<String, OwnedValue> =
+        message.body().deserialize().map_err(io::Error::other)?;
+    let mode: String = takeNetworkManagerProperty(&mut values, "Mode")?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let rcManager: String = takeNetworkManagerProperty(&mut values, "RcManager")?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let entries: Vec<HashMap<String, OwnedValue>> =
+        takeNetworkManagerProperty(&mut values, "Configuration")?
+            .try_into()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    decodeNetworkManagerSnapshot(mode, rcManager, entries)
+}
+
 pub(crate) fn getDnsConfiguration() -> io::Result<dnsConfiguration> {
     let connection = Builder::system()
         .map_err(io::Error::other)?
@@ -599,6 +741,61 @@ mod checks {
         assert_eq!(snapshot.domains[0].routeOnly, Some(true));
         assert_eq!(snapshot.domains[1].routeOnly, Some(false));
     }
+    #[test]
+    fn networkManagerDnsEntriesPreservePriorityScopeAndVpnEvidence() {
+        let rows = vec![
+            HashMap::from([
+                (
+                    "nameservers".into(),
+                    property(vec!["192.0.2.53".to_owned()]),
+                ),
+                ("priority".into(), property(-50i32)),
+                ("interface".into(), property("tun0".to_owned())),
+                ("vpn".into(), property(true)),
+            ]),
+            HashMap::from([
+                (
+                    "nameservers".into(),
+                    property(vec!["2001:db8::53".to_owned()]),
+                ),
+                ("priority".into(), property(100i32)),
+            ]),
+        ];
+        let snapshot =
+            decodeNetworkManagerSnapshot("default".into(), "symlink".into(), rows).unwrap();
+        assert_eq!(snapshot.mode, "default");
+        assert_eq!(snapshot.rcManager, "symlink");
+        assert_eq!(snapshot.entries[0].priority, -50);
+        assert_eq!(snapshot.entries[0].interface.as_deref(), Some("tun0"));
+        assert_eq!(snapshot.entries[0].vpn, Some(true));
+        assert_eq!(
+            snapshot.entries[0].servers,
+            ["192.0.2.53".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(snapshot.entries[1].vpn, None);
+        assert_eq!(
+            snapshot.entries[1].servers,
+            ["2001:db8::53".parse::<IpAddr>().unwrap()]
+        );
+    }
+
+    #[test]
+    fn networkManagerMalformedDnsDataIsRejected() {
+        let malformed = HashMap::from([
+            ("nameservers".into(), property(vec!["localhost".to_owned()])),
+            ("priority".into(), property(0i32)),
+        ]);
+        assert_eq!(
+            decodeNetworkManagerEntry(malformed).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        let missing = HashMap::new();
+        assert_eq!(
+            decodeNetworkManagerEntry(missing).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+
     #[test]
     fn malformedProviderDataIsAnError() {
         assert_eq!(

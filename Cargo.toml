@@ -117,6 +117,10 @@ name = "interfaces"
 required-features = ["interfaces"]
 
 [[example]]
+name = "networkmanager-dns"
+required-features = ["systemDns"]
+
+[[example]]
 name = "native-check"
 required-features = ["nativeCheck"]
 
