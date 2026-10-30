@@ -105,6 +105,9 @@ pub struct dnsDomainMatch {
 }
 #[cfg(feature = "systemDns")]
 fn validateDnsName(name: &str) -> io::Result<&str> {
+    if name == "." {
+        return Ok("");
+    }
     let name = name.strip_suffix('.').unwrap_or(name);
     if name.is_empty() || name.len() > 253 || name.contains('\0') {
         return Err(io::Error::new(
@@ -132,14 +135,19 @@ impl dnsConfiguration {
         let mut matches = Vec::new();
         for (domainIndex, domain) in self.domains.iter().enumerate() {
             let suffix = validateDnsName(&domain.name)?.to_ascii_lowercase();
-            let matchesSuffix = queryName == suffix
+            let matchesSuffix = suffix.is_empty()
+                || queryName == suffix
                 || queryName
                     .strip_suffix(&suffix)
                     .is_some_and(|prefix| prefix.ends_with('.') && !prefix.is_empty());
             if matchesSuffix {
                 matches.push(dnsDomainMatch {
                     domainIndex,
-                    matchedLabels: suffix.split('.').count(),
+                    matchedLabels: if suffix.is_empty() {
+                        0
+                    } else {
+                        suffix.split('.').count()
+                    },
                 });
             }
         }
@@ -284,6 +292,55 @@ mod domainMatchChecks {
                 .map(|value| value.domainIndex)
                 .collect::<Vec<_>>(),
             [2]
+        );
+    }
+
+    #[test]
+    fn matchesRootDomainAsCatchAllBelowSpecificSuffixes() {
+        let configuration = dnsConfiguration {
+            provider: "fixture",
+            servers: Vec::new(),
+            fallbackServers: None,
+            domains: vec![
+                dnsDomain {
+                    providerScope: None,
+                    interfaceIndex: Some(1),
+                    name: ".".to_owned(),
+                    role: dnsDomainRole::routing,
+                    routeOnly: Some(true),
+                },
+                dnsDomain {
+                    providerScope: None,
+                    interfaceIndex: Some(2),
+                    name: "corp.example.com".to_owned(),
+                    role: dnsDomainRole::routing,
+                    routeOnly: Some(true),
+                },
+            ],
+        };
+
+        let matches = configuration
+            .matchDomainSuffixes("host.corp.example.com")
+            .unwrap();
+        assert_eq!(
+            matches
+                .iter()
+                .map(|value| (value.domainIndex, value.matchedLabels))
+                .collect::<Vec<_>>(),
+            [(1, 3), (0, 0)]
+        );
+        assert_eq!(
+            configuration
+                .matchDomainSuffixes(".")
+                .unwrap()
+                .iter()
+                .map(|value| (value.domainIndex, value.matchedLabels))
+                .collect::<Vec<_>>(),
+            [(0, 0)]
+        );
+        assert_eq!(
+            configuration.matchDomainSuffixes("").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
         );
     }
 
