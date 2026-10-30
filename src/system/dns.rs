@@ -139,6 +139,10 @@ pub struct networkManagerActiveDnsConnection {
     pub state: u32,
     pub devicePaths: Vec<String>,
     pub vpn: bool,
+    /// Whether this active connection owns NetworkManager's default IPv4 route.
+    pub defaultIpv4: bool,
+    /// Whether this active connection owns NetworkManager's default IPv6 route.
+    pub defaultIpv6: bool,
     pub ipv4: Option<networkManagerConnectionDnsFamily>,
     pub ipv6: Option<networkManagerConnectionDnsFamily>,
 }

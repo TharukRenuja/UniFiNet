@@ -28,8 +28,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .flatten()
         .map(|configuration| configuration.domains.len() + configuration.searches.len())
         .sum::<usize>();
+    let defaultIpv4Connections = active
+        .connections
+        .iter()
+        .filter(|connection| connection.defaultIpv4)
+        .count();
+    let defaultIpv6Connections = active
+        .connections
+        .iter()
+        .filter(|connection| connection.defaultIpv6)
+        .count();
     println!(
-        "provider=networkManagerDns mode={} rcManager={} entries={} servers={} vpnEntries={} activeConnections={} dnsFamilies={} domainRecords={} truncated={}",
+        "provider=networkManagerDns mode={} rcManager={} entries={} servers={} vpnEntries={} activeConnections={} dnsFamilies={} domainRecords={} defaultIpv4Connections={} defaultIpv6Connections={} truncated={}",
         snapshot.mode,
         snapshot.rcManager,
         snapshot.entries.len(),
@@ -38,6 +48,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         active.connections.len(),
         dnsFamilies,
         domainCount,
+        defaultIpv4Connections,
+        defaultIpv6Connections,
         active.truncated
     );
     Ok(())

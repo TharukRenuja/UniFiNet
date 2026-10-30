@@ -416,6 +416,18 @@ fn objectPathValue(
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
+fn takeNetworkManagerDefaultRoutes(
+    values: &mut HashMap<String, OwnedValue>,
+) -> io::Result<(bool, bool)> {
+    let defaultIpv4: bool = takeNetworkManagerProperty(values, "Default")?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let defaultIpv6: bool = takeNetworkManagerProperty(values, "Default6")?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok((defaultIpv4, defaultIpv6))
+}
+
 fn readNetworkManagerDnsFamily(
     connection: &zbus::blocking::Connection,
     owner: &zbus::names::UniqueName<'_>,
@@ -502,6 +514,7 @@ pub(crate) fn getNetworkManagerActiveDnsConfigurations(
         let vpn: bool = takeNetworkManagerProperty(&mut values, "Vpn")?
             .try_into()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let (defaultIpv4, defaultIpv6) = takeNetworkManagerDefaultRoutes(&mut values)?;
         let devicePaths: Vec<zbus::zvariant::OwnedObjectPath> =
             takeNetworkManagerProperty(&mut values, "Devices")?
                 .try_into()
@@ -560,6 +573,8 @@ pub(crate) fn getNetworkManagerActiveDnsConfigurations(
             state,
             devicePaths: devicePaths.iter().map(ToString::to_string).collect(),
             vpn,
+            defaultIpv4,
+            defaultIpv6,
             ipv4,
             ipv6,
         });
