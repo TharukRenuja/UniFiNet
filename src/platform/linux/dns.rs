@@ -366,6 +366,216 @@ pub(crate) fn getNetworkManagerDnsConfiguration()
     decodeNetworkManagerSnapshot(mode, rcManager, entries)
 }
 
+#[allow(non_upper_case_globals)]
+const networkManagerMaxActiveConnections: usize = 4096;
+#[allow(non_upper_case_globals)]
+const networkManagerMaxDomains: usize = 256;
+#[allow(non_upper_case_globals)]
+const networkManagerMaxDevicesPerConnection: usize = 16;
+#[allow(non_upper_case_globals)]
+const networkManagerActivatedState: u32 = 2;
+
+fn decodeNetworkManagerDnsFamily(
+    mut values: HashMap<String, OwnedValue>,
+) -> io::Result<crate::system::dns::networkManagerConnectionDnsFamily> {
+    use crate::system::dns::networkManagerConnectionDnsFamily;
+    let priority: i32 = takeNetworkManagerProperty(&mut values, "DnsPriority")?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let domains: Vec<String> = takeNetworkManagerProperty(&mut values, "Domains")?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let searches: Vec<String> = takeNetworkManagerProperty(&mut values, "Searches")?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if domains.len() > networkManagerMaxDomains
+        || searches.len() > networkManagerMaxDomains
+        || domains
+            .iter()
+            .chain(&searches)
+            .any(|name| name.len() > 255 || name.contains('\0'))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid or excessive NetworkManager DNS domain data",
+        ));
+    }
+    Ok(networkManagerConnectionDnsFamily {
+        priority,
+        domains,
+        searches,
+    })
+}
+
+fn objectPathValue(
+    values: &mut HashMap<String, OwnedValue>,
+    name: &str,
+) -> io::Result<zbus::zvariant::OwnedObjectPath> {
+    takeNetworkManagerProperty(values, name)?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn readNetworkManagerDnsFamily(
+    connection: &zbus::blocking::Connection,
+    owner: &zbus::names::UniqueName<'_>,
+    path: &str,
+    interface: &str,
+) -> io::Result<Option<crate::system::dns::networkManagerConnectionDnsFamily>> {
+    if path == "/" {
+        return Ok(None);
+    }
+    let message = connection
+        .call_method(
+            Some(owner.clone()),
+            path,
+            Some("org.freedesktop.DBus.Properties"),
+            "GetAll",
+            &(interface,),
+        )
+        .map_err(io::Error::other)?;
+    let values: HashMap<String, OwnedValue> =
+        message.body().deserialize().map_err(io::Error::other)?;
+    decodeNetworkManagerDnsFamily(values).map(Some)
+}
+
+fn networkManagerActiveConnectionPaths(
+    connection: &zbus::blocking::Connection,
+    owner: &zbus::names::UniqueName<'_>,
+) -> io::Result<Vec<zbus::zvariant::OwnedObjectPath>> {
+    let message = connection
+        .call_method(
+            Some(owner.clone()),
+            "/org/freedesktop/NetworkManager",
+            Some("org.freedesktop.DBus.Properties"),
+            "GetAll",
+            &("org.freedesktop.NetworkManager",),
+        )
+        .map_err(io::Error::other)?;
+    let mut values: HashMap<String, OwnedValue> =
+        message.body().deserialize().map_err(io::Error::other)?;
+    takeNetworkManagerProperty(&mut values, "ActiveConnections")?
+        .try_into()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+pub(crate) fn getNetworkManagerActiveDnsConfigurations(
+    maxConnections: usize,
+) -> io::Result<crate::system::dns::networkManagerActiveDnsSnapshot> {
+    use crate::system::dns::{networkManagerActiveDnsConnection, networkManagerActiveDnsSnapshot};
+    let connection = Builder::system()
+        .map_err(io::Error::other)?
+        .method_timeout(Duration::from_millis(500))
+        .build()
+        .map_err(io::Error::other)?;
+    let bus = DBusProxy::new(&connection).map_err(io::Error::other)?;
+    let owner = bus
+        .get_name_owner(
+            BusName::try_from("org.freedesktop.NetworkManager").map_err(io::Error::other)?,
+        )
+        .map_err(io::Error::other)?;
+    let activeConnections = networkManagerActiveConnectionPaths(&connection, &owner)?;
+    if activeConnections.len() > networkManagerMaxActiveConnections {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "NetworkManager active connection count exceeds limit",
+        ));
+    }
+    let truncated = activeConnections.len() > maxConnections;
+    let mut connections = Vec::with_capacity(activeConnections.len().min(maxConnections));
+    let mut domainCount = 0usize;
+    for path in activeConnections.iter().take(maxConnections) {
+        let message = connection
+            .call_method(
+                Some(owner.clone()),
+                path.as_str(),
+                Some("org.freedesktop.DBus.Properties"),
+                "GetAll",
+                &("org.freedesktop.NetworkManager.Connection.Active",),
+            )
+            .map_err(io::Error::other)?;
+        let mut values: HashMap<String, OwnedValue> =
+            message.body().deserialize().map_err(io::Error::other)?;
+        let state: u32 = takeNetworkManagerProperty(&mut values, "State")?
+            .try_into()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let vpn: bool = takeNetworkManagerProperty(&mut values, "Vpn")?
+            .try_into()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let devicePaths: Vec<zbus::zvariant::OwnedObjectPath> =
+            takeNetworkManagerProperty(&mut values, "Devices")?
+                .try_into()
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        if devicePaths.len() > networkManagerMaxDevicesPerConnection {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "NetworkManager device count exceeds limit",
+            ));
+        }
+        let ipv4Path = objectPathValue(&mut values, "Ip4Config")?;
+        let ipv6Path = objectPathValue(&mut values, "Ip6Config")?;
+        let (ipv4, ipv6) = if state == networkManagerActivatedState {
+            (
+                readNetworkManagerDnsFamily(
+                    &connection,
+                    &owner,
+                    ipv4Path.as_str(),
+                    "org.freedesktop.NetworkManager.IP4Config",
+                )?,
+                readNetworkManagerDnsFamily(
+                    &connection,
+                    &owner,
+                    ipv6Path.as_str(),
+                    "org.freedesktop.NetworkManager.IP6Config",
+                )?,
+            )
+        } else {
+            (None, None)
+        };
+        domainCount = domainCount
+            .checked_add(
+                ipv4.as_ref()
+                    .map_or(0, |config| config.domains.len() + config.searches.len()),
+            )
+            .and_then(|count| {
+                count.checked_add(
+                    ipv6.as_ref()
+                        .map_or(0, |config| config.domains.len() + config.searches.len()),
+                )
+            })
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "NetworkManager DNS count overflow",
+                )
+            })?;
+        if domainCount > 16384 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "NetworkManager active DNS domain count exceeds limit",
+            ));
+        }
+        connections.push(networkManagerActiveDnsConnection {
+            activeConnectionPath: path.to_string(),
+            state,
+            devicePaths: devicePaths.iter().map(ToString::to_string).collect(),
+            vpn,
+            ipv4,
+            ipv6,
+        });
+    }
+    if networkManagerActiveConnectionPaths(&connection, &owner)? != activeConnections {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "NetworkManager active connection set changed during DNS read",
+        ));
+    }
+    Ok(networkManagerActiveDnsSnapshot {
+        connections,
+        truncated,
+    })
+}
+
 pub(crate) fn getDnsConfiguration() -> io::Result<dnsConfiguration> {
     let connection = Builder::system()
         .map_err(io::Error::other)?
@@ -776,6 +986,35 @@ mod checks {
         assert_eq!(
             snapshot.entries[1].servers,
             ["2001:db8::53".parse::<IpAddr>().unwrap()]
+        );
+    }
+
+    #[test]
+    fn networkManagerDnsFamilyPreservesRoutingAndSearchDomains() {
+        let values = HashMap::from([
+            ("DnsPriority".into(), property(-100i32)),
+            (
+                "Domains".into(),
+                property(vec!["corp.example".to_owned(), "~.".to_owned()]),
+            ),
+            ("Searches".into(), property(vec!["corp.example".to_owned()])),
+        ]);
+        let configuration = decodeNetworkManagerDnsFamily(values).unwrap();
+        assert_eq!(configuration.priority, -100);
+        assert_eq!(configuration.domains, ["corp.example", "~."]);
+        assert_eq!(configuration.searches, ["corp.example"]);
+    }
+
+    #[test]
+    fn networkManagerDnsFamilyRejectsMalformedOrExcessiveDomains() {
+        let values = HashMap::from([
+            ("DnsPriority".into(), property(0i32)),
+            ("Domains".into(), property(vec!["bad\0name".to_owned()])),
+            ("Searches".into(), property(Vec::<String>::new())),
+        ]);
+        assert_eq!(
+            decodeNetworkManagerDnsFamily(values).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
         );
     }
 

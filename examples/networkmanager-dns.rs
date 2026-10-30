@@ -13,13 +13,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .filter(|entry| entry.vpn == Some(true))
         .count();
+    let active = unifinet::system::dns::getNetworkManagerActiveDnsConfigurations(16)?;
+    let dnsFamilies = active
+        .connections
+        .iter()
+        .map(|connection| {
+            usize::from(connection.ipv4.is_some()) + usize::from(connection.ipv6.is_some())
+        })
+        .sum::<usize>();
+    let domainCount = active
+        .connections
+        .iter()
+        .flat_map(|connection| [connection.ipv4.as_ref(), connection.ipv6.as_ref()])
+        .flatten()
+        .map(|configuration| configuration.domains.len() + configuration.searches.len())
+        .sum::<usize>();
     println!(
-        "provider=networkManagerDns mode={} rcManager={} entries={} servers={} vpnEntries={}",
+        "provider=networkManagerDns mode={} rcManager={} entries={} servers={} vpnEntries={} activeConnections={} dnsFamilies={} domainRecords={} truncated={}",
         snapshot.mode,
         snapshot.rcManager,
         snapshot.entries.len(),
         serverCount,
-        vpnEntries
+        vpnEntries,
+        active.connections.len(),
+        dnsFamilies,
+        domainCount,
+        active.truncated
     );
     Ok(())
 }

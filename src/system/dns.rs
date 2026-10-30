@@ -117,6 +117,41 @@ pub struct networkManagerDnsConfiguration {
     pub entries: Vec<networkManagerDnsEntry>,
 }
 
+/// DNS settings reported by one active NetworkManager IP configuration. Domain strings remain
+/// native values; a leading `~` marks a routing-only domain on providers that use that syntax.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerConnectionDnsFamily {
+    pub priority: i32,
+    pub domains: Vec<String>,
+    pub searches: Vec<String>,
+}
+
+/// DNS evidence from one currently active NetworkManager connection. The object path is
+/// temporary and may change after disconnect/reconnect; this is not a persistent profile ID.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerActiveDnsConnection {
+    pub activeConnectionPath: String,
+    /// Native NetworkManager state code; DNS config is read only for the activated state (2).
+    pub state: u32,
+    pub devicePaths: Vec<String>,
+    pub vpn: bool,
+    pub ipv4: Option<networkManagerConnectionDnsFamily>,
+    pub ipv6: Option<networkManagerConnectionDnsFamily>,
+}
+
+/// Bounded active-connection DNS evidence. Separate D-Bus reads can race with network changes.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct networkManagerActiveDnsSnapshot {
+    pub connections: Vec<networkManagerActiveDnsConnection>,
+    pub truncated: bool,
+}
+
 /// A configured domain suffix matching a query name, ordered by suffix specificity.
 #[cfg(feature = "systemDns")]
 #[allow(non_camel_case_types)]
@@ -259,6 +294,22 @@ pub fn getNetworkManagerDnsConfiguration() -> io::Result<networkManagerDnsConfig
     crate::platform::linux::getNetworkManagerDnsConfiguration()
 }
 
+/// Reads active NetworkManager connection DNS domains/searches with at most `maxConnections`
+/// results (1..=16). The per-connection objects are queried sequentially and can change during
+/// collection; this is evidence, not an atomic snapshot or effective-resolution prediction.
+#[cfg(all(feature = "systemDns", target_os = "linux"))]
+pub fn getNetworkManagerActiveDnsConfigurations(
+    maxConnections: usize,
+) -> io::Result<networkManagerActiveDnsSnapshot> {
+    if !(1..=16).contains(&maxConnections) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NetworkManager connection limit must be 1..=16",
+        ));
+    }
+    crate::platform::linux::getNetworkManagerActiveDnsConfigurations(maxConnections)
+}
+
 /// Reads configured DNS through a native provider without changing settings or querying DNS.
 /// Blocking: call from a worker thread. Provider errors retain their native source.
 /// Linux currently requires an already-running systemd-resolved with DNSEx properties.
@@ -341,6 +392,19 @@ mod domainMatchChecks {
                 .collect::<Vec<_>>(),
             [2]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn networkManagerActiveDnsRejectsInvalidLimitsBeforeBusAccess() {
+        for maxConnections in [0, 17] {
+            assert_eq!(
+                getNetworkManagerActiveDnsConfigurations(maxConnections)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
     }
 
     #[test]
