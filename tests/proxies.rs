@@ -261,7 +261,7 @@ fn resolutionRejectsInvalidTargetsAndDeadlinesWithoutNativeLookup() {
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert!(!error.to_string().contains("secret"));
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     assert_eq!(
         resolveProxyForUri("https://target.invalid/", Duration::from_secs(1))
             .unwrap_err()
@@ -317,6 +317,25 @@ fn dummyResolverChildFixture() {
     assert_eq!(result.candidates.len(), 1);
     assert_eq!(result.candidates[0].nativeUri, "direct://");
     println!("{result:?}");
+}
+
+#[cfg(all(target_os = "macos", feature = "proxyResolve"))]
+#[test]
+#[ignore = "Manual CFNetwork URL resolution; may evaluate PAC or perform DNS/network work"]
+fn nativeMacProxyResolution() {
+    use std::time::Duration;
+    let target =
+        std::env::var("unifinetProxyTarget").expect("set an explicit non-sensitive test URL");
+    let result =
+        unifinet::system::proxies::resolveProxyForUri(&target, Duration::from_secs(5)).unwrap();
+    assert_eq!(result.provider, "macosCFNetwork");
+    assert_eq!(result.nativeResolverType, "CFNetworkCopyProxiesForURL");
+    assert!(result.candidates.len() <= 256);
+    println!(
+        "provider={} candidates={}",
+        result.provider,
+        result.candidates.len()
+    );
 }
 
 #[cfg(all(windows, feature = "proxyResolve"))]
