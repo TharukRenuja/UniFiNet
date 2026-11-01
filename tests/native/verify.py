@@ -31,8 +31,8 @@ def plan(group, host, build=False, offline=False):
     if group == "core":
         commands = [cargoChecks("", [], True), cargoChecks("legacyAccounting", ["resolve"], True)]
     elif group == "system":
-        commands = [cargoChecks("routeInfo,neighborInfo,counterInfo,processSockets,tcpInfo,topology", [
-            "routes", "neighbors", "topology", "counters", "processes", "process-sockets", "descriptors", "socket", "tcp-info"])]
+        commands = [cargoChecks("routeInfo,neighborInfo,counterInfo,processSockets,tcpInfo,topology,queueInfo,queueControl,systemDns", [
+            "routes", "neighbors", "topology", "counters", "processes", "process-sockets", "descriptors", "socket", "tcp-info", "queues"], True)]
     elif group == "protocols":
         commands = [cargoChecks("imap,smtp,mqttTls,framingDuplex,localIpc,transportAsync,diagnosticsAsync,ftps,sftp,websocketAsync,http3", [
             "protocols", "diagnostics", "discovery", "resolve", "asynchronous", "tls", "smtp", "imap", "mqtt", "framing", "framing-duplex", "local", "ssh", "sftp", "ftps", "quic", "http3", "websocket", "wss"])]

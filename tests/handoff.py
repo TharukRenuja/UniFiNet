@@ -40,6 +40,10 @@ class handoffChecks(unittest.TestCase):
         self.assertIn("local", runner.plan("policy", "Linux")[1])
         self.assertIn("keychain", policy)
         self.assertIn("topology", runner.plan("system", "Linux")[0])
+        system = runner.plan("system", "Linux")[0]
+        self.assertIn("queues", system)
+        self.assertIn("--lib", system)
+        self.assertIn("systemDns", system[system.index("--features") + 1])
         self.assertIn("secret", policy)
         self.assertIn("keys", policy)
         self.assertIn("storage", policy)
