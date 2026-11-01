@@ -431,3 +431,65 @@ mod fifoChecks {
         }
     }
 }
+
+/// Persistent Linux priority-band root scheduler; no rate guarantee or automatic cleanup.
+#[derive(Clone, Copy, Debug)]
+pub struct priorityQueueRequest {
+    pub interfaceIndex: u32,
+    pub handle: u32,
+    pub bands: u8,
+    pub priorityMap: [u8; 16],
+}
+/// Exclusively creates a root scheduler. Caller owns interface lifecycle and cleanup.
+/// Explicit foreign roots are refused; implicit handle-zero defaults may be replaced.
+pub fn createPriorityQueue(timeout: Duration, request: priorityQueueRequest) -> io::Result<()> {
+    let deadline = queueDeadline(timeout, request.interfaceIndex, request.handle)?;
+    if !(2..=16).contains(&request.bands)
+        || request
+            .priorityMap
+            .iter()
+            .any(|band| *band >= request.bands)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid priority bands/map",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::queueChanges::priorityChange(deadline, request, true)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Priority scheduler unavailable",
+        ))
+    }
+}
+/// Removes the named root handle/kind; handle reuse requires external writer synchronization.
+pub fn removePriorityQueue(timeout: Duration, interfaceIndex: u32, handle: u32) -> io::Result<()> {
+    let deadline = queueDeadline(timeout, interfaceIndex, handle)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::queueChanges::priorityChange(
+            deadline,
+            priorityQueueRequest {
+                interfaceIndex,
+                handle,
+                bands: 2,
+                priorityMap: [0; 16],
+            },
+            false,
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Priority scheduler unavailable",
+        ))
+    }
+}

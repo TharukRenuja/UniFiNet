@@ -280,3 +280,62 @@ mod fifoChecks {
         }
     }
 }
+
+fn priorityMessage(
+    request: crate::control::queues::priorityQueueRequest,
+    create: bool,
+) -> TcMessage {
+    let mut message = TcMessage::default();
+    message.header.index = request.interfaceIndex as i32;
+    message.header.handle = request.handle.into();
+    message.header.parent = u32::MAX.into();
+    message.attributes.push(TcAttribute::Kind("prio".into()));
+    if create {
+        let mut options = i32::from(request.bands).to_ne_bytes().to_vec();
+        options.extend(request.priorityMap);
+        message
+            .attributes
+            .push(TcAttribute::Other(DefaultNla::new(2, options)));
+    }
+    message
+}
+pub(crate) fn priorityChange(
+    deadline: Instant,
+    request: crate::control::queues::priorityQueueRequest,
+    create: bool,
+) -> io::Result<()> {
+    let message = priorityMessage(request, create);
+    super::configure::applyMessage(
+        deadline,
+        if create {
+            RouteNetlinkMessage::NewQueueDiscipline(message)
+        } else {
+            RouteNetlinkMessage::DelQueueDiscipline(message)
+        },
+        if create { NLM_F_CREATE | NLM_F_EXCL } else { 0 },
+    )
+}
+#[cfg(test)]
+mod priorityChecks {
+    use super::*;
+    #[test]
+    fn creationCarriesFlatOptionsAndDeletionOnlyIdentity() {
+        let request = crate::control::queues::priorityQueueRequest {
+            interfaceIndex: 7,
+            handle: 0x12340000,
+            bands: 3,
+            priorityMap: [1; 16],
+        };
+        let create = priorityMessage(request, true);
+        assert_eq!(create.header.handle, request.handle.into());
+        let TcAttribute::Other(options) = &create.attributes[1] else {
+            panic!("missing options");
+        };
+        use netlink_packet_core::Emitable;
+        let mut bytes = vec![0; options.buffer_len()];
+        options.emit(&mut bytes);
+        assert_eq!(&bytes[4..8], &3i32.to_ne_bytes());
+        assert_eq!(&bytes[8..], &[1; 16]);
+        assert_eq!(priorityMessage(request, false).attributes.len(), 1);
+    }
+}
