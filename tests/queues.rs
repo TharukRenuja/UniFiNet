@@ -54,6 +54,14 @@ fn isolatedPriorityQueue() {
     assert!(snapshot.records.iter().any(|row| row.interfaceIndex == 1
         && row.nativeHandle == request.handle
         && row.nativeKind.as_deref() == Some("prio")));
+    let row = snapshot
+        .records
+        .iter()
+        .find(|row| row.interfaceIndex == 1 && row.nativeHandle == request.handle)
+        .unwrap();
+    let options = row.priorityBands.as_ref().unwrap();
+    assert_eq!(options.bands, request.bands);
+    assert_eq!(options.priorityMap, request.priorityMap);
     assert!(removePriorityQueue(timeout, 1, 0x23460000).is_err());
     removePriorityQueue(timeout, 1, request.handle).unwrap();
     let snapshot = listQueueDisciplines(timeout, 16384).unwrap();

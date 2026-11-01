@@ -14,7 +14,14 @@ pub struct queueCounters {
     pub overlimits: u32,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct priorityBandConfiguration {
+    pub bands: u8,
+    pub priorityMap: [u8; 16],
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct queueDiscipline {
+    /// Decoded Linux PRIO options when reported; absent for other queue kinds.
+    pub priorityBands: Option<priorityBandConfiguration>,
     pub interfaceIndex: u32,
     pub nativeFamily: u8,
     pub nativeHandle: u32,

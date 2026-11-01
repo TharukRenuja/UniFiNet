@@ -30,6 +30,7 @@ impl NetlinkDeserializable for nativeQueue {
             return Err(invalid("Invalid queue interface index"));
         }
         let mut kind = None;
+        let mut options = None;
         let mut unmodeled = Vec::new();
         let mut counters = None;
         let mut statsSeen = false;
@@ -52,6 +53,11 @@ impl NetlinkDeserializable for nativeQueue {
                     return Err(invalid("Control in queue kind"));
                 }
                 kind = Some(value.to_owned());
+            } else if attribute.kind() == 2 {
+                if options.replace(attribute.value().to_vec()).is_some() {
+                    return Err(invalid("Duplicate queue options"));
+                }
+                unmodeled.push(2);
             } else if attribute.kind() == 7 {
                 if statsSeen {
                     return Err(invalid("Duplicate queue statistics"));
@@ -91,7 +97,16 @@ impl NetlinkDeserializable for nativeQueue {
                 unmodeled.push(attribute.kind());
             }
         }
+        let priorityBands = if kind.as_deref() == Some("prio") {
+            options.as_deref().map(decodePriorityBands).transpose()?
+        } else {
+            None
+        };
+        if priorityBands.is_some() {
+            unmodeled.retain(|kind| *kind != 2);
+        }
         Ok(Self(queueDiscipline {
+            priorityBands,
             interfaceIndex: index as u32,
             nativeFamily: payload[0],
             nativeHandle: u32::from_ne_bytes(payload[8..12].try_into().unwrap()),
@@ -238,5 +253,36 @@ mod checks {
         duplicate.extend(attribute(1, b"b\0"));
         assert!(decode(&duplicate).is_err());
         assert!(decode(&[3, 0, 1, 0]).is_err());
+    }
+}
+
+fn decodePriorityBands(
+    bytes: &[u8],
+) -> io::Result<crate::system::queues::priorityBandConfiguration> {
+    if bytes.len() != 20 {
+        return Err(invalid("Invalid PRIO options length"));
+    }
+    let bands = i32::from_ne_bytes(bytes[..4].try_into().unwrap());
+    if !(2..=16).contains(&bands) || bytes[4..].iter().any(|band| i32::from(*band) >= bands) {
+        return Err(invalid("Invalid PRIO bands/map"));
+    }
+    Ok(crate::system::queues::priorityBandConfiguration {
+        bands: bands as u8,
+        priorityMap: bytes[4..].try_into().unwrap(),
+    })
+}
+#[cfg(test)]
+mod priorityOptionChecks {
+    use super::*;
+    #[test]
+    fn nativeOptionsValidateLengthBandsAndMap() {
+        let mut bytes = 3i32.to_ne_bytes().to_vec();
+        bytes.extend([1; 16]);
+        assert_eq!(decodePriorityBands(&bytes).unwrap().bands, 3);
+        assert!(decodePriorityBands(&bytes[..19]).is_err());
+        bytes[4] = 3;
+        assert!(decodePriorityBands(&bytes).is_err());
+        bytes[..4].copy_from_slice(&1i32.to_ne_bytes());
+        assert!(decodePriorityBands(&bytes).is_err());
     }
 }
