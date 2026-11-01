@@ -60,6 +60,29 @@ pub fn getTcpInfo(stream: &TcpStream, timeout: Duration) -> io::Result<tcpStream
     result
 }
 
+/// Cached route path MTU in bytes. This does not initiate path discovery or measure payload size.
+/// Linux supports connected IPv4/IPv6 sockets; other providers return Unsupported.
+/// The synchronous native read has a cooperative deadline and can report a stale route cache.
+pub fn getSocketPathMtu(stream: &TcpStream, timeout: Duration) -> io::Result<u32> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid path MTU deadline"))?;
+    super::timeout::remaining(deadline)?;
+    #[cfg(target_os = "linux")]
+    let result = crate::platform::linux::tcp::readPathMtu(stream);
+    #[cfg(not(target_os = "linux"))]
+    let result = {
+        let _ = stream;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Socket path MTU provider unavailable",
+        ))
+    };
+    super::timeout::remaining(deadline)?;
+    result
+}
+
 /// A native socket-table row and its optional TCP measurements, acquired in the same dump.
 #[cfg(feature = "tcpConnections")]
 #[derive(Clone, Debug, PartialEq, Eq)]

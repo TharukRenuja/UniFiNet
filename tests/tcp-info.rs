@@ -49,3 +49,21 @@ fn connectedStreamCountersTrackControlledTraffic() {
         assert_eq!(reply, [9]);
     }
 }
+
+#[test]
+fn pathMtuRespectsProviderSupport() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (_peer, _) = listener.accept().unwrap();
+    let result = unifinet::system::tcp::getSocketPathMtu(&stream, Duration::from_secs(2));
+    #[cfg(target_os = "linux")]
+    assert!(result.unwrap() >= 68);
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
+    assert_eq!(
+        unifinet::system::tcp::getSocketPathMtu(&stream, Duration::ZERO)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+}

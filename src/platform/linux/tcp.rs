@@ -52,3 +52,33 @@ mod checks {
         assert!(decode(&[0; 71]).is_err());
     }
 }
+
+pub(crate) fn readPathMtu(stream: &TcpStream) -> io::Result<u32> {
+    let peer = stream.peer_addr()?;
+    let (level, option) = if peer.is_ipv4() {
+        (libc::IPPROTO_IP, libc::IP_MTU)
+    } else {
+        (libc::IPPROTO_IPV6, libc::IPV6_MTU)
+    };
+    let mut mtu: libc::c_int = 0;
+    let mut length = std::mem::size_of_val(&mtu) as libc::socklen_t;
+    let status = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            level,
+            option,
+            (&mut mtu as *mut libc::c_int).cast(),
+            &mut length,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length as usize != std::mem::size_of_val(&mtu) || mtu <= 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid native path MTU",
+        ));
+    }
+    Ok(mtu as u32)
+}
