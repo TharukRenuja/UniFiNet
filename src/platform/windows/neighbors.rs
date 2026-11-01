@@ -36,6 +36,7 @@ fn translate(
         nativeState: Some(nativeState),
         nativeFlags: u32::from(flags),
         isRouter: Some(flags & 1 != 0),
+        cacheAges: None,
     })
 }
 #[cfg(target_os = "windows")]

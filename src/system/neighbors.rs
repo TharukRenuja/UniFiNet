@@ -38,6 +38,16 @@ pub struct neighborRecord {
     pub nativeState: Option<u32>,
     pub nativeFlags: u32,
     pub isRouter: Option<bool>,
+    /// Linux NDA_CACHEINFO ages in native USER_HZ clock ticks; absent on other providers.
+    pub cacheAges: Option<neighborCacheAges>,
+}
+/// Elapsed ages at the native dump, not timestamps or reachability guarantees.
+/// Linux converts internal jiffies to USER_HZ clock ticks; u32 wrap is retained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct neighborCacheAges {
+    pub confirmedTicks: u32,
+    pub usedTicks: u32,
+    pub updatedTicks: u32,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct neighborSnapshot {

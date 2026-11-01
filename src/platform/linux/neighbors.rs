@@ -50,6 +50,7 @@ fn translate(message: NeighbourMessage, family: addressFamily) -> io::Result<nei
     let flags = message.header.flags.bits();
     let mut address = None;
     let mut linkAddress = None;
+    let mut cacheAges = None;
     let mut seenLink = false;
     for attribute in message.attributes {
         match attribute {
@@ -74,6 +75,16 @@ fn translate(message: NeighbourMessage, family: addressFamily) -> io::Result<nei
                 seenLink = true;
                 linkAddress = (!value.is_empty()).then_some(value);
             }
+            NeighbourAttribute::CacheInfo(value) => {
+                if cacheAges.is_some() {
+                    return Err(invalid("Duplicate neighbor cache ages"));
+                }
+                cacheAges = Some(crate::system::neighbors::neighborCacheAges {
+                    confirmedTicks: value.confirmed,
+                    usedTicks: value.used,
+                    updatedTicks: value.updated,
+                });
+            }
             _ => {}
         }
     }
@@ -87,6 +98,7 @@ fn translate(message: NeighbourMessage, family: addressFamily) -> io::Result<nei
         nativeState: Some(u32::from(nativeState)),
         nativeFlags: u32::from(flags),
         isRouter: Some(flags & 128 != 0),
+        cacheAges,
     })
 }
 pub(crate) fn listNeighbors(
@@ -278,5 +290,29 @@ mod checks {
             .attributes
             .push(NeighbourAttribute::LinkLayerAddress(vec![0; 257]));
         assert!(translate(oversize, addressFamily::ipv4).is_err());
+    }
+    #[test]
+    fn cacheAgesPreserveZeroAndRejectDuplicates() {
+        let info = netlink_packet_route::neighbour::NeighbourCacheInfo::parse(&[0; 16]).unwrap();
+        let mut message = row();
+        assert!(
+            translate(message.clone(), addressFamily::ipv4)
+                .unwrap()
+                .cacheAges
+                .is_none()
+        );
+        message
+            .attributes
+            .push(NeighbourAttribute::CacheInfo(info.clone()));
+        let ages = translate(message.clone(), addressFamily::ipv4)
+            .unwrap()
+            .cacheAges
+            .unwrap();
+        assert_eq!(
+            (ages.confirmedTicks, ages.usedTicks, ages.updatedTicks),
+            (0, 0, 0)
+        );
+        message.attributes.push(NeighbourAttribute::CacheInfo(info));
+        assert!(translate(message, addressFamily::ipv4).is_err());
     }
 }

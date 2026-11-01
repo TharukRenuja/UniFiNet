@@ -90,6 +90,7 @@ fn translate(
         nativeState: None,
         nativeFlags: flags,
         isRouter: None,
+        cacheAges: None,
     }))
 }
 #[cfg(target_os = "macos")]
@@ -258,13 +259,15 @@ mod checks {
     fn routeAndNeighborInterfacesRemainDistinct() {
         let bytes = payload(false);
         let record = translate(&bytes, 3, 1, 0x400, addressFamily::ipv4, None)
-            .unwrap().unwrap();
+            .unwrap()
+            .unwrap();
         assert_eq!(record.interfaceIndex, 7);
         assert_eq!(record.nativeRouteInterfaceIndex, Some(1));
         let mut missingLinkIndex = bytes;
         missingLinkIndex[18..20].copy_from_slice(&0u16.to_ne_bytes());
         let record = translate(&missingLinkIndex, 3, 1, 0x400, addressFamily::ipv4, None)
-            .unwrap().unwrap();
+            .unwrap()
+            .unwrap();
         assert_eq!(record.interfaceIndex, 1);
         assert_eq!(record.nativeRouteInterfaceIndex, Some(1));
         assert!(translate(&missingLinkIndex, 3, 0, 0x400, addressFamily::ipv4, None).is_err());
