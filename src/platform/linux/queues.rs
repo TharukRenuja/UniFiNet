@@ -108,11 +108,22 @@ impl NetlinkDeserializable for nativeQueue {
             }
             _ => None,
         };
-        if priorityBands.is_some() || fifoCapacity.is_some() {
+        let fairQueue = if kind.as_deref() == Some("fq_codel") {
+            options.as_deref().map(decodeFairQueue).transpose()?
+        } else {
+            None
+        };
+        if priorityBands.is_some()
+            || fifoCapacity.is_some()
+            || fairQueue
+                .as_ref()
+                .is_some_and(|settings| settings.unknownAttributes.is_empty())
+        {
             unmodeled.retain(|kind| *kind != 2);
         }
         Ok(Self(queueDiscipline {
             priorityBands,
+            fairQueue,
             fifoCapacity,
             interfaceIndex: index as u32,
             nativeFamily: payload[0],
@@ -324,5 +335,64 @@ mod fifoOptionChecks {
         for bytes in [&[][..], &[0; 3][..], &[0; 5][..]] {
             assert!(decodeFifoCapacity("pfifo", bytes).is_err());
         }
+    }
+}
+
+fn decodeFairQueue(bytes: &[u8]) -> io::Result<crate::system::queues::fairQueueConfiguration> {
+    let mut settings = crate::system::queues::fairQueueConfiguration::default();
+    let mut seen = std::collections::HashSet::new();
+    for attribute in NlasIterator::new(bytes) {
+        let attribute = attribute.map_err(|_| invalid("Malformed FQ-CoDel options"))?;
+        let kind = attribute.kind();
+        if seen.len() == 256 || !seen.insert(kind) {
+            return Err(invalid("Excessive or duplicate FQ-CoDel option"));
+        }
+        if ![1, 2, 3, 4, 9].contains(&kind) {
+            settings.unknownAttributes.push(kind);
+            continue;
+        }
+        let value = u32::from_ne_bytes(
+            attribute
+                .value()
+                .try_into()
+                .map_err(|_| invalid("Invalid FQ-CoDel value length"))?,
+        );
+        match kind {
+            1 => settings.targetMicros = Some(value),
+            2 => settings.packetLimit = Some(value),
+            3 => settings.intervalMicros = Some(value),
+            4 => {
+                if value > 1 {
+                    return Err(invalid("Invalid FQ-CoDel ECN boolean"));
+                }
+                settings.ecn = Some(value != 0);
+            }
+            9 => settings.memoryLimitBytes = Some(value),
+            _ => unreachable!(),
+        }
+    }
+    Ok(settings)
+}
+#[cfg(test)]
+mod fairOptionChecks {
+    use super::*;
+    #[test]
+    fn optionsPreserveUnknownsAndRejectAmbiguousValues() {
+        fn attr(kind: u16, value: u32) -> Vec<u8> {
+            [
+                8u16.to_ne_bytes().as_slice(),
+                kind.to_ne_bytes().as_slice(),
+                value.to_ne_bytes().as_slice(),
+            ]
+            .concat()
+        }
+        let settings = decodeFairQueue(&[attr(1, 5000), attr(4, 0), attr(99, 7)].concat()).unwrap();
+        assert_eq!(settings.targetMicros, Some(5000));
+        assert_eq!(settings.ecn, Some(false));
+        assert_eq!(settings.packetLimit, None);
+        assert_eq!(settings.unknownAttributes, [99]);
+        assert!(decodeFairQueue(&[attr(1, 1), attr(1, 2)].concat()).is_err());
+        assert!(decodeFairQueue(&attr(4, 2)).is_err());
+        assert!(decodeFairQueue(&attr(1, 1)[..7]).is_err());
     }
 }

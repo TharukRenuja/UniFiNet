@@ -64,6 +64,32 @@ fn isolatedPriorityQueue() {
     assert_eq!(options.priorityMap, request.priorityMap);
     assert!(removePriorityQueue(timeout, 1, 0x23460000).is_err());
     removePriorityQueue(timeout, 1, request.handle).unwrap();
+    let fair = unifinet::control::queues::fairQueueRequest {
+        interfaceIndex: 1,
+        handle: request.handle,
+        packetLimit: 1024,
+        memoryLimitBytes: 1048576,
+        targetMicros: 5000,
+        intervalMicros: 100000,
+        ecn: true,
+    };
+    unifinet::control::queues::createFairQueue(timeout, fair).unwrap();
+    let rows = listQueueDisciplines(timeout, 16384).unwrap();
+    let settings = rows
+        .records
+        .iter()
+        .find(|row| row.nativeHandle == fair.handle && row.interfaceIndex == 1)
+        .unwrap()
+        .fairQueue
+        .as_ref()
+        .unwrap();
+    assert!(settings.targetMicros.unwrap().abs_diff(fair.targetMicros) <= 1);
+    assert!(settings.intervalMicros.unwrap().abs_diff(fair.intervalMicros) <= 1);
+    assert_eq!(settings.packetLimit, Some(fair.packetLimit));
+    assert_eq!(settings.memoryLimitBytes, Some(fair.memoryLimitBytes));
+    assert_eq!(settings.ecn, Some(true));
+    unifinet::control::queues::removeFairQueue(timeout, 1, fair.handle).unwrap();
+
     for (kind, expected) in [
         (
             unifinet::control::queues::fifoQueueKind::packets,

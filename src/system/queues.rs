@@ -18,6 +18,16 @@ pub struct priorityBandConfiguration {
     pub bands: u8,
     pub priorityMap: [u8; 16],
 }
+/// Native FQ-CoDel settings; missing values remain unreported.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct fairQueueConfiguration {
+    pub targetMicros: Option<u32>,
+    pub intervalMicros: Option<u32>,
+    pub packetLimit: Option<u32>,
+    pub memoryLimitBytes: Option<u32>,
+    pub ecn: Option<bool>,
+    pub unknownAttributes: Vec<u16>,
+}
 /// Configured FIFO capacity, preserving native zero and its unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum fifoCapacity {
@@ -26,6 +36,7 @@ pub enum fifoCapacity {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct queueDiscipline {
+    pub fairQueue: Option<fairQueueConfiguration>,
     pub fifoCapacity: Option<fifoCapacity>,
     /// Decoded Linux PRIO options when reported; absent for other queue kinds.
     pub priorityBands: Option<priorityBandConfiguration>,

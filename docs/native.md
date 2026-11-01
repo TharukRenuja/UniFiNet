@@ -336,3 +336,5 @@ This controlled one-hop UDP proof passed on Linux7.2.11. It does not qualify UID
 TCP native ABI fixtures also assert Linux/Windows path-MTU option constants, DWORD width, and Darwin IPV6_PATHMTU plus ip6_mtuinfo size/MTU offset. The existing tcp-info.sh/tcp-info.ps1 runners select these assertions. Rust loopback coverage checks IPv4 provider support and IPv6 connected-route results on Linux/Windows, with a separate Darwin IPv6 test. Apple/Windows header execution must occur on those SDK hosts.
 
 The `priority.sh` isolated fixture additionally creates packet and byte FIFO roots in the disposable namespace and verifies typed capacity readback (64 packets /64 bytes), removing each before exit. No packet traffic is generated.
+
+`priority.sh` also verifies FQ-CoDel target/interval (within1us native quantization), exact packet/memory limits and ECN through kernel readback, with explicit removal. No fairness/latency performance claim is made.
