@@ -77,3 +77,17 @@ fn darwinIpv6PathMtuUsesNativeProvider() {
     let mtu = unifinet::system::tcp::getSocketPathMtu(&stream, Duration::from_secs(2)).unwrap();
     assert!((1280..=65535).contains(&mtu));
 }
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+fn ipv6PathMtuUsesConnectedRoute() {
+    let listener = TcpListener::bind("[::1]:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (peer, _) = listener.accept().unwrap();
+    for socket in [&stream, &peer] {
+        assert!(
+            unifinet::system::tcp::getSocketPathMtu(socket, Duration::from_secs(2)).unwrap()
+                >= 1280
+        );
+    }
+}
