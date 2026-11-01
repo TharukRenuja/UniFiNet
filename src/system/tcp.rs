@@ -61,7 +61,7 @@ pub fn getTcpInfo(stream: &TcpStream, timeout: Duration) -> io::Result<tcpStream
 }
 
 /// Cached route path MTU in bytes. This does not initiate path discovery or measure payload size.
-/// Linux and Windows support connected IPv4/IPv6 sockets; other providers return Unsupported.
+/// Linux and Windows support IPv4/IPv6; macOS supports IPv6 only (native result caps at 65535).
 /// The synchronous native read has a cooperative deadline and can report a stale route cache.
 pub fn getSocketPathMtu(stream: &TcpStream, timeout: Duration) -> io::Result<u32> {
     let deadline = Instant::now()
@@ -73,7 +73,9 @@ pub fn getSocketPathMtu(stream: &TcpStream, timeout: Duration) -> io::Result<u32
     let result = crate::platform::linux::tcp::readPathMtu(stream);
     #[cfg(target_os = "windows")]
     let result = crate::platform::windows::tcp::readPathMtu(stream);
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    let result = crate::platform::macos::tcp::readPathMtu(stream);
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     let result = {
         let _ = stream;
         Err(io::Error::new(

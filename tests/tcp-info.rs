@@ -67,3 +67,13 @@ fn pathMtuRespectsProviderSupport() {
         io::ErrorKind::InvalidInput
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn darwinIpv6PathMtuUsesNativeProvider() {
+    let listener = TcpListener::bind("[::1]:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (_peer, _) = listener.accept().unwrap();
+    let mtu = unifinet::system::tcp::getSocketPathMtu(&stream, Duration::from_secs(2)).unwrap();
+    assert!((1280..=65535).contains(&mtu));
+}

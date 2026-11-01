@@ -260,7 +260,7 @@ pub fn getCompiledInspection(operation: inspectionOperation) -> capabilityStatus
     use inspectionOperation::*;
     let (enabled, implemented) = match operation {
         tcpStreamInfo => (cfg!(feature = "tcpInfo"), desktop),
-        socketPathMtu => (cfg!(feature = "tcpInfo"), linux || windows),
+        socketPathMtu => (cfg!(feature = "tcpInfo"), desktop),
         tcpConnectionInfo => (cfg!(feature = "tcpConnections"), linux),
         processTcpConnectionInfo => (cfg!(feature = "processTcpInfo"), linux),
         processInventory => (cfg!(feature = "processInfo"), desktop),
