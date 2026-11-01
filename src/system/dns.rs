@@ -386,6 +386,107 @@ pub fn getMacosDnsServiceOrder() -> io::Result<Option<Vec<String>>> {
     }
 }
 
+/// Runtime macOS DNS scope candidates, retaining indices into the supplied snapshot.
+/// Stored Setup records are excluded. This is partial scoping evidence, not a resolver winner.
+#[cfg(feature = "systemDns")]
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct macosDnsScopePlan {
+    pub serverIndices: Vec<usize>,
+    pub supplementalMatch: bool,
+}
+/// Selects longest matching runtime supplemental scopes; otherwise returns runtime scopes
+/// without supplemental domains. Service order only orders equal candidates as preference
+/// evidence. Native resolver search_order, reachability and interface scoping remain unknown.
+#[cfg(feature = "systemDns")]
+pub fn planMacosDnsScopes(
+    configuration: &dnsConfiguration,
+    queryName: &str,
+    serviceOrder: &[String],
+) -> io::Result<macosDnsScopePlan> {
+    use std::collections::{HashMap, HashSet};
+    if configuration.provider != "macosDynamicStore"
+        || configuration.servers.len() > 16384
+        || configuration.domains.len() > 16384
+        || serviceOrder.len() > 4096
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid macOS DNS planning snapshot",
+        ));
+    }
+    let mut positions = HashMap::new();
+    for (position, id) in serviceOrder.iter().enumerate() {
+        if id.is_empty()
+            || id.len() > 255
+            || id.contains(['\0', '/'])
+            || positions.insert(id.as_str(), position).is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid service order",
+            ));
+        }
+    }
+    let runtime = |scope: &str| scope.starts_with("State:/Network/") && scope.ends_with("/DNS");
+    let supplemental: HashSet<_> = configuration
+        .domains
+        .iter()
+        .filter(|domain| domain.role == dnsDomainRole::supplementalMatch)
+        .filter_map(|domain| domain.providerScope.as_deref())
+        .filter(|scope| runtime(scope))
+        .collect();
+    let matches = configuration.matchDomainSuffixes(queryName)?;
+    let mut best = None;
+    let mut scopes = HashSet::new();
+    for matched in matches {
+        let domain = &configuration.domains[matched.domainIndex];
+        let Some(scope) = domain
+            .providerScope
+            .as_deref()
+            .filter(|scope| runtime(scope))
+        else {
+            continue;
+        };
+        if domain.role != dnsDomainRole::supplementalMatch {
+            continue;
+        }
+        if best.is_some_and(|labels| matched.matchedLabels < labels) {
+            continue;
+        }
+        best = Some(matched.matchedLabels);
+        scopes.insert(scope);
+    }
+    let mut serverIndices: Vec<_> = configuration
+        .servers
+        .iter()
+        .enumerate()
+        .filter_map(|(index, server)| {
+            let scope = server.providerScope.as_deref()?;
+            (runtime(scope)
+                && if best.is_some() {
+                    scopes.contains(scope)
+                } else {
+                    !supplemental.contains(scope)
+                })
+            .then_some(index)
+        })
+        .collect();
+    serverIndices.sort_by_key(|index| {
+        configuration.servers[*index]
+            .providerScope
+            .as_deref()
+            .and_then(|scope| scope.strip_prefix("State:/Network/Service/"))
+            .and_then(|scope| scope.strip_suffix("/DNS"))
+            .and_then(|id| positions.get(id).copied())
+            .unwrap_or(usize::MAX)
+    });
+    Ok(macosDnsScopePlan {
+        serverIndices,
+        supplementalMatch: best.is_some(),
+    })
+}
+
 /// Orders aggregate NetworkManager DNS entries for `dns=default` mode.
 /// A negative priority excludes entries with numerically greater priorities. This is not a
 /// server-response prediction; equal-priority route-metric ordering and per-server fallback
@@ -1564,5 +1665,58 @@ pub fn getDnsLinkConfiguration(interfaceIndex: u32) -> io::Result<dnsLinkConfigu
             io::ErrorKind::Unsupported,
             "Per-link DNS policy provider is unavailable on this OS",
         ))
+    }
+}
+
+#[cfg(all(test, feature = "systemDns"))]
+mod macosScopeChecks {
+    use super::*;
+    #[test]
+    fn runtimeLongestMatchExcludesStoredAndBroaderScopes() {
+        let scopes = [
+            "State:/Network/Service/broad/DNS",
+            "State:/Network/Service/specific/DNS",
+            "Setup:/Network/Service/stored/DNS",
+        ];
+        let configuration = dnsConfiguration {
+            provider: "macosDynamicStore",
+            servers: scopes
+                .iter()
+                .map(|scope| dnsServer {
+                    providerScope: Some((*scope).into()),
+                    interfaceIndex: None,
+                    address: "192.0.2.1".parse().unwrap(),
+                    scopeId: None,
+                    port: None,
+                    tlsServerName: None,
+                })
+                .collect(),
+            fallbackServers: None,
+            domains: scopes
+                .iter()
+                .zip(["example", "corp.example", "host.corp.example"])
+                .map(|(scope, name)| dnsDomain {
+                    providerScope: Some((*scope).into()),
+                    interfaceIndex: None,
+                    name: name.into(),
+                    role: dnsDomainRole::supplementalMatch,
+                    routeOnly: None,
+                })
+                .collect(),
+        };
+        let plan = planMacosDnsScopes(
+            &configuration,
+            "host.corp.example",
+            &["broad".into(), "specific".into()],
+        )
+        .unwrap();
+        assert_eq!(plan.serverIndices, [1]);
+        assert!(plan.supplementalMatch);
+        assert!(
+            planMacosDnsScopes(&configuration, "elsewhere.test", &[])
+                .unwrap()
+                .serverIndices
+                .is_empty()
+        );
     }
 }
