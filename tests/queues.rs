@@ -15,3 +15,53 @@ fn nativeQueues() {
     let limited = listQueueDisciplines(Duration::from_secs(3), 1).unwrap();
     assert!(limited.records.len() <= 1);
 }
+
+#[cfg(feature = "queueControl")]
+#[test]
+#[ignore = "Disposable mapped-user/network namespace only"]
+fn isolatedPriorityQueue() {
+    use unifinet::control::queues::{
+        createPriorityQueue, priorityQueueRequest, removePriorityQueue,
+    };
+    assert_eq!(
+        std::env::var("unifinetPriorityProof").as_deref(),
+        Ok("isolated")
+    );
+    let mapping = std::fs::read_to_string("/proc/self/uid_map").unwrap();
+    let fields: Vec<u64> = mapping
+        .split_whitespace()
+        .map(|value| value.parse().unwrap())
+        .collect();
+    assert_eq!(fields.len(), 3);
+    assert_eq!(fields[0], 0);
+    assert!(fields[1] > 0);
+    assert_eq!(fields[2], 1);
+    assert_ne!(
+        std::fs::read_link("/proc/self/ns/net").unwrap(),
+        std::path::PathBuf::from(std::env::var("unifinetPriorityOriginalNet").unwrap())
+    );
+    let request = priorityQueueRequest {
+        interfaceIndex: 1,
+        handle: 0x23450000,
+        bands: 3,
+        priorityMap: [1; 16],
+    };
+    let timeout = Duration::from_secs(3);
+    createPriorityQueue(timeout, request).unwrap();
+    assert!(createPriorityQueue(timeout, request).is_err());
+    let snapshot = listQueueDisciplines(timeout, 16384).unwrap();
+    assert!(!snapshot.truncated);
+    assert!(snapshot.records.iter().any(|row| row.interfaceIndex == 1
+        && row.nativeHandle == request.handle
+        && row.nativeKind.as_deref() == Some("prio")));
+    assert!(removePriorityQueue(timeout, 1, 0x23460000).is_err());
+    removePriorityQueue(timeout, 1, request.handle).unwrap();
+    let snapshot = listQueueDisciplines(timeout, 16384).unwrap();
+    assert!(!snapshot.truncated);
+    assert!(
+        !snapshot
+            .records
+            .iter()
+            .any(|row| row.interfaceIndex == 1 && row.nativeHandle == request.handle)
+    );
+}
