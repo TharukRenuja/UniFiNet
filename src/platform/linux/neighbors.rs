@@ -303,7 +303,7 @@ mod checks {
         );
         message
             .attributes
-            .push(NeighbourAttribute::CacheInfo(info.clone()));
+            .push(NeighbourAttribute::CacheInfo(info));
         let ages = translate(message.clone(), addressFamily::ipv4)
             .unwrap()
             .cacheAges

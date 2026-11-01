@@ -39,19 +39,7 @@ pub(crate) fn read(stream: &TcpStream) -> io::Result<tcpStreamInfo> {
     })?;
     decode(bytes)
 }
-#[cfg(test)]
-mod checks {
-    use super::*;
-    #[test]
-    fn oldKernelPrefixDoesNotInventExtendedCounters() {
-        let old = decode(&[0; 104]).unwrap();
-        assert_eq!(old.sentBytes, None);
-        assert_eq!(old.receivedBytes, None);
-        let newer = decode(&[0; 216]).unwrap();
-        assert_eq!(newer.sentBytes.unwrap().value, 0);
-        assert!(decode(&[0; 71]).is_err());
-    }
-}
+
 
 pub(crate) fn readPathMtu(stream: &impl AsRawFd, peer: std::net::SocketAddr) -> io::Result<u32> {
     let (level, option) = if peer.is_ipv4() {
@@ -80,4 +68,18 @@ pub(crate) fn readPathMtu(stream: &impl AsRawFd, peer: std::net::SocketAddr) -> 
         ));
     }
     Ok(mtu as u32)
+}
+
+#[cfg(test)]
+mod checks {
+    use super::*;
+    #[test]
+    fn oldKernelPrefixDoesNotInventExtendedCounters() {
+        let old = decode(&[0; 104]).unwrap();
+        assert_eq!(old.sentBytes, None);
+        assert_eq!(old.receivedBytes, None);
+        let newer = decode(&[0; 216]).unwrap();
+        assert_eq!(newer.sentBytes.unwrap().value, 0);
+        assert!(decode(&[0; 71]).is_err());
+    }
 }

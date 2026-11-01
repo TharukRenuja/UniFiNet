@@ -289,7 +289,7 @@ mod tests {
         bytes.extend_from_slice(&((value.len() + 4) as u16).to_ne_bytes());
         bytes.extend_from_slice(&kind.to_ne_bytes());
         bytes.extend_from_slice(value);
-        while bytes.len() % 4 != 0 {
+        while !bytes.len().is_multiple_of(4) {
             bytes.push(0);
         }
     }
@@ -547,7 +547,7 @@ mod bucketChecks {
         bytes.extend(((value.len() + 4) as u16).to_ne_bytes());
         bytes.extend(kind.to_ne_bytes());
         bytes.extend(value);
-        while bytes.len() % 4 != 0 {
+        while !bytes.len().is_multiple_of(4) {
             bytes.push(0);
         }
     }

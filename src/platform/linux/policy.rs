@@ -284,7 +284,7 @@ mod tests {
         bytes.extend_from_slice(&(length as u16).to_ne_bytes());
         bytes.extend_from_slice(&kind.to_ne_bytes());
         bytes.extend_from_slice(value);
-        while bytes.len() % 4 != 0 {
+        while !bytes.len().is_multiple_of(4) {
             bytes.push(0);
         }
     }
@@ -470,7 +470,7 @@ mod tests {
         let mut rule = RuleMessage::default();
         rule.header.family = AddressFamily::Inet;
         let mut packet = NetlinkMessage::new(
-            header.clone(),
+            header,
             NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRule(rule)),
         );
         packet.finalize();

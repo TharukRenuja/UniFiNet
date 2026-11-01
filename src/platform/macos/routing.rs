@@ -76,6 +76,33 @@ pub(crate) fn readRouting(mut mib: [i32; 6], deadline: std::time::Instant) -> io
     Err(io::Error::from_raw_os_error(libc::ENOMEM))
 }
 
+
+
+pub(crate) fn addresses(mut bytes: &[u8], mask: u32) -> io::Result<[Option<&[u8]>; 32]> {
+    let mut fields = [None; 32];
+    for (index, field) in fields.iter_mut().enumerate() {
+        if mask & (1 << index) == 0 {
+            continue;
+        }
+        let size = *bytes
+            .first()
+            .ok_or_else(|| invalid("Missing native sockaddr"))? as usize;
+        if size == 1 {
+            return Err(invalid("Invalid native sockaddr length"));
+        }
+        let padded = if size == 0 { 4 } else { (size + 3) & !3 };
+        if padded > bytes.len() {
+            return Err(invalid("Truncated native sockaddr"));
+        }
+        *field = Some(&bytes[..size]);
+        bytes = &bytes[padded..];
+    }
+    if !bytes.is_empty() {
+        return Err(invalid("Unaccounted native routing payload"));
+    }
+    Ok(fields)
+}
+
 #[cfg(test)]
 mod checks {
     use super::*;
@@ -95,29 +122,4 @@ mod checks {
         assert!(messageHeader(&bytes).is_err());
         assert!(messageHeader(&[1, 2, 3]).is_err());
     }
-}
-
-pub(crate) fn addresses(mut bytes: &[u8], mask: u32) -> io::Result<[Option<&[u8]>; 32]> {
-    let mut fields = [None; 32];
-    for index in 0..32 {
-        if mask & (1 << index) == 0 {
-            continue;
-        }
-        let size = *bytes
-            .first()
-            .ok_or_else(|| invalid("Missing native sockaddr"))? as usize;
-        if size == 1 {
-            return Err(invalid("Invalid native sockaddr length"));
-        }
-        let padded = if size == 0 { 4 } else { (size + 3) & !3 };
-        if padded > bytes.len() {
-            return Err(invalid("Truncated native sockaddr"));
-        }
-        fields[index] = Some(&bytes[..size]);
-        bytes = &bytes[padded..];
-    }
-    if !bytes.is_empty() {
-        return Err(invalid("Unaccounted native routing payload"));
-    }
-    Ok(fields)
 }

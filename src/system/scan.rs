@@ -216,10 +216,10 @@ pub fn scanMacosVisibleProcessSockets(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (family, protocol, maxProcesses, maxRecords);
-        return Err(io::Error::new(
+        Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Visible-process socket discovery scan is implemented only for macOS",
-        ));
+        ))
     }
     #[cfg(target_os = "macos")]
     {

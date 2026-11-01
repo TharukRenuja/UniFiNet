@@ -418,7 +418,7 @@ mod checks {
             bytes
         }
         let data = serialize(
-            header.clone(),
+            header,
             NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRoute(row())),
         );
         assert!(lookupReply(&data, &identity, addressFamily::ipv4).is_ok());
@@ -438,7 +438,7 @@ mod checks {
         assert!(
             lookupReply(
                 &serialize(
-                    header.clone(),
+                    header,
                     NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRoute(row()))
                 ),
                 &identity,
@@ -451,7 +451,7 @@ mod checks {
         assert!(
             lookupReply(
                 &serialize(
-                    header.clone(),
+                    header,
                     NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRoute(row()))
                 ),
                 &identity,
@@ -464,7 +464,7 @@ mod checks {
         error.code = std::num::NonZeroI32::new(-libc::ENETUNREACH);
         assert_eq!(
             lookupReply(
-                &serialize(header.clone(), NetlinkPayload::Error(error)),
+                &serialize(header, NetlinkPayload::Error(error)),
                 &identity,
                 addressFamily::ipv4
             )

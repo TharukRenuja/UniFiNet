@@ -180,6 +180,14 @@ fn validAttributes(mut bytes: &[u8]) -> bool {
     }
     true
 }
+
+
+impl std::os::fd::AsFd for nativeWatcher {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        std::os::fd::AsFd::as_fd(&self.socket)
+    }
+}
+
 #[cfg(test)]
 mod checks {
     use super::*;
@@ -276,11 +284,5 @@ mod checks {
         assert!(descriptorFlags >= 0 && statusFlags >= 0);
         assert_ne!(descriptorFlags & libc::FD_CLOEXEC, 0);
         assert_ne!(statusFlags & libc::O_NONBLOCK, 0);
-    }
-}
-
-impl std::os::fd::AsFd for nativeWatcher {
-    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-        std::os::fd::AsFd::as_fd(&self.socket)
     }
 }
