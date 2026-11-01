@@ -18,8 +18,15 @@ pub struct priorityBandConfiguration {
     pub bands: u8,
     pub priorityMap: [u8; 16],
 }
+/// Configured FIFO capacity, preserving native zero and its unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum fifoCapacity {
+    packets(u32),
+    bytes(u32),
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct queueDiscipline {
+    pub fifoCapacity: Option<fifoCapacity>,
     /// Decoded Linux PRIO options when reported; absent for other queue kinds.
     pub priorityBands: Option<priorityBandConfiguration>,
     pub interfaceIndex: u32,

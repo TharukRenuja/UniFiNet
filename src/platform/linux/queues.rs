@@ -102,11 +102,18 @@ impl NetlinkDeserializable for nativeQueue {
         } else {
             None
         };
-        if priorityBands.is_some() {
+        let fifoCapacity = match (kind.as_deref(), options.as_deref()) {
+            (Some(kind @ ("pfifo" | "bfifo")), Some(bytes)) => {
+                Some(decodeFifoCapacity(kind, bytes)?)
+            }
+            _ => None,
+        };
+        if priorityBands.is_some() || fifoCapacity.is_some() {
             unmodeled.retain(|kind| *kind != 2);
         }
         Ok(Self(queueDiscipline {
             priorityBands,
+            fifoCapacity,
             interfaceIndex: index as u32,
             nativeFamily: payload[0],
             nativeHandle: u32::from_ne_bytes(payload[8..12].try_into().unwrap()),
@@ -284,5 +291,38 @@ mod priorityOptionChecks {
         assert!(decodePriorityBands(&bytes).is_err());
         bytes[..4].copy_from_slice(&1i32.to_ne_bytes());
         assert!(decodePriorityBands(&bytes).is_err());
+    }
+}
+
+fn decodeFifoCapacity(kind: &str, bytes: &[u8]) -> io::Result<crate::system::queues::fifoCapacity> {
+    let bytes: [u8; 4] = bytes
+        .try_into()
+        .map_err(|_| invalid("Invalid FIFO options length"))?;
+    let limit = u32::from_ne_bytes(bytes);
+    match kind {
+        "pfifo" => Ok(crate::system::queues::fifoCapacity::packets(limit)),
+        "bfifo" => Ok(crate::system::queues::fifoCapacity::bytes(limit)),
+        _ => Err(invalid("Unknown FIFO unit")),
+    }
+}
+#[cfg(test)]
+mod fifoOptionChecks {
+    use super::*;
+    use crate::system::queues::fifoCapacity;
+    #[test]
+    fn fifoLimitsPreserveUnitsZeroAndWidth() {
+        for limit in [0, 64, u32::MAX] {
+            assert_eq!(
+                decodeFifoCapacity("pfifo", &limit.to_ne_bytes()).unwrap(),
+                fifoCapacity::packets(limit)
+            );
+            assert_eq!(
+                decodeFifoCapacity("bfifo", &limit.to_ne_bytes()).unwrap(),
+                fifoCapacity::bytes(limit)
+            );
+        }
+        for bytes in [&[][..], &[0; 3][..], &[0; 5][..]] {
+            assert!(decodeFifoCapacity("pfifo", bytes).is_err());
+        }
     }
 }

@@ -64,6 +64,39 @@ fn isolatedPriorityQueue() {
     assert_eq!(options.priorityMap, request.priorityMap);
     assert!(removePriorityQueue(timeout, 1, 0x23460000).is_err());
     removePriorityQueue(timeout, 1, request.handle).unwrap();
+    for (kind, expected) in [
+        (
+            unifinet::control::queues::fifoQueueKind::packets,
+            unifinet::system::queues::fifoCapacity::packets(64),
+        ),
+        (
+            unifinet::control::queues::fifoQueueKind::bytes,
+            unifinet::system::queues::fifoCapacity::bytes(64),
+        ),
+    ] {
+        unifinet::control::queues::createFifoQueue(
+            timeout,
+            unifinet::control::queues::fifoQueueRequest {
+                interfaceIndex: 1,
+                handle: request.handle,
+                kind,
+                limit: 64,
+            },
+        )
+        .unwrap();
+        let rows = listQueueDisciplines(timeout, 16384).unwrap();
+        assert!(!rows.truncated);
+        assert_eq!(
+            rows.records
+                .iter()
+                .find(|row| row.interfaceIndex == 1 && row.nativeHandle == request.handle)
+                .unwrap()
+                .fifoCapacity,
+            Some(expected)
+        );
+        unifinet::control::queues::removeFifoQueue(timeout, 1, request.handle, kind).unwrap();
+    }
+
     let snapshot = listQueueDisciplines(timeout, 16384).unwrap();
     assert!(!snapshot.truncated);
     assert!(
