@@ -58,11 +58,14 @@ pub(crate) fn read(stream: &TcpStream) -> io::Result<tcpStreamInfo> {
     })
 }
 
-pub(crate) fn readPathMtu(stream: &TcpStream) -> io::Result<u32> {
+pub(crate) fn readPathMtu(
+    stream: &impl AsRawSocket,
+    peer: std::net::SocketAddr,
+) -> io::Result<u32> {
     use windows_sys::Win32::Networking::WinSock::{
         IP_MTU, IPPROTO_IP, IPPROTO_IPV6, IPV6_MTU, getsockopt,
     };
-    let (level, option) = if stream.peer_addr()?.is_ipv4() {
+    let (level, option) = if peer.is_ipv4() {
         (IPPROTO_IP, IP_MTU)
     } else {
         (IPPROTO_IPV6, IPV6_MTU)

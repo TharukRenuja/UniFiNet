@@ -70,11 +70,37 @@ pub fn getSocketPathMtu(stream: &TcpStream, timeout: Duration) -> io::Result<u32
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid path MTU deadline"))?;
     super::timeout::remaining(deadline)?;
     #[cfg(target_os = "linux")]
-    let result = crate::platform::linux::tcp::readPathMtu(stream);
+    let result = crate::platform::linux::tcp::readPathMtu(stream, stream.peer_addr()?);
     #[cfg(target_os = "windows")]
-    let result = crate::platform::windows::tcp::readPathMtu(stream);
+    let result = crate::platform::windows::tcp::readPathMtu(stream, stream.peer_addr()?);
     #[cfg(target_os = "macos")]
-    let result = crate::platform::macos::tcp::readPathMtu(stream);
+    let result = crate::platform::macos::tcp::readPathMtu(stream, stream.peer_addr()?);
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    let result = {
+        let _ = stream;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Socket path MTU provider unavailable",
+        ))
+    };
+    super::timeout::remaining(deadline)?;
+    result
+}
+
+/// Reads the cached route MTU of a connected UDP socket without sending a probe or changing
+/// its peer. Uses the same platform/family limits and cooperative deadline as TCP inspection.
+pub fn getDatagramPathMtu(stream: &std::net::UdpSocket, timeout: Duration) -> io::Result<u32> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid path MTU deadline"))?;
+    super::timeout::remaining(deadline)?;
+    #[cfg(target_os = "linux")]
+    let result = crate::platform::linux::tcp::readPathMtu(stream, stream.peer_addr()?);
+    #[cfg(target_os = "windows")]
+    let result = crate::platform::windows::tcp::readPathMtu(stream, stream.peer_addr()?);
+    #[cfg(target_os = "macos")]
+    let result = crate::platform::macos::tcp::readPathMtu(stream, stream.peer_addr()?);
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     let result = {
         let _ = stream;

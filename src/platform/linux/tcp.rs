@@ -53,8 +53,7 @@ mod checks {
     }
 }
 
-pub(crate) fn readPathMtu(stream: &TcpStream) -> io::Result<u32> {
-    let peer = stream.peer_addr()?;
+pub(crate) fn readPathMtu(stream: &impl AsRawFd, peer: std::net::SocketAddr) -> io::Result<u32> {
     let (level, option) = if peer.is_ipv4() {
         (libc::IPPROTO_IP, libc::IP_MTU)
     } else {

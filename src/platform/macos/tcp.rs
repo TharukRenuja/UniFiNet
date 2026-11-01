@@ -37,8 +37,8 @@ pub(crate) fn read(stream: &TcpStream) -> io::Result<tcpStreamInfo> {
     })
 }
 
-pub(crate) fn readPathMtu(stream: &TcpStream) -> io::Result<u32> {
-    if stream.peer_addr()?.is_ipv4() {
+pub(crate) fn readPathMtu(stream: &impl AsRawFd, peer: std::net::SocketAddr) -> io::Result<u32> {
+    if peer.is_ipv4() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "macOS IPv4 socket path MTU unavailable",

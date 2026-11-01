@@ -91,3 +91,21 @@ fn ipv6PathMtuUsesConnectedRoute() {
         );
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+fn connectedDatagramMtuPreservesPeerAndRejectsUnconnectedSockets() {
+    for bind in ["127.0.0.1:0", "[::1]:0"] {
+        let peer = std::net::UdpSocket::bind(bind).unwrap();
+        let socket = std::net::UdpSocket::bind(bind).unwrap();
+        assert!(
+            unifinet::system::tcp::getDatagramPathMtu(&socket, Duration::from_secs(2)).is_err()
+        );
+        socket.connect(peer.local_addr().unwrap()).unwrap();
+        let before = socket.peer_addr().unwrap();
+        let mtu =
+            unifinet::system::tcp::getDatagramPathMtu(&socket, Duration::from_secs(2)).unwrap();
+        assert!(mtu >= if before.is_ipv4() { 68 } else { 1280 });
+        assert_eq!(socket.peer_addr().unwrap(), before);
+    }
+}
