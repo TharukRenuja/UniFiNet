@@ -127,3 +127,5 @@ Portable runner-bookkeeping checks: python3 -I tests/signed.py. This checks exec
 ## Combined system regression — 2026-11-01
 
 `python3 -I tests/native/verify.py --group system --run --offline` passed on Linux with the combined route, neighbor, counter, process/socket, TCP, topology, queue and DNS features: 140 library tests and 38 ordinary integration tests passed, plus one controlled library child fixture. Four integration tests were ignored (two internal child roles, isolated route mutation, isolated priority mutation); this run does not execute those as standalone native proofs. The separate priority namespace proof passed earlier. Windows/macOS runtime, packet scheduling and broad privileged collector qualification remain pending.
+
+All-feature source gate (2026-11-01): `cargo check --locked --offline --all-features --all-targets` passed on Linux in5m20s after the independent main changes. This compiles the host-selected source for all Cargo targets (library, tests, examples), not every OS architecture or native behavior.
