@@ -15,3 +15,5 @@ The workflow starts on pushes to main, pull requests or manual dispatch once pub
 Sources: [GitHub runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [checkout](https://github.com/actions/checkout), [setup-python](https://github.com/actions/setup-python), [upload-artifact](https://github.com/actions/upload-artifact).
 
 Linux trafficObserve builds explicitly target BPF ISA v3 (`-mcpu=v3`) for the collector atomic operations. Compiler-default instruction levels are insufficient on Ubuntu Clang. Compilation does not qualify kernel verifier acceptance; unsupported kernels retain a native load failure. See [kernel Clang notes](https://docs.kernel.org/bpf/clang-notes.html#atomic-operations).
+
+Every native matrix target now runs isolated library compilation for each Cargo feature using `tests/feature-check.py --target <native-triple>`, alongside the combined build. Failures retain feature names and produce a nonzero result. These source checks do not execute native networking APIs. The expanded six-target gate is configured locally and awaits an approved push/CI run.

@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Compile each declared Cargo feature alone to catch missing cfg boundaries."""
+import argparse
 from pathlib import Path
 import subprocess
 import tomllib
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--target", help="Explicit Rust target triple; omission uses the host")
+args = parser.parse_args()
 
 repoRoot = Path(__file__).resolve().parent.parent
 featureNames = tomllib.loads((repoRoot / "Cargo.toml").read_text())["features"]
@@ -18,6 +23,7 @@ for index, featureName in enumerate(featureNames, 1):
             "--features",
             featureName,
             "--lib",
+            *(["--target", args.target] if args.target else []),
         ],
         cwd=repoRoot,
         check=False,

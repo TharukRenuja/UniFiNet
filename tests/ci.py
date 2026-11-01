@@ -21,15 +21,14 @@ def ciPlan(host, target):
     commands += runner.suitePlan(host, offline=True)
     if host != "Windows":
         commands.append(("capture-parser", runner.cargoChecks("capture,packetInfo", ["capture"], True) + ["--offline"]))
-    if host == "Linux" and target == "x86_64-unknown-linux-gnu":
-        commands.append(("feature-isolation", ["python", "-I", "tests/feature-check.py"]))
+    commands.append(("feature-isolation", ["python", "-I", "tests/feature-check.py", "--target", target]))
     for _, command in commands:
         if "--ignored" in command:
             raise ValueError("Hosted CI cannot select ignored native mutation fixtures")
         if command[0] == "cargo":
             command[2:2] = ["--target", target]
         elif command not in [["sh", "tests/native/filter.sh", "--offline"], ["sh", "tests/native/xpc.sh", "--offline"],
-                             ["python", "-I", "tests/feature-check.py"]]:
+                             ["python", "-I", "tests/feature-check.py", "--target", target]]:
             raise ValueError("Unreviewed hosted SDK script")
     return commands
 
