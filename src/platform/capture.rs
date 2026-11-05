@@ -138,9 +138,9 @@ fn packet<'a>(
             "Invalid native capture timestamp",
         )
     })?;
-    #[cfg(target_pointer_width = "64")]
+    #[cfg(all(not(windows), target_pointer_width = "64"))]
     let seconds = header.ts.tv_sec;
-    #[cfg(target_pointer_width = "32")]
+    #[cfg(any(windows, target_pointer_width = "32"))]
     let seconds = i64::from(header.ts.tv_sec);
     if micros >= 1_000_000
         || header.caplen > snapshotLength
@@ -403,6 +403,11 @@ mod checks {
         assert_eq!(view.data, data);
         assert_eq!(view.reportedLength, 100);
         assert!(!format!("{view:?}").contains("secret"));
+        for seconds in [i32::MIN, -1, 0, i32::MAX] {
+            header.ts.tv_sec = seconds.into();
+            let view = packet(pcap::Packet::new(&header, data), 64, 1).unwrap();
+            assert_eq!(view.timestamp.seconds, i64::from(seconds));
+        }
         assert!(packet(pcap::Packet::new(&header, data), 1, 1).is_err());
         header.len = 1;
         assert!(packet(pcap::Packet::new(&header, data), 64, 1).is_err());
