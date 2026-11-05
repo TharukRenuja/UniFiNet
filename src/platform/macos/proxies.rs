@@ -1,19 +1,23 @@
 //! Raw global Dynamic Store proxy evidence, not normalized/effective URL proxy policy.
 #![allow(non_snake_case)]
+#[cfg(feature = "proxyResolve")]
 use crate::system::proxies::{proxyCandidate, proxyResolution};
 use crate::system::{
     proxies::{macosProxyServer, macosProxySettings, nativeProxyConfiguration, proxyProviderError},
     timeout::remaining,
 };
-use std::{ffi::c_void, io, ptr, time::Instant};
+use std::{io, time::Instant};
+#[cfg(feature = "proxyResolve")]
+use std::{ffi::c_void, ptr};
+#[cfg(feature = "proxyResolve")]
+use system_configuration::core_foundation::{base::kCFAllocatorDefault, url::CFURL};
 use system_configuration::{
     core_foundation::{
         array::CFArray,
-        base::{CFRange, CFType, TCFType, kCFAllocatorDefault},
+        base::{CFRange, CFType, TCFType},
         dictionary::CFDictionary,
         number::CFNumber,
         string::{CFString, CFStringGetCharacters},
-        url::CFURL,
     },
     dynamic_store::SCDynamicStoreBuilder,
 };
@@ -21,6 +25,7 @@ use system_configuration::{
 unsafe extern "C" {
     fn SCError() -> i32;
 }
+#[cfg(feature = "proxyResolve")]
 #[link(name = "CFNetwork", kind = "framework")]
 unsafe extern "C" {
     fn CFNetworkCopySystemProxySettings() -> *const c_void;
@@ -255,6 +260,7 @@ mod tests {
     }
 }
 
+#[cfg(feature = "proxyResolve")]
 pub(crate) fn resolveProxyForUri(uri: &str, deadline: Instant) -> io::Result<proxyResolution> {
     remaining(deadline)?;
     let settings = unsafe { CFNetworkCopySystemProxySettings() };
