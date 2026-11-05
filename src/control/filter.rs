@@ -46,21 +46,21 @@ impl macosFilterChange {
     pub(crate) fn validate(&self) -> io::Result<()> {
         let name = self.provider();
         validateBundleIdentifier(name)?;
-        if let Self::publishPolicy { update, .. } = self {
-            if update.revision() == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Policy update revision must be nonzero",
-                ));
-            }
+        if let Self::publishPolicy { update, .. } = self
+            && update.revision() == 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Policy update revision must be nonzero",
+            ));
         }
-        if let Self::configure { label, .. } = self {
-            if label.len() > 512 || label.trim().is_empty() || label.chars().any(char::is_control) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Expected a bounded nonempty filter label without controls",
-                ));
-            }
+        if let Self::configure { label, .. } = self
+            && (label.len() > 512 || label.trim().is_empty() || label.chars().any(char::is_control))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Expected a bounded nonempty filter label without controls",
+            ));
         }
         Ok(())
     }

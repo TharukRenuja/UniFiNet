@@ -574,8 +574,7 @@ fn dataChannelRejectsTrustedCertificateForAnotherName() {
             let error = ftp
                 .put_with_stream("fixture")
                 .await
-                .err()
-                .expect("Wrong-name data certificate accepted");
+                .expect_err("Wrong-name data certificate accepted");
             assert!(matches!(
                 error,
                 unifinet::protocols::ftp::suppaftp::FtpError::SecureError(_)

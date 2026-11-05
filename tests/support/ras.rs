@@ -5,24 +5,25 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(2)
 }
 fn row(handle: usize) -> RASCONNW {
-    let mut row = RASCONNW::default();
-    row.hrasconn = handle as HRASCONN;
-    row.szDeviceType = [118, 112, 110, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    row.guidEntry = GUID {
-        data1: 1,
-        data2: 2,
-        data3: 3,
-        data4: [4; 8],
-    };
-    row.guidCorrelationId = GUID {
-        data1: 5,
-        data2: 6,
-        data3: 7,
-        data4: [8; 8],
-    };
-    row.dwSubEntry = 9;
-    row.dwFlags = u32::MAX;
-    row
+    RASCONNW {
+        hrasconn: handle as HRASCONN,
+        szDeviceType: [118, 112, 110, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        guidEntry: GUID {
+            data1: 1,
+            data2: 2,
+            data3: 3,
+            data4: [4; 8],
+        },
+        guidCorrelationId: GUID {
+            data1: 5,
+            data2: 6,
+            data3: 7,
+            data4: [8; 8],
+        },
+        dwSubEntry: 9,
+        dwFlags: u32::MAX,
+        ..Default::default()
+    }
 }
 #[test]
 fn resizeAndNativeStateAreBoundedWithoutExportingPrivateBuffers() {
@@ -46,10 +47,12 @@ fn resizeAndNativeStateAreBoundedWithoutExportingPrivateBuffers() {
         },
         |handle| {
             assert_eq!(handle as usize, 1);
-            let mut status = RASCONNSTATUSW::default();
-            status.rasconnstate = 12345;
-            status.rasconnsubstate = -123;
-            status.dwError = 691;
+            let mut status = RASCONNSTATUSW {
+                rasconnstate: 12345,
+                rasconnsubstate: -123,
+                dwError: 691,
+                ..Default::default()
+            };
             status.szPhoneNumber[..7].copy_from_slice(&[112, 114, 105, 118, 97, 116, 101]);
             Ok(status)
         },

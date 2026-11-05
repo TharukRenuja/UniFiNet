@@ -142,11 +142,11 @@ impl macosFilterReports {
     }
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn push(&self, report: macosFlowReport) {
-        if let Ok(mut queue) = self.queue.try_lock() {
-            if queue.len() < self.capacity {
-                queue.push_back(report);
-                return;
-            }
+        if let Ok(mut queue) = self.queue.try_lock()
+            && queue.len() < self.capacity
+        {
+            queue.push_back(report);
+            return;
         }
         self.noteDrop();
     }

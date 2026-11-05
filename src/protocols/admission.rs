@@ -22,14 +22,13 @@ impl reportRequestGate {
         {
             return false;
         }
-        if let Some((lastId, lastAt)) = self.last {
-            if requestId <= lastId
+        if let Some((lastId, lastAt)) = self.last
+            && (requestId <= lastId
                 || now
                     .checked_duration_since(lastAt)
-                    .is_none_or(|elapsed| elapsed < macosReportMinInterval)
-            {
-                return false;
-            }
+                    .is_none_or(|elapsed| elapsed < macosReportMinInterval))
+        {
+            return false;
         }
         self.last = Some((requestId, now));
         true

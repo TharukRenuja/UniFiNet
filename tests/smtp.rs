@@ -385,7 +385,8 @@ fn startTlsAuthenticatesOnlyAfterUpgradeAndSubmitsLocally() {
                             if let std::task::Poll::Ready(result) =
                                 dataReceived.as_mut().poll(context)
                             {
-                                return std::task::Poll::Ready(result.unwrap());
+                                result.unwrap();
+                                return std::task::Poll::Ready(());
                             }
                             assert!(
                                 sending.as_mut().poll(context).is_pending(),

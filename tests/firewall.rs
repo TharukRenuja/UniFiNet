@@ -3,7 +3,13 @@
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 #[test]
 fn unsupportedBackendIsExplicit() {
-    assert_eq!(unifinet::control::firewall::createTransientInboundBlocker().err().unwrap().kind(),std::io::ErrorKind::Unsupported);
+    assert_eq!(
+        unifinet::control::firewall::createTransientInboundBlocker()
+            .err()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::Unsupported
+    );
     assert_eq!(
         unifinet::control::firewall::createTransientBlocker()
             .err()
@@ -168,7 +174,9 @@ mod native {
                 protocol: socketProtocol::udp,
             };
             let mut controller = createTransientInboundBlocker().unwrap();
-            controller.replaceSourceSubnets(&[rule.clone()]).unwrap();
+            controller
+                .replaceSourceSubnets(std::slice::from_ref(&rule))
+                .unwrap();
             probe(&sender, &receiver, true);
             probe(&unselected, &receiver, false);
             probe(&sender, &other, false);
@@ -197,8 +205,12 @@ mod native {
             let target = listener.local_addr().unwrap();
             let mut client = TcpStream::connect_timeout(&target, Duration::from_secs(1)).unwrap();
             let (mut server, source) = listener.accept().unwrap();
-            client.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
-            server.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            client
+                .set_write_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            server
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
             client.write_all(&[1]).unwrap();
             let mut byte = [0];
             server.read_exact(&mut byte).unwrap();
@@ -210,24 +222,34 @@ mod native {
                 protocol: socketProtocol::tcp,
             };
             let mut controller = createTransientInboundBlocker().unwrap();
-            controller.replaceSourceSubnets(&[rule.clone()]).unwrap();
+            controller
+                .replaceSourceSubnets(std::slice::from_ref(&rule))
+                .unwrap();
             client.write_all(&[2]).unwrap();
-            server.set_read_timeout(Some(Duration::from_millis(150))).unwrap();
+            server
+                .set_read_timeout(Some(Duration::from_millis(150)))
+                .unwrap();
             let error = server.read_exact(&mut byte).unwrap_err();
             assert!([io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut].contains(&error.kind()));
             assert!(TcpStream::connect_timeout(&target, Duration::from_millis(150)).is_err());
             controller.replaceSourceSubnets(&[]).unwrap();
-            server.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            server
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
             server.read_exact(&mut byte).unwrap();
             assert_eq!(byte, [2]);
             controller.replaceSourceSubnets(&[rule]).unwrap();
             client.write_all(&[3]).unwrap();
-            server.set_read_timeout(Some(Duration::from_millis(150))).unwrap();
+            server
+                .set_read_timeout(Some(Duration::from_millis(150)))
+                .unwrap();
             let error = server.read_exact(&mut byte).unwrap_err();
             assert!([io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut].contains(&error.kind()));
             drop(controller);
             awaitCleanup();
-            server.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            server
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
             server.read_exact(&mut byte).unwrap();
             assert_eq!(byte, [3]);
         }

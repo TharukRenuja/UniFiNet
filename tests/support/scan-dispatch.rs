@@ -56,13 +56,10 @@ fn workerUsesAnotherThreadAndPreservesNativeCause() {
         .unwrap();
         assert!(!format!("{result:?}").contains("privateInterface"));
         let error = runBlockingScan(Instant::now() + Duration::from_secs(2), |_| {
-            Err(io::Error::new(
-                io::ErrorKind::Other,
-                super::super::windowsScanError {
-                    submissionAttempted: true,
-                    nativeOsError: Some(5),
-                },
-            ))
+            Err(io::Error::other(super::super::windowsScanError {
+                submissionAttempted: true,
+                nativeOsError: Some(5),
+            }))
         })
         .await
         .unwrap_err();

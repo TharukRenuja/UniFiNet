@@ -33,44 +33,6 @@ pub fn createMqttClient(
         .set_inflight(inflight);
     Ok(rumqttc::AsyncClient::new(options, queueCapacity))
 }
-#[cfg(test)]
-mod checks {
-    use super::*;
-    #[test]
-    fn invalidBoundsBeforeConstruction() {
-        for (queue, packet, inflight) in [
-            (0, 100, 1),
-            (1025, 100, 1),
-            (1, 1, 1),
-            (1, 1048577, 1),
-            (1, 100, 0),
-        ] {
-            assert!(
-                createMqttClient(
-                    rumqttc::MqttOptions::new("test", "127.0.0.1", 1883),
-                    queue,
-                    packet,
-                    inflight
-                )
-                .is_err()
-            );
-        }
-        assert!(
-            createMqttClient(rumqttc::MqttOptions::new("test", "127.0.0.1", 0), 1, 100, 1).is_err()
-        );
-    }
-    #[test]
-    fn constructionDoesNotRequireRuntimeOrBroker() {
-        let (client, eventLoop) = createMqttClient(
-            rumqttc::MqttOptions::new("test", "127.0.0.1", 1),
-            1,
-            1024,
-            1,
-        )
-        .unwrap();
-        drop((client, eventLoop));
-    }
-}
 
 /// Construct an MQTT3.1.1 client with an explicit Rustls transport/configuration.
 /// The broker host supplies TLS server identity;no plaintext downgrade is configured.
@@ -179,4 +141,42 @@ pub fn createMqtt5TlsClient(
         config,
     )));
     createMqtt5Client(options, queueCapacity, maxIncomingBytes, inflight)
+}
+#[cfg(test)]
+mod checks {
+    use super::*;
+    #[test]
+    fn invalidBoundsBeforeConstruction() {
+        for (queue, packet, inflight) in [
+            (0, 100, 1),
+            (1025, 100, 1),
+            (1, 1, 1),
+            (1, 1048577, 1),
+            (1, 100, 0),
+        ] {
+            assert!(
+                createMqttClient(
+                    rumqttc::MqttOptions::new("test", "127.0.0.1", 1883),
+                    queue,
+                    packet,
+                    inflight
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            createMqttClient(rumqttc::MqttOptions::new("test", "127.0.0.1", 0), 1, 100, 1).is_err()
+        );
+    }
+    #[test]
+    fn constructionDoesNotRequireRuntimeOrBroker() {
+        let (client, eventLoop) = createMqttClient(
+            rumqttc::MqttOptions::new("test", "127.0.0.1", 1),
+            1,
+            1024,
+            1,
+        )
+        .unwrap();
+        drop((client, eventLoop));
+    }
 }

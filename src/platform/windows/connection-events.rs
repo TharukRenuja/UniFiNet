@@ -3,14 +3,14 @@
 use crate::control::wifi::windowsConnectionEvent;
 use std::{io, mem::offset_of};
 use windows_sys::{
-    core::GUID,
     Win32::NetworkManagement::WiFi::{
-        wlan_notification_acm_connection_attempt_fail, wlan_notification_acm_connection_complete,
-        wlan_notification_acm_connection_start, wlan_notification_acm_disconnected,
-        wlan_notification_acm_disconnecting, wlan_notification_acm_interface_removal,
         L2_NOTIFICATION_DATA, WLAN_CONNECTION_NOTIFICATION_DATA as nativeData,
-        WLAN_NOTIFICATION_SOURCE_ACM,
+        WLAN_NOTIFICATION_SOURCE_ACM, wlan_notification_acm_connection_attempt_fail,
+        wlan_notification_acm_connection_complete, wlan_notification_acm_connection_start,
+        wlan_notification_acm_disconnected, wlan_notification_acm_disconnecting,
+        wlan_notification_acm_interface_removal,
     },
+    core::GUID,
 };
 const _: () = {
     assert!(offset_of!(nativeData, wlanConnectionMode) == 0);
@@ -97,12 +97,14 @@ mod checks {
     }
     #[test]
     fn selectedScalarsNeverCopyPrivateNativeFields() {
-        let mut payload = nativeData::default();
-        payload.wlanConnectionMode = 123;
-        payload.dot11BssType = 456;
-        payload.bSecurityEnabled = -1;
-        payload.wlanReasonCode = u32::MAX;
-        payload.dwFlags = 0xdeadbeef;
+        let mut payload = nativeData {
+            wlanConnectionMode: 123,
+            dot11BssType: 456,
+            bSecurityEnabled: -1,
+            wlanReasonCode: u32::MAX,
+            dwFlags: 0xdeadbeef,
+            ..Default::default()
+        };
         payload.strProfileName[..7].copy_from_slice(&[112, 114, 105, 118, 97, 116, 101]);
         payload.dot11Ssid.uSSIDLength = 32;
         payload.dot11Ssid.ucSSID = [255; 32];
@@ -245,7 +247,7 @@ pub(super) fn wait(
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "WLAN connection channel closed",
-                ))
+                ));
             }
         };
         if state.lost() {

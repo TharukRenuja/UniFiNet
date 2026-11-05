@@ -133,7 +133,7 @@ mod checks {
         let mut state = providerState::managed(4);
         let owner = Arc::new(());
         assert!(state.begin(&owner));
-        let update = packetQuotaUpdate::publish(5, &[rule.clone()]).unwrap();
+        let update = packetQuotaUpdate::publish(5, std::slice::from_ref(&rule)).unwrap();
         receive(&mut state, &owner, update.clone()).unwrap();
         assert_eq!(
             state.decide(&owner, flowDirection::outbound, &bytes),

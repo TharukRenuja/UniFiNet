@@ -295,10 +295,11 @@ fn optionsForPac(
     pac: *const u16,
 ) -> windows_sys::Win32::Networking::WinHttp::WINHTTP_AUTOPROXY_OPTIONS {
     use windows_sys::Win32::Networking::WinHttp::*;
-    let mut options = WINHTTP_AUTOPROXY_OPTIONS::default();
-    options.dwFlags = WINHTTP_AUTOPROXY_CONFIG_URL | WINHTTP_AUTOPROXY_NO_DIRECTACCESS;
-    options.lpszAutoConfigUrl = pac;
-    options
+    WINHTTP_AUTOPROXY_OPTIONS {
+        dwFlags: WINHTTP_AUTOPROXY_CONFIG_URL | WINHTTP_AUTOPROXY_NO_DIRECTACCESS,
+        lpszAutoConfigUrl: pac,
+        ..Default::default()
+    }
 }
 #[cfg(all(windows, feature = "proxyResolve"))]
 mod pac {

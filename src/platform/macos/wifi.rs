@@ -53,7 +53,7 @@ fn decodeBssid(units: Option<&[u16]>) -> io::Result<Option<[u8; 6]>> {
         return Err(invalid("Invalid CoreWLAN BSSID length"));
     }
     let mut address = [0; 6];
-    for index in 0..6 {
+    for (index, byte) in address.iter_mut().enumerate() {
         let offset = index * 3;
         let digit =
             |unit: u16| char::from_u32(u32::from(unit)).and_then(|value| value.to_digit(16));
@@ -63,7 +63,7 @@ fn decodeBssid(units: Option<&[u16]>) -> io::Result<Option<[u8; 6]>> {
         if index < 5 && units[offset + 2] != u16::from(b':') {
             return Err(invalid("Invalid CoreWLAN BSSID separator"));
         }
-        address[index] = ((high << 4) | low) as u8;
+        *byte = ((high << 4) | low) as u8;
     }
     Ok(Some(address))
 }
@@ -587,8 +587,8 @@ pub(crate) fn disassociate(
     })
 }
 
-#[cfg(feature="wifiControl")]
-#[path="connection.rs"]
+#[cfg(feature = "wifiControl")]
+#[path = "connection.rs"]
 mod connection;
-#[cfg(all(target_os="macos",feature="wifiControl"))]
+#[cfg(all(target_os = "macos", feature = "wifiControl"))]
 pub(crate) use connection::read as observeConnection;

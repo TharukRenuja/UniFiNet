@@ -207,6 +207,77 @@ fn querySocketRows<record>(
     }
 }
 
+#[cfg(feature = "tcpConnections")]
+fn translateInfo(
+    response: InetResponse,
+    query: &dumpQuery,
+) -> io::Result<crate::system::tcp::tcpConnectionRecord> {
+    use netlink_packet_core::Nla;
+    let mut info = None;
+    for attribute in &response.nlas {
+        if attribute.kind() != INET_DIAG_INFO {
+            continue;
+        }
+        if info.is_some() {
+            return Err(invalid("Duplicate native TCP info attribute"));
+        }
+        let length = attribute.value_len();
+        if length > 4096 {
+            return Err(invalid("Native TCP info attribute exceeds bound"));
+        }
+        let mut bytes = vec![0; length];
+        attribute.emit_value(&mut bytes);
+        info = Some(super::tcp::decode(&bytes)?);
+    }
+    Ok(crate::system::tcp::tcpConnectionRecord {
+        socket: translate(response, query)?,
+        info,
+    })
+}
+#[cfg(feature = "tcpConnections")]
+fn decodeInfoDatagram(
+    data: &[u8],
+    query: &dumpQuery,
+    records: &mut Vec<crate::system::tcp::tcpConnectionRecord>,
+    limit: usize,
+) -> io::Result<dumpProgress> {
+    decodeFrames(
+        data,
+        &dumpIdentity {
+            sequence: query.sequence,
+            port: query.port,
+            deadline: query.deadline,
+        },
+        records,
+        limit,
+        |message| match message {
+            SockDiagMessage::InetResponse(response) => translateInfo(*response, query),
+            _ => Err(invalid("Unexpected TCP connection dump payload")),
+        },
+    )
+}
+#[cfg(feature = "tcpConnections")]
+pub(crate) fn listTcpConnections(
+    family: addressFamily,
+    deadline: Instant,
+    limit: usize,
+) -> io::Result<crate::system::tcp::tcpConnectionSnapshot> {
+    let (records, truncated) = querySocketRows(
+        family,
+        socketProtocol::tcp,
+        ExtensionFlags::INFO,
+        deadline,
+        limit,
+        decodeInfoDatagram,
+    )?;
+    Ok(crate::system::tcp::tcpConnectionSnapshot {
+        provider: "linuxInetDiagTcpInfo",
+        family,
+        records,
+        truncated,
+    })
+}
+
 #[cfg(test)]
 mod checks {
     use super::*;
@@ -451,75 +522,4 @@ mod checks {
         assert_eq!(record.localEndpoint.scopeId, None);
         assert_eq!(state(255), tcpState::unknown);
     }
-}
-
-#[cfg(feature = "tcpConnections")]
-fn translateInfo(
-    response: InetResponse,
-    query: &dumpQuery,
-) -> io::Result<crate::system::tcp::tcpConnectionRecord> {
-    use netlink_packet_core::Nla;
-    let mut info = None;
-    for attribute in &response.nlas {
-        if attribute.kind() != INET_DIAG_INFO {
-            continue;
-        }
-        if info.is_some() {
-            return Err(invalid("Duplicate native TCP info attribute"));
-        }
-        let length = attribute.value_len();
-        if length > 4096 {
-            return Err(invalid("Native TCP info attribute exceeds bound"));
-        }
-        let mut bytes = vec![0; length];
-        attribute.emit_value(&mut bytes);
-        info = Some(super::tcp::decode(&bytes)?);
-    }
-    Ok(crate::system::tcp::tcpConnectionRecord {
-        socket: translate(response, query)?,
-        info,
-    })
-}
-#[cfg(feature = "tcpConnections")]
-fn decodeInfoDatagram(
-    data: &[u8],
-    query: &dumpQuery,
-    records: &mut Vec<crate::system::tcp::tcpConnectionRecord>,
-    limit: usize,
-) -> io::Result<dumpProgress> {
-    decodeFrames(
-        data,
-        &dumpIdentity {
-            sequence: query.sequence,
-            port: query.port,
-            deadline: query.deadline,
-        },
-        records,
-        limit,
-        |message| match message {
-            SockDiagMessage::InetResponse(response) => translateInfo(*response, query),
-            _ => Err(invalid("Unexpected TCP connection dump payload")),
-        },
-    )
-}
-#[cfg(feature = "tcpConnections")]
-pub(crate) fn listTcpConnections(
-    family: addressFamily,
-    deadline: Instant,
-    limit: usize,
-) -> io::Result<crate::system::tcp::tcpConnectionSnapshot> {
-    let (records, truncated) = querySocketRows(
-        family,
-        socketProtocol::tcp,
-        ExtensionFlags::INFO,
-        deadline,
-        limit,
-        decodeInfoDatagram,
-    )?;
-    Ok(crate::system::tcp::tcpConnectionSnapshot {
-        provider: "linuxInetDiagTcpInfo",
-        family,
-        records,
-        truncated,
-    })
 }

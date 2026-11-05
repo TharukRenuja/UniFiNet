@@ -68,7 +68,7 @@ fn exactHostKeyBeforeAuthenticationAndAgentForwardingDenied() {
             let result = connectSsh(address, trustedKey, Duration::from_secs(2)).await;
             assert_eq!(count.load(Ordering::SeqCst), 0);
             if trusted {
-                let mut connection = result.ok().expect("Trusted key rejected");
+                let mut connection = result.expect("Trusted key rejected");
                 assert!(
                     connection
                         .handle

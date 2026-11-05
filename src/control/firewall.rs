@@ -163,7 +163,10 @@ mod checks {
                 port: 65535,
                 protocol: socketProtocol::udp,
             };
-            assert_eq!(validateSubnetBlocks(&[rule.clone()]).is_ok(), valid);
+            assert_eq!(
+                validateSubnetBlocks(std::slice::from_ref(&rule)).is_ok(),
+                valid
+            );
             if valid {
                 let mut invalid = rule.clone();
                 invalid.port = 0;
@@ -189,7 +192,7 @@ mod checks {
             protocol: socketProtocol::tcp,
         };
         validateEndpointBlocks(&[]).unwrap();
-        validateEndpointBlocks(&[rule.clone()]).unwrap();
+        validateEndpointBlocks(std::slice::from_ref(&rule)).unwrap();
         let mut invalid = rule.clone();
         invalid.port = 0;
         assert!(validateEndpointBlocks(&[invalid]).is_err());
@@ -260,7 +263,7 @@ mod quotaChecks {
             },
             budgetBytes: 1,
         };
-        validateEndpointQuotas(&[row.clone()]).unwrap();
+        validateEndpointQuotas(std::slice::from_ref(&row)).unwrap();
         assert!(validateEndpointQuotas(&[row.clone(), row.clone()]).is_err());
         for budget in [0, u64::MAX] {
             assert!(
@@ -385,9 +388,17 @@ impl endpointBlocker {
     /// Native failure closes the transient scope (fail open). listQuotas rejects lease mode.
     pub fn replaceLease(&mut self, lease: &super::quotaLedger::quotaLease) -> io::Result<()> {
         #[cfg(target_os = "linux")]
-        { self.native.replaceLease(lease) }
+        {
+            self.native.replaceLease(lease)
+        }
         #[cfg(not(target_os = "linux"))]
-        { let _ = lease; Err(io::Error::new(io::ErrorKind::Unsupported, "Native reservation lease installation unavailable")) }
+        {
+            let _ = lease;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Native reservation lease installation unavailable",
+            ))
+        }
     }
 }
 
