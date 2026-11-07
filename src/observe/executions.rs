@@ -1,6 +1,16 @@
 //! Explicit successful-exec observations; sampled generations are not continuous enforcement.
 #![allow(non_snake_case, non_camel_case_types)]
-use std::{fmt, fs::File, io, sync::Arc, time::Instant};
+use std::{
+    fmt,
+    fs::File,
+    io,
+    sync::{Arc, atomic::AtomicBool},
+    time::Instant,
+};
+
+#[path = "execution-guard.rs"]
+mod guard;
+pub use guard::executionGuard;
 
 /// Initial PID-namespace identity and group-leader start_boottime nanoseconds.
 /// This start basis cannot be equated with procfs start ticks or executable-file identity.
@@ -31,7 +41,7 @@ pub struct executionSnapshot {
     pub truncated: bool,
     pub queryStartedAt: Instant,
     pub queryFinishedAt: Instant,
-    epoch: Arc<()>,
+    epoch: Arc<AtomicBool>,
 }
 impl executionSnapshot {
     /// Process-local acquisition identity only; neither serialization nor a durable authority.
@@ -42,7 +52,7 @@ impl executionSnapshot {
 
 pub struct executionObservation {
     #[cfg(target_os = "linux")]
-    epoch: Arc<()>,
+    epoch: Arc<AtomicBool>,
     #[cfg(target_os = "linux")]
     native: crate::platform::linux::executions::session,
 }
@@ -55,7 +65,7 @@ pub fn openExecutionObservation(scope: &File) -> io::Result<executionObservation
     #[cfg(target_os = "linux")]
     {
         Ok(executionObservation {
-            epoch: Arc::new(()),
+            epoch: Arc::new(AtomicBool::new(true)),
             native: crate::platform::linux::executions::open(scope)?,
         })
     }
@@ -98,11 +108,19 @@ impl executionObservation {
     /// Detaches the owned link and closes maps. This supplies no final snapshot/quiescence proof.
     pub fn close(self) {}
 }
+impl Drop for executionObservation {
+    fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.epoch
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
 
 #[cfg(test)]
 mod checks {
     use super::*;
-    fn snapshot(epoch: Arc<()>) -> executionSnapshot {
+    use std::sync::atomic::Ordering;
+    fn snapshot(epoch: Arc<AtomicBool>) -> executionSnapshot {
         executionSnapshot {
             records: vec![],
             faults: executionFaults {
@@ -118,9 +136,9 @@ mod checks {
     }
     #[test]
     fn acquisitionIdentityDoesNotSurviveReopenAndDebugIsPrivate() {
-        let first = snapshot(Arc::new(()));
+        let first = snapshot(Arc::new(AtomicBool::new(true)));
         assert!(first.sameSession(&first.clone()));
-        assert!(!first.sameSession(&snapshot(Arc::new(()))));
+        assert!(!first.sameSession(&snapshot(Arc::new(AtomicBool::new(true)))));
         let sample = executionSample {
             processId: 987654,
             processStartedNs: 123456789,
@@ -129,6 +147,236 @@ mod checks {
         let text = format!("{sample:?}");
         for private in ["987654", "123456789", "17"] {
             assert!(!text.contains(private));
+        }
+    }
+
+    fn later(first: &executionSnapshot, count: u64) -> executionSnapshot {
+        let mut result = first.clone();
+        result.records = vec![executionSample {
+            processId: 123,
+            processStartedNs: 456,
+            executions: count,
+        }];
+        result.queryStartedAt = first.queryFinishedAt + std::time::Duration::from_secs(1);
+        result.queryFinishedAt = result.queryStartedAt + std::time::Duration::from_millis(1);
+        result
+    }
+    fn baseline() -> executionSnapshot {
+        later(&snapshot(Arc::new(AtomicBool::new(true))), 1)
+    }
+
+    #[test]
+    fn repeatedExecChangesEvenWhenFileIdentityCouldStayEqualAndRetirementIsPermanent() {
+        let first = baseline();
+        for count in [2, 3, u64::MAX] {
+            let mut guard = first.guard(123, 456).unwrap();
+            let unchanged = later(&first, 1);
+            assert!(!guard.retireIfChanged(Ok(&unchanged)).unwrap());
+            assert!(
+                guard
+                    .retireIfChanged(Ok(&later(&unchanged, count)))
+                    .unwrap()
+            );
+            assert!(guard.isRetired());
+            assert!(guard.retireIfChanged(Ok(&later(&unchanged, 1))).unwrap());
+        }
+        let mut high = first.clone();
+        high.records[0].executions = 3;
+        let mut guard = high.guard(123, 456).unwrap();
+        assert!(guard.retireIfChanged(Ok(&later(&high, 1))).unwrap());
+    }
+    #[test]
+    fn missingLossReopenAndReorderedQueriesPermanentlyInvalidate() {
+        let first = baseline();
+        let mut invalid = Vec::new();
+        let mut changed = later(&first, 1);
+        changed.records.clear();
+        invalid.push(changed);
+        let mut changed = later(&first, 1);
+        changed.records[0].processStartedNs += 1;
+        invalid.push(changed);
+        let mut changed = later(&first, 1);
+        changed.truncated = true;
+        invalid.push(changed);
+        let mut changed = later(&first, 1);
+        changed.faults.scopeCheckFailed = true;
+        invalid.push(changed);
+        let mut changed = later(&first, 1);
+        changed.faults.identityReadFailed = true;
+        invalid.push(changed);
+        let mut changed = later(&first, 1);
+        changed.faults.updateFailed = true;
+        invalid.push(changed);
+        let mut changed = later(&first, 1);
+        changed.epoch = Arc::new(AtomicBool::new(true));
+        invalid.push(changed);
+        let mut changed = later(&first, 1);
+        changed.records.push(changed.records[0].clone());
+        invalid.push(changed);
+        invalid.push(later(&first, 0));
+        let mut changed = later(&first, 0);
+        changed.queryFinishedAt = first.queryStartedAt;
+        invalid.push(changed);
+        invalid.push(first.clone());
+        for changed in invalid {
+            let mut guard = first.guard(123, 456).unwrap();
+            assert!(guard.retireIfChanged(Ok(&changed)).is_err());
+            assert!(guard.isRetired());
+            assert!(guard.retireIfChanged(Ok(&later(&first, 1))).unwrap());
+        }
+        let mut guard = first.guard(123, 456).unwrap();
+        let error = guard
+            .retireIfChanged(Err(io::Error::from_raw_os_error(5)))
+            .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(5));
+        assert!(guard.isRetired());
+        assert!(first.guard(0, 456).is_err());
+        assert!(first.guard(123, 0).is_err());
+        assert!(
+            snapshot(Arc::new(AtomicBool::new(true)))
+                .guard(123, 456)
+                .is_err()
+        );
+        let mut guard = first.guard(123, 456).unwrap();
+        first.epoch.store(false, Ordering::Release);
+        assert!(guard.isRetired());
+        assert!(guard.retireIfChanged(Ok(&later(&first, 1))).is_err());
+        assert!(guard.isRetired());
+        assert!(first.guard(123, 456).is_err());
+    }
+
+    #[cfg(feature = "hostPolicy")]
+    #[test]
+    fn retirementWithdrawsRequestsAndMemoryBeforeNativeAttemptAndRetainsBothErrors() {
+        use crate::control::{
+            executions::retireExecutionPolicy,
+            flows::{
+                flowPolicy, flowPolicyState, flowPolicyUpdate, policyRequest, policyRequestSession,
+            },
+        };
+        let first = baseline();
+        let mut current = flowPolicyState::default();
+        current
+            .publish(flowPolicy::new(u64::MAX, &[]).unwrap())
+            .unwrap();
+        let mut session = policyRequestSession::new([7; 32], b"native", b"scope").unwrap();
+        let request = session
+            .admit(
+                &policyRequest::new([7; 32], 1, flowPolicyUpdate::revoke { revision: u64::MAX })
+                    .unwrap()
+                    .encode()
+                    .unwrap(),
+            )
+            .unwrap();
+        let revoke = session.revocationHandle();
+        let mut guard = first.guard(123, 456).unwrap();
+        let result = retireExecutionPolicy(
+            &mut guard,
+            Ok(&later(&first, 1)),
+            &revoke,
+            &mut current,
+            || panic!("unchanged observation must not retire"),
+        );
+        assert!(!result.unwrap());
+        assert!(current.snapshot().is_some());
+        assert!(session.check(&request, b"native").is_ok());
+        let result = retireExecutionPolicy(
+            &mut guard,
+            Err(io::Error::from_raw_os_error(5)),
+            &revoke,
+            &mut current,
+            || {
+                assert!(session.check(&request, b"native").is_err());
+                Err(io::Error::from_raw_os_error(13))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(result.observationError.unwrap().raw_os_error(), Some(5));
+        assert_eq!(result.retirementError.unwrap().raw_os_error(), Some(13));
+        assert!(current.snapshot().is_none());
+        assert_eq!(current.revision(), u64::MAX);
+        assert!(guard.isRetired());
+        assert!(
+            retireExecutionPolicy(
+                &mut guard,
+                Ok(&later(&first, 1)),
+                &revoke,
+                &mut current,
+                || Ok(())
+            )
+            .unwrap()
+        );
+    }
+    #[cfg(feature = "hostPolicy")]
+    #[test]
+    fn callbackPanicCannotLeaveOldPublicationOrRequestGateLive() {
+        use crate::control::{
+            executions::retireExecutionPolicy,
+            flows::{
+                flowPolicy, flowPolicyState, flowPolicyUpdate, policyRequest, policyRequestSession,
+            },
+        };
+        let first = baseline();
+        let mut current = flowPolicyState::default();
+        current.publish(flowPolicy::new(9, &[]).unwrap()).unwrap();
+        let mut session = policyRequestSession::new([7; 32], b"native", b"scope").unwrap();
+        let request = session
+            .admit(
+                &policyRequest::new([7; 32], 1, flowPolicyUpdate::revoke { revision: 10 })
+                    .unwrap()
+                    .encode()
+                    .unwrap(),
+            )
+            .unwrap();
+        let revoke = session.revocationHandle();
+        let mut guard = first.guard(123, 456).unwrap();
+        let changed = later(&first, 2);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = retireExecutionPolicy(&mut guard, Ok(&changed), &revoke, &mut current, || {
+                panic!("fixture native callback")
+            });
+        }));
+        assert!(result.is_err());
+        assert!(current.snapshot().is_none());
+        assert_eq!(current.revision(), 9);
+        assert!(session.check(&request, b"native").is_err());
+        assert!(guard.isRetired());
+    }
+    #[cfg(feature = "hostPolicy")]
+    #[test]
+    fn acknowledgedRetirementKeepsBootstrapAndPublishedWatermarks() {
+        use crate::control::{
+            executions::retireExecutionPolicy,
+            flows::{flowPolicy, flowPolicyState, policyRequestSession},
+        };
+        for revision in [0, 7, u64::MAX] {
+            let first = baseline();
+            let mut guard = first.guard(123, 456).unwrap();
+            let mut current = flowPolicyState::default();
+            if revision != 0 {
+                current
+                    .publish(flowPolicy::new(revision, &[]).unwrap())
+                    .unwrap();
+            }
+            let session = policyRequestSession::new([7; 32], b"native", b"scope").unwrap();
+            let calls = std::cell::Cell::new(0);
+            assert!(
+                retireExecutionPolicy(
+                    &mut guard,
+                    Ok(&later(&first, 2)),
+                    &session.revocationHandle(),
+                    &mut current,
+                    || {
+                        calls.set(calls.get() + 1);
+                        Ok(())
+                    }
+                )
+                .unwrap()
+            );
+            assert_eq!(calls.get(), 1);
+            assert_eq!(current.revision(), revision);
+            assert!(current.snapshot().is_none());
+            assert!(guard.isRetired());
         }
     }
 }

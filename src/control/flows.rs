@@ -133,6 +133,10 @@ pub struct flowPolicyState {
     policy: Option<flowPolicy>,
 }
 impl flowPolicyState {
+    #[cfg(all(feature = "hostPolicy", feature = "trafficObserve"))]
+    pub(super) fn withdraw(&mut self) {
+        self.policy = None;
+    }
     /// Latest publication/revocation watermark, including when no policy is available.
     pub fn revision(&self) -> u64 {
         self.revision

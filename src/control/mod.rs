@@ -7,6 +7,8 @@
     all(feature = "dnsControl", not(target_os = "macos"))
 ))]
 use std::{io, time::Instant};
+#[cfg(all(feature = "hostPolicy", feature = "trafficObserve"))]
+pub mod executions;
 #[cfg(feature = "firewall")]
 pub mod firewall;
 #[cfg(feature = "interfaceControl")]
