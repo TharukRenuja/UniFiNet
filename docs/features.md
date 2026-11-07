@@ -4,6 +4,8 @@ Unifinet supplies networking primitives. Applications choose and own service exe
 
 See the [base SDK contract](base.md) for compatibility decisions and verification boundaries.
 
+`trafficObserve` also provides a separately opened Linux [successful-exec source](executions.md), with cgroup-subtree scope and explicit diagnostic/session limits. It does not automatically enable executable-bound policy. `inspectionOperation::executionObservation` reports its compiled support.
+
 ## Host policy integration
 
 Enable `hostPolicy` to use `policyApproval`, `policyTicket`, `policyRequest`, `policyRequestSession`, and `policyRequestRevocation`. Existing import paths under `control::flows` are preserved. This feature enables `firewall`, but enabling `firewall` does not enable the host request protocol.

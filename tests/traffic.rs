@@ -27,6 +27,8 @@ fn publicObserverRejectsNonCgroupBeforeLoading() {
             unifinet::observe::traffic::observationScope::linuxCgroup(&file),
         );
         assert!(matches!(stream, Err(error) if error.kind() == std::io::ErrorKind::InvalidInput));
+        let result = unifinet::observe::executions::openExecutionObservation(&file);
+        assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::InvalidInput));
         let result = unifinet::observe::traffic::openObservation(&file);
         assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::InvalidInput));
     }
@@ -35,6 +37,11 @@ fn publicObserverRejectsNonCgroupBeforeLoading() {
 #[test]
 fn nativeCounterHelperRejectsMissingSocketAndReportsMapFailure() {
     checkNativeHelper("counters");
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn nativeExecHelperRetainsRepeatCountsAndStickyFailures() {
+    checkNativeHelper("executions");
 }
 #[cfg(target_os = "linux")]
 #[test]
@@ -82,6 +89,8 @@ fn checkNativeHelper(source: &str) {
 #[test]
 fn unsupportedNativeCollectionIsExplicit() {
     let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+    let result = unifinet::observe::executions::openExecutionObservation(&file);
+    assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::Unsupported));
     let result = unifinet::observe::traffic::openObservation(&file);
     assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::Unsupported));
     let stream = unifinet::observe::traffic::openObservationStream(

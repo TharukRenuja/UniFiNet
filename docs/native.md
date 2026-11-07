@@ -4,6 +4,8 @@ Run from the standalone unifinet checkout. Python 3.11+ (3.13 matches CI), the R
 
 For a single-command machine check with a summary report, see [Check a machine](check.md). The same entry point supports --suite --run on Windows, macOS and Linux.
 
+The separate [successful-exec source](executions.md) has an ordinary schema/parser/native-helper gate: `cargo test --locked --features trafficObserve --lib --test traffic`. It needs Linux BPF build prerequisites, but these ordinary fixtures do not load/attach BPF, migrate tasks or change cgroups. Privileged traffic fixtures stay ignored. This does not qualify the new exec source's verifier acceptance, live counts or detach/crash cleanup; the existing traffic collector proof does not test that separate asset.
+
 Named groups also remain available:
 
 ```sh

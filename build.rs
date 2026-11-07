@@ -10,13 +10,21 @@ fn main() {
     println!("cargo:rerun-if-changed=native/linux/observe.bpf.c");
     println!("cargo:rerun-if-changed=native/linux/counters.h");
     println!("cargo:rerun-if-changed=native/linux/ipv6.h");
+    println!("cargo:rerun-if-changed=native/linux/executions.bpf.c");
+    println!("cargo:rerun-if-changed=native/linux/executions.h");
     if std::env::var_os("CARGO_FEATURE_TRAFFICOBSERVE").is_none()
         || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
     {
         return;
     }
-    let output =
-        std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("observe.bpf.o");
+    for name in ["observe", "executions"] {
+        compileBpf(name);
+    }
+}
+
+fn compileBpf(name: &str) {
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap())
+        .join(format!("{name}.bpf.o"));
     let target = if std::env::var("CARGO_CFG_TARGET_ENDIAN").as_deref() == Ok("little") {
         "bpfel"
     } else {
@@ -32,23 +40,16 @@ fn main() {
     }
     let status = compiler
         .args([
-            "-O2",
-            "-g",
-            "-target",
-            target,
-            "-mcpu=v3",
-            "-Wall",
-            "-Werror",
-            "-c",
-            "native/linux/observe.bpf.c",
-            "-o",
+            "-O2", "-g", "-target", target, "-mcpu=v3", "-Wall", "-Werror", "-c",
         ])
+        .arg(format!("native/linux/{name}.bpf.c"))
+        .arg("-o")
         .arg(output)
         .status()
         .expect("trafficObserve requires clang with a BPF backend and libbpf headers");
     assert!(
         status.success(),
-        "trafficObserve kernel asset compilation failed"
+        "trafficObserve {name} kernel asset compilation failed"
     );
 }
 

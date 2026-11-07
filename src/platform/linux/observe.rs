@@ -14,7 +14,7 @@ use std::{
 };
 #[allow(non_upper_case_globals)]
 const asset: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/observe.bpf.o"));
-fn nativeError(error: libbpf_rs::Error) -> io::Error {
+pub(super) fn nativeError(error: libbpf_rs::Error) -> io::Error {
     use libbpf_rs::ErrorKind;
     let kind = match error.kind() {
         ErrorKind::NotFound => io::ErrorKind::NotFound,
@@ -43,7 +43,7 @@ pub(crate) struct session {
     tracingLinks: Vec<Link>,
     object: Object,
 }
-fn validateScope(scope: &File) -> io::Result<()> {
+pub(super) fn validateScope(scope: &File) -> io::Result<()> {
     let mut status: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(scope.as_raw_fd(), &mut status) } != 0 {
         return Err(io::Error::last_os_error());
@@ -352,7 +352,7 @@ fn flow(
 }
 
 #[allow(non_upper_case_globals)]
-fn nextKey<const keySize: usize>(
+pub(super) fn nextKey<const keySize: usize>(
     fd: i32,
     previous: Option<&[u8; keySize]>,
 ) -> io::Result<Option<[u8; keySize]>> {
