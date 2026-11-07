@@ -567,11 +567,15 @@ mod personalChecks {
             super::macosPersonalVpnAction::start,
             super::macosPersonalVpnAction::stop,
         ] {
-            let result = super::requestMacosPersonalVpnChange(action, |_| panic!("unexpected control"));
+            let result =
+                super::requestMacosPersonalVpnChange(action, |_| panic!("unexpected control"));
             assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Unsupported);
         }
         let value = super::macosPersonalVpnStatus {
-            configured: false, enabled: false, onDemandEnabled: false, nativeStatus: 12345,
+            configured: false,
+            enabled: false,
+            onDemandEnabled: false,
+            nativeStatus: 12345,
         };
         assert_eq!(value.nativeStatus, 12345);
     }

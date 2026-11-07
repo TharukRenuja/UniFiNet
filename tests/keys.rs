@@ -52,7 +52,7 @@ fn unsupportedHasNoPortablePlaintextFallback() {
 #[cfg(target_os = "windows")]
 #[ignore = "Uses current-user native DPAPI profile protection; run explicitly on Windows"]
 fn currentUserRoundTripAndBinding() {
-    use aes_gcm::{aead::Generate, Aes256Gcm, Key};
+    use aes_gcm::{Aes256Gcm, Key, aead::Generate};
     let generated = Key::<Aes256Gcm>::try_generate().unwrap();
     let key: [u8; 32] = generated.as_slice().try_into().unwrap();
     let blob = protectPolicyKey(&key, b"localFixture").unwrap();

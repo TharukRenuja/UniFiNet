@@ -62,21 +62,21 @@ pub(crate) mod changes;
 #[path = "address-changes.rs"]
 pub(crate) mod addressChanges;
 
-#[cfg(feature="dnsControl")]
-#[path="dns-changes.rs"]
+#[cfg(feature = "dnsControl")]
+#[path = "dns-changes.rs"]
 pub(crate) mod dnsChanges;
 
-#[cfg(feature="vpnInfo")]
+#[cfg(feature = "vpnInfo")]
 pub(crate) mod vpn;
 
-#[cfg(feature="linkInfo")]
+#[cfg(feature = "linkInfo")]
 pub(crate) mod kinds;
 
-#[cfg(feature="tunnel")]
-pub(crate) mod tunnels;
-#[cfg(feature="tunnel")]
-#[path="tunnel-model.rs"]
+#[cfg(feature = "tunnel")]
+#[path = "tunnel-model.rs"]
 mod tunnelModel;
+#[cfg(feature = "tunnel")]
+pub(crate) mod tunnels;
 
 #[cfg(feature = "processInfo")]
 #[path = "process-list.rs"]

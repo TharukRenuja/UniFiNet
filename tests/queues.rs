@@ -84,7 +84,13 @@ fn isolatedPriorityQueue() {
         .as_ref()
         .unwrap();
     assert!(settings.targetMicros.unwrap().abs_diff(fair.targetMicros) <= 1);
-    assert!(settings.intervalMicros.unwrap().abs_diff(fair.intervalMicros) <= 1);
+    assert!(
+        settings
+            .intervalMicros
+            .unwrap()
+            .abs_diff(fair.intervalMicros)
+            <= 1
+    );
     assert_eq!(settings.packetLimit, Some(fair.packetLimit));
     assert_eq!(settings.memoryLimitBytes, Some(fair.memoryLimitBytes));
     assert_eq!(settings.ecn, Some(true));

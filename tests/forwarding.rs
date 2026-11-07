@@ -246,7 +246,10 @@ fn isolatedForwarding() {
             assert_eq!(&bytes[transport..], &frame[transport..]);
             if !ipv6 {
                 let header = etherparse::Ipv4HeaderSlice::from_slice(&bytes[14..]).unwrap();
-                assert_eq!(header.header_checksum(), header.to_header().calc_header_checksum());
+                assert_eq!(
+                    header.header_checksum(),
+                    header.to_header().calc_header_checksum()
+                );
             }
             found = true;
             break;

@@ -263,7 +263,11 @@ fn quotaReplacement(table: &str, rules: &[crate::control::firewall::endpointQuot
     batch
 }
 fn leaseReplacement(table: &str, lease: &crate::control::quotaLedger::quotaLease) -> Value {
-    let selectors = lease.rows().iter().map(|row| subnetBlock::from(row.endpoint())).collect::<Vec<_>>();
+    let selectors = lease
+        .rows()
+        .iter()
+        .map(|row| subnetBlock::from(row.endpoint()))
+        .collect::<Vec<_>>();
     let mut batch = replacement(table, &selectors);
     for (index, row) in lease.rows().iter().enumerate() {
         if row.allowanceBytes() != 0 {
@@ -534,7 +538,10 @@ impl nativeBlocker {
         }
         result
     }
-    pub(crate) fn replaceLease(&mut self, lease: &crate::control::quotaLedger::quotaLease) -> io::Result<()> {
+    pub(crate) fn replaceLease(
+        &mut self,
+        lease: &crate::control::quotaLedger::quotaLease,
+    ) -> io::Result<()> {
         self.replaceBatch(leaseReplacement(&self.table, lease))?;
         self.quotas.clear();
         self.quotaMode = false;
@@ -883,19 +890,32 @@ mod quotaChecks {
     use super::*;
     #[test]
     fn zeroLeaseSelectorsRemainUnconditionalDrops() {
-        use crate::control::{firewall::{endpointBlock,endpointQuota}, quotaLedger::quotaLedger};
-        let rows = [77,78].map(|port| endpointQuota { endpoint: endpointBlock { address: "::1".parse().unwrap(), port, protocol: socketProtocol::udp }, budgetBytes: 100 });
-        let (_, lease) = quotaLedger::new([1;16],1,&rows).unwrap().reserve(0,20).unwrap();
+        use crate::control::{
+            firewall::{endpointBlock, endpointQuota},
+            quotaLedger::quotaLedger,
+        };
+        let rows = [77, 78].map(|port| endpointQuota {
+            endpoint: endpointBlock {
+                address: "::1".parse().unwrap(),
+                port,
+                protocol: socketProtocol::udp,
+            },
+            budgetBytes: 100,
+        });
+        let (_, lease) = quotaLedger::new([1; 16], 1, &rows)
+            .unwrap()
+            .reserve(0, 20)
+            .unwrap();
         let batch = leaseReplacement("test", &lease);
         let commands = batch["nftables"].as_array().unwrap();
-        assert_eq!(commands.len(),3);
+        assert_eq!(commands.len(), 3);
         let positive = &commands[1]["add"]["rule"]["expr"];
-        assert_eq!(positive[3]["quota"]["val"],20);
-        assert_eq!(positive[4],json!({"drop":null}));
+        assert_eq!(positive[3]["quota"]["val"], 20);
+        assert_eq!(positive[4], json!({"drop":null}));
         let zero = commands[2]["add"]["rule"]["expr"].as_array().unwrap();
-        assert_eq!(zero.len(),4);
-        assert_eq!(zero[2]["match"]["right"],78);
-        assert_eq!(zero[3],json!({"drop":null}));
+        assert_eq!(zero.len(), 4);
+        assert_eq!(zero[2]["match"]["right"], 78);
+        assert_eq!(zero[3], json!({"drop":null}));
     }
     #[test]
     fn quotaBeforeDrop() {

@@ -3,14 +3,14 @@
 use super::netlink::{decodeFrames, dumpIdentity, dumpProgress, receive};
 use crate::system::{links::interfaceKind, timeout::remaining};
 use netlink_packet_core::{
-    Emitable, NetlinkDeserializable, NetlinkHeader, NetlinkMessage, NetlinkPayload, NlasIterator,
-    NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST,
+    Emitable, NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST, NetlinkDeserializable, NetlinkHeader,
+    NetlinkMessage, NetlinkPayload, NlasIterator,
 };
 use netlink_packet_route::{
-    link::{LinkHeader, LinkMessage},
     RouteNetlinkMessage,
+    link::{LinkHeader, LinkMessage},
 };
-use netlink_sys::{protocols::NETLINK_ROUTE, Socket, SocketAddr};
+use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_ROUTE};
 use std::{
     io,
     sync::atomic::{AtomicU32, Ordering},
@@ -175,25 +175,31 @@ mod checks {
             vec![255, 0],
             vec![65; 130],
         ] {
-            assert!(decode(vec![LinkAttribute::Other(DefaultNla::new(
-                18,
-                nla(1, &value)
-            ))])
-            .is_err());
+            assert!(
+                decode(vec![LinkAttribute::Other(DefaultNla::new(
+                    18,
+                    nla(1, &value)
+                ))])
+                .is_err()
+            );
         }
         let mut nested = nla(1, b"tun\0");
         nested.extend(nla(1, b"tap\0"));
         assert!(decode(vec![LinkAttribute::Other(DefaultNla::new(18, nested))]).is_err());
         let value = nla(1, b"tun\0");
-        assert!(decode(vec![
-            LinkAttribute::Other(DefaultNla::new(18, value.clone())),
-            LinkAttribute::Other(DefaultNla::new(18, value))
-        ])
-        .is_err());
-        assert!(decode(vec![LinkAttribute::Other(DefaultNla::new(
-            18,
-            vec![1, 0, 1, 0]
-        ))])
-        .is_err());
+        assert!(
+            decode(vec![
+                LinkAttribute::Other(DefaultNla::new(18, value.clone())),
+                LinkAttribute::Other(DefaultNla::new(18, value))
+            ])
+            .is_err()
+        );
+        assert!(
+            decode(vec![LinkAttribute::Other(DefaultNla::new(
+                18,
+                vec![1, 0, 1, 0]
+            ))])
+            .is_err()
+        );
     }
 }

@@ -167,9 +167,11 @@ mod checks {
                 matches!(macosFilterPolicyUpdate::decode(&bytes).unwrap(), macosFilterPolicyUpdate::revoke { revision: actual } if actual == revision)
             );
         }
-        assert!(macosFilterPolicyUpdate::revoke { revision: 0 }
-            .encode()
-            .is_err());
+        assert!(
+            macosFilterPolicyUpdate::revoke { revision: 0 }
+                .encode()
+                .is_err()
+        );
     }
     #[test]
     fn malformedOrPartialRecordsNeverBecomePolicy() {

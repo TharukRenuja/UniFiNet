@@ -1,6 +1,6 @@
-use std::{io, process::ExitCode, time::Duration};
 #[cfg(target_os = "macos")]
 use std::process::Command;
+use std::{io, process::ExitCode, time::Duration};
 use unifinet::system::{addressFamily, processes, routes, sockets};
 
 #[allow(non_snake_case)]
@@ -14,7 +14,9 @@ fn reportCheck(name: &str, result: io::Result<String>) -> bool {
             println!(
                 "check={name} status=failed errorKind={:?} nativeCode={}",
                 error.kind(),
-                error.raw_os_error().map_or_else(|| "none".to_owned(), |code| code.to_string())
+                error
+                    .raw_os_error()
+                    .map_or_else(|| "none".to_owned(), |code| code.to_string())
             );
             false
         }

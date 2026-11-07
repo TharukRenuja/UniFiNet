@@ -74,13 +74,13 @@ pub mod proxies;
 #[cfg(feature = "wifiInfo")]
 pub mod wifi;
 
-#[cfg(feature="vpnInfo")]
+#[cfg(feature = "vpnInfo")]
 pub mod vpn;
 
-#[cfg(feature="linkInfo")]
+#[cfg(feature = "linkInfo")]
 pub mod links;
 
-#[cfg(feature="queueInfo")]
+#[cfg(feature = "queueInfo")]
 pub mod queues;
 
 #[cfg(feature = "tcpInfo")]

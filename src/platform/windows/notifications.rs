@@ -2,7 +2,7 @@
 #![allow(non_snake_case, non_camel_case_types)]
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc::{sync_channel, Receiver, SyncSender},
+    mpsc::{Receiver, SyncSender, sync_channel},
 };
 use windows_sys::core::GUID;
 pub(super) struct notificationState<event> {

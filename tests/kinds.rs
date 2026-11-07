@@ -13,10 +13,11 @@ fn liveLinuxKindInventoryKeepsNativeScopeAndBounds() {
         assert!(row.interfaceIndex > 0 && indices.insert(row.interfaceIndex));
         assert!(row.nativeType <= u16::MAX as u32);
         assert_eq!(row.nativeTunnelType, None);
-        assert!(row
-            .nativeKind
-            .as_ref()
-            .is_none_or(|value| !value.is_empty() && value.len() <= 128));
+        assert!(
+            row.nativeKind
+                .as_ref()
+                .is_none_or(|value| !value.is_empty() && value.len() <= 128)
+        );
     }
     let limited = listInterfaceKinds(std::time::Duration::from_secs(3), 1).unwrap();
     assert!(limited.records.len() <= 1);

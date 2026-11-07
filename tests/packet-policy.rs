@@ -127,7 +127,9 @@ fn legacyGoldenRemainsExact() {
     assert_eq!(packetQuotaUpdate::decode(&golden).unwrap().encode(), golden);
     assert_eq!(
         packetQuotaUpdate::revoke(1).unwrap().encode(),
-        [85, 78, 70, 80, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+        [
+            85, 78, 70, 80, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1
+        ]
     );
 }
 

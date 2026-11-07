@@ -13,7 +13,10 @@ fn address(value: IpAddr) -> RouteAddress {
         IpAddr::V6(value) => RouteAddress::Inet6(value),
     }
 }
-pub(crate) fn message(route: &routeSpec, action: routeAction) -> io::Result<(RouteNetlinkMessage, u16)> {
+pub(crate) fn message(
+    route: &routeSpec,
+    action: routeAction,
+) -> io::Result<(RouteNetlinkMessage, u16)> {
     let routeChangeContext::linux {
         interfaceIndex,
         tableId,

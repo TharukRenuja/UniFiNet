@@ -281,6 +281,9 @@ mod divertModelChecks;
 #[path = "macos/personal.rs"]
 mod personalChecks;
 
-#[cfg(all(target_os = "macos", any(feature = "policyStore", feature = "localIpc")))]
+#[cfg(all(
+    target_os = "macos",
+    any(feature = "policyStore", feature = "localIpc")
+))]
 #[path = "macos-privacy.rs"]
 pub(crate) mod macosPrivacy;

@@ -78,7 +78,7 @@ fn wait(
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "CoreWLAN event channel closed",
-                ))
+                ));
             }
         };
         if state.lost() {
@@ -134,8 +134,8 @@ mod native {
     use super::super::{copyUnits, decodeName, interfaceCount, powerState};
     use super::*;
     use crate::{control::wifi::macosConnectionSnapshot, system::timeout::remaining};
-    use objc2::rc::{autoreleasepool, Retained};
-    use objc2::{define_class, msg_send, AnyThread, DefinedClass};
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::{AnyThread, DefinedClass, define_class, msg_send};
     use objc2_core_wlan::{CWEventDelegate, CWEventType, CWWiFiClient};
     use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString};
     define_class!(

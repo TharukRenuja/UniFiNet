@@ -172,7 +172,8 @@ pub fn recoverPolicyState(
         return Err(invalid());
     }
     if let (Some(left), Some(right)) = (&committed, &staged)
-        && left.revision() == right.revision() && left.encode()? != right.encode()?
+        && left.revision() == right.revision()
+        && left.encode()? != right.encode()?
     {
         return Err(invalid());
     }

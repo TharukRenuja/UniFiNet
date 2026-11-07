@@ -62,7 +62,7 @@ pub(crate) use policy::listRoutingRules;
 #[cfg(feature = "routeInfo")]
 mod nexthops;
 #[cfg(feature = "routeInfo")]
-pub(crate) use nexthops::{listNextHopObjects, listNextHopBuckets};
+pub(crate) use nexthops::{listNextHopBuckets, listNextHopObjects};
 
 #[cfg(feature = "gnomeProxy")]
 mod proxies;
@@ -94,35 +94,35 @@ pub(crate) mod addressChanges;
 #[path = "dns-changes.rs"]
 pub(crate) mod dnsChanges;
 
-#[cfg(feature="wifiControl")]
-#[path="wifi-changes.rs"]
+#[cfg(feature = "wifiControl")]
+#[path = "wifi-changes.rs"]
 pub(crate) mod wifiChanges;
 
-#[cfg(feature="wifiControl")]
-#[path="wifi-state.rs"]
-pub(crate) mod wifiState;
-#[cfg(feature="wifiControl")]
-#[path="wifi-events.rs"]
+#[cfg(feature = "wifiControl")]
+#[path = "wifi-events.rs"]
 mod wifiEvents;
+#[cfg(feature = "wifiControl")]
+#[path = "wifi-state.rs"]
+pub(crate) mod wifiState;
 
-#[cfg(feature="wifiControl")]
-#[path="wifi-observer.rs"]
+#[cfg(feature = "wifiControl")]
+#[path = "wifi-observer.rs"]
 pub(crate) mod wifiObserver;
 
-#[cfg(feature="vpnInfo")]
+#[cfg(feature = "vpnInfo")]
 pub(crate) mod vpn;
 
-#[cfg(feature="linkInfo")]
+#[cfg(feature = "linkInfo")]
 pub(crate) mod kinds;
 
 #[cfg(feature = "tunnel")]
 pub(crate) mod tunnels;
 
-#[cfg(feature="queueInfo")]
+#[cfg(feature = "queueInfo")]
 pub(crate) mod queues;
 
-#[cfg(feature="queueControl")]
-#[path="queue-changes.rs"]
+#[cfg(feature = "queueControl")]
+#[path = "queue-changes.rs"]
 pub(crate) mod queueChanges;
 
 #[cfg(feature = "processInfo")]

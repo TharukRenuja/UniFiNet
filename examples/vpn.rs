@@ -16,7 +16,11 @@ fn main() -> std::io::Result<()> {
         .iter()
         .filter(|connection| connection.nativeConnectionType == "wireguard")
         .count();
-    println!("NetworkManager records={} pluginRecords={pluginCount} wireguardRecords={wireguardCount} truncated={}",snapshot.connections.len(),snapshot.truncated);
+    println!(
+        "NetworkManager records={} pluginRecords={pluginCount} wireguardRecords={wireguardCount} truncated={}",
+        snapshot.connections.len(),
+        snapshot.truncated
+    );
     Ok(())
 }
 

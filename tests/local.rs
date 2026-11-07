@@ -13,11 +13,7 @@ fn runtime() -> tokio::runtime::Runtime {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use std::{
-        fs,
-        os::unix::fs::DirBuilderExt,
-        path::PathBuf,
-    };
+    use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
     use unifinet::protocols::local::UnixListener;
     #[allow(non_upper_case_globals)]
     static nextDirectory: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -41,7 +37,8 @@ mod unix {
             #[cfg(target_os = "linux")]
             {
                 use std::os::unix::ffi::OsStringExt;
-                self.0.join(std::ffi::OsString::from_vec(b"endpoint-\xff".to_vec()))
+                self.0
+                    .join(std::ffi::OsString::from_vec(b"endpoint-\xff".to_vec()))
             }
             #[cfg(not(target_os = "linux"))]
             self.0.join("endpoint")
@@ -52,7 +49,11 @@ mod unix {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
-    #[cfg(all(feature = "hostPolicy", feature = "framing", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "hostPolicy",
+        feature = "framing",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     #[test]
     fn nativeUidBoundPolicyFramesRejectReplay() {
         use std::os::unix::fs::MetadataExt;
@@ -62,7 +63,7 @@ mod unix {
             },
             protocols::{
                 framing::newFramedStream,
-                local::{acceptLocalUser, connectLocalUser, bindPrivateLocal},
+                local::{acceptLocalUser, bindPrivateLocal, connectLocalUser},
             },
         };
         runtime().block_on(async {
@@ -145,7 +146,10 @@ mod unix {
             assert_eq!(&bytes, b"x");
             assert!(bindPrivateLocal(&path).is_err());
             drop(listener);
-            assert!(path.exists(), "Drop does not unlink a potentially shared pathname");
+            assert!(
+                path.exists(),
+                "Drop does not unlink a potentially shared pathname"
+            );
             assert!(bindPrivateLocal(&path).is_err());
             fs::remove_file(&path).unwrap();
             fs::write(&path, b"foreign entry").unwrap();
@@ -430,7 +434,10 @@ mod unix {
             #[cfg(not(target_os = "macos"))]
             assert_eq!(inspectLocalPeer(&peer).unwrap(), beforeExit);
             #[cfg(target_os = "macos")]
-            assert_eq!(inspectLocalPeer(&peer).unwrap_err().raw_os_error(), Some(libc::ENOTCONN));
+            assert_eq!(
+                inspectLocalPeer(&peer).unwrap_err().raw_os_error(),
+                Some(libc::ENOTCONN)
+            );
             assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
         });
     }

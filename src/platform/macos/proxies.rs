@@ -6,9 +6,9 @@ use crate::system::{
     proxies::{macosProxyServer, macosProxySettings, nativeProxyConfiguration, proxyProviderError},
     timeout::remaining,
 };
-use std::{io, time::Instant};
 #[cfg(feature = "proxyResolve")]
 use std::{ffi::c_void, ptr};
+use std::{io, time::Instant};
 #[cfg(feature = "proxyResolve")]
 use system_configuration::core_foundation::{base::kCFAllocatorDefault, url::CFURL};
 use system_configuration::{

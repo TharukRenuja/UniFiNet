@@ -4,7 +4,7 @@ use std::{io, ptr};
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::Cryptography::{
-        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     },
 };
 use zeroize::{Zeroize, Zeroizing};

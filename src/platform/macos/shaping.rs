@@ -182,9 +182,11 @@ mod checks {
                 "60000"
             ]
         );
-        assert!(!arguments
-            .iter()
-            .any(|value| ["flush", "enable", "disable", "pfctl"].contains(&value.as_str())));
+        assert!(
+            !arguments
+                .iter()
+                .any(|value| ["flush", "enable", "disable", "pfctl"].contains(&value.as_str()))
+        );
     }
     #[test]
     fn childFailuresAndDeadlineExposePossibleMutationAndReap() {

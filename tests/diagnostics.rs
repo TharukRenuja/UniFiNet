@@ -10,7 +10,6 @@ fn assertRefusalOrDeadline(error: &io::Error, elapsed: Duration) {
     }
 }
 
-
 #[test]
 fn handshakeSendsNoApplicationData() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

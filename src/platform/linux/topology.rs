@@ -134,7 +134,8 @@ fn decode(data: &[u8], batch: &mut topologyBatch, limit: usize) {
             }
         };
         if let Some((domain, fixed)) = event {
-            if length < 16 + fixed || !validAttributes(&frame[16 + fixed..length])
+            if length < 16 + fixed
+                || !validAttributes(&frame[16 + fixed..length])
                 || batch.changes.len() == limit
             {
                 batch.resyncRequired = true;
@@ -180,7 +181,6 @@ fn validAttributes(mut bytes: &[u8]) -> bool {
     }
     true
 }
-
 
 impl std::os::fd::AsFd for nativeWatcher {
     fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {

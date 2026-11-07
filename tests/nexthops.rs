@@ -210,23 +210,48 @@ fn isolatedNativeObjectRoundtrip() {
     assert!(limited.truncated);
     #[cfg(feature = "topology")]
     {
-        use unifinet::system::topology::{topologyWatcher, topologyDomain, topologyChangeKind};
+        use unifinet::system::topology::{topologyChangeKind, topologyDomain, topologyWatcher};
         fn waitFor(watcher: &mut topologyWatcher, kind: topologyChangeKind) {
             let deadline = std::time::Instant::now() + Duration::from_secs(2);
             loop {
                 let batch = watcher.readChanges(256).unwrap();
                 assert!(!batch.resyncRequired);
-                if batch.changes.iter().any(|event| event.domain == topologyDomain::nextHop && event.kind == kind) { return; }
-                assert!(std::time::Instant::now() < deadline, "Missing next-hop notification");
+                if batch
+                    .changes
+                    .iter()
+                    .any(|event| event.domain == topologyDomain::nextHop && event.kind == kind)
+                {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Missing next-hop notification"
+                );
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
         waitFor(&mut watcher, topologyChangeKind::changed);
-        run(&["nexthop", "replace", "id", "200", "group", "100,2/102,7", "type", "mpath"]);
+        run(&[
+            "nexthop",
+            "replace",
+            "id",
+            "200",
+            "group",
+            "100,2/102,7",
+            "type",
+            "mpath",
+        ]);
         waitFor(&mut watcher, topologyChangeKind::changed);
         let changed = listNextHopObjects(Duration::from_secs(2), 16384).unwrap();
         let group = changed.records.iter().find(|row| row.id == 200).unwrap();
-        assert_eq!(group.members.iter().map(|member| (member.id, member.nativeWeightLow)).collect::<Vec<_>>(), vec![(100, 1), (102, 6)]);
+        assert_eq!(
+            group
+                .members
+                .iter()
+                .map(|member| (member.id, member.nativeWeightLow))
+                .collect::<Vec<_>>(),
+            vec![(100, 1), (102, 6)]
+        );
         run(&["nexthop", "del", "id", "101"]);
         waitFor(&mut watcher, topologyChangeKind::removed);
     }

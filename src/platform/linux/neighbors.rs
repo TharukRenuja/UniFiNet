@@ -301,9 +301,7 @@ mod checks {
                 .cacheAges
                 .is_none()
         );
-        message
-            .attributes
-            .push(NeighbourAttribute::CacheInfo(info));
+        message.attributes.push(NeighbourAttribute::CacheInfo(info));
         let ages = translate(message.clone(), addressFamily::ipv4)
             .unwrap()
             .cacheAges

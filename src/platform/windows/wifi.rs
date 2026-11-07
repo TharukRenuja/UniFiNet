@@ -77,10 +77,10 @@ mod native {
     use windows_sys::Win32::{
         Foundation::HANDLE,
         NetworkManagement::WiFi::{
-            dot11_BSS_type_any, wlan_intf_opcode_current_connection, wlan_intf_opcode_radio_state,
-            WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory, WlanGetNetworkBssList,
-            WlanOpenHandle, WlanQueryInterface, WLAN_BSS_LIST, WLAN_INTERFACE_INFO,
-            WLAN_INTERFACE_INFO_LIST, WLAN_PHY_RADIO_STATE, WLAN_RADIO_STATE,
+            WLAN_BSS_LIST, WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WLAN_PHY_RADIO_STATE,
+            WLAN_RADIO_STATE, WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory,
+            WlanGetNetworkBssList, WlanOpenHandle, WlanQueryInterface, dot11_BSS_type_any,
+            wlan_intf_opcode_current_connection, wlan_intf_opcode_radio_state,
         },
     };
     const _: () = {
@@ -771,10 +771,12 @@ mod checks {
         assert!(decodePhys(&65u32.to_le_bytes()).is_err());
         assert!(decodePhys(&vec![0; 1024 * 1024 + 1]).is_err());
         assert!(decodePhys(&buffer(&[(1, 1, 1), (1, 2, 2)])).is_err());
-        assert!(decodePhys(&buffer(
-            &(0..64).map(|index| (index, 1, 2)).collect::<Vec<_>>()
-        ))
-        .is_ok());
+        assert!(
+            decodePhys(&buffer(
+                &(0..64).map(|index| (index, 1, 2)).collect::<Vec<_>>()
+            ))
+            .is_ok()
+        );
         assert_eq!(interfaceCount(0).unwrap(), 0);
         assert_eq!(interfaceCount(1024).unwrap(), 1024);
         assert!(interfaceCount(1025).is_err());

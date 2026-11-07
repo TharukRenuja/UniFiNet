@@ -44,11 +44,12 @@ mod checks;
 
 use std::{ffi::c_void, sync::mpsc::Receiver};
 use windows_sys::{
-    core::GUID,
     Win32::NetworkManagement::WiFi::{
+        L2_NOTIFICATION_DATA, WLAN_NOTIFICATION_SOURCE_ACM,
         wlan_notification_acm_interface_removal, wlan_notification_acm_scan_complete,
-        wlan_notification_acm_scan_fail, L2_NOTIFICATION_DATA, WLAN_NOTIFICATION_SOURCE_ACM,
+        wlan_notification_acm_scan_fail,
     },
+    core::GUID,
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum notice {

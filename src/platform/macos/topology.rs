@@ -166,11 +166,7 @@ mod native {
                 message.msg_iov = &mut vector;
                 message.msg_iovlen = 1;
                 let count = unsafe {
-                    libc::recvmsg(
-                        self.socket.as_raw_fd(),
-                        &mut message,
-                        libc::MSG_DONTWAIT,
-                    )
+                    libc::recvmsg(self.socket.as_raw_fd(), &mut message, libc::MSG_DONTWAIT)
                 };
                 if count < 0 {
                     let error = io::Error::last_os_error();
@@ -209,7 +205,13 @@ mod checks {
             budgetExhausted: false,
         }
     }
-    fn message(kind: i32, headerBytes: usize, addrsBytes: usize, mask: i32, payload: &[u8]) -> Vec<u8> {
+    fn message(
+        kind: i32,
+        headerBytes: usize,
+        addrsBytes: usize,
+        mask: i32,
+        payload: &[u8],
+    ) -> Vec<u8> {
         let length = headerBytes + payload.len();
         let mut bytes = vec![0u8; length];
         bytes[..2].copy_from_slice(&(length as u16).to_ne_bytes());
@@ -230,23 +232,79 @@ mod checks {
     fn typedDomainInvalidations() {
         let payload = sockaddr(16, 2);
         for (kind, header, addrs, mask, domain, expected) in [
-            (RTM_ADD, rtHeaderBytes, rtAddrsBytes, 0x1, topologyDomain::route, topologyChangeKind::changed),
-            (RTM_DELETE, rtHeaderBytes, rtAddrsBytes, 0x1, topologyDomain::route, topologyChangeKind::removed),
-            (RTM_CHANGE, rtHeaderBytes, rtAddrsBytes, 0x1, topologyDomain::route, topologyChangeKind::changed),
-            (RTM_RESOLVE, rtHeaderBytes, rtAddrsBytes, 0x1, topologyDomain::route, topologyChangeKind::changed),
-            (RTM_NEWADDR, ifaHeaderBytes, ifAddrsBytes, 0x20, topologyDomain::address, topologyChangeKind::changed),
-            (RTM_DELADDR, ifaHeaderBytes, ifAddrsBytes, 0x20, topologyDomain::address, topologyChangeKind::removed),
-            (RTM_IFINFO, ifHeaderBytes, ifAddrsBytes, 0, topologyDomain::link, topologyChangeKind::changed),
-            (RTM_IFINFO2, if2HeaderBytes, ifAddrsBytes, 0, topologyDomain::link, topologyChangeKind::changed),
+            (
+                RTM_ADD,
+                rtHeaderBytes,
+                rtAddrsBytes,
+                0x1,
+                topologyDomain::route,
+                topologyChangeKind::changed,
+            ),
+            (
+                RTM_DELETE,
+                rtHeaderBytes,
+                rtAddrsBytes,
+                0x1,
+                topologyDomain::route,
+                topologyChangeKind::removed,
+            ),
+            (
+                RTM_CHANGE,
+                rtHeaderBytes,
+                rtAddrsBytes,
+                0x1,
+                topologyDomain::route,
+                topologyChangeKind::changed,
+            ),
+            (
+                RTM_RESOLVE,
+                rtHeaderBytes,
+                rtAddrsBytes,
+                0x1,
+                topologyDomain::route,
+                topologyChangeKind::changed,
+            ),
+            (
+                RTM_NEWADDR,
+                ifaHeaderBytes,
+                ifAddrsBytes,
+                0x20,
+                topologyDomain::address,
+                topologyChangeKind::changed,
+            ),
+            (
+                RTM_DELADDR,
+                ifaHeaderBytes,
+                ifAddrsBytes,
+                0x20,
+                topologyDomain::address,
+                topologyChangeKind::removed,
+            ),
+            (
+                RTM_IFINFO,
+                ifHeaderBytes,
+                ifAddrsBytes,
+                0,
+                topologyDomain::link,
+                topologyChangeKind::changed,
+            ),
+            (
+                RTM_IFINFO2,
+                if2HeaderBytes,
+                ifAddrsBytes,
+                0,
+                topologyDomain::link,
+                topologyChangeKind::changed,
+            ),
         ] {
             let mut result = batch();
             // IFINFO/IFINFO2 broadcasts carry no sockaddrs (mask 0, empty payload).
-            let body = if mask == 0 { &[][..] } else { payload.as_slice() };
-            decode(
-                &message(kind, header, addrs, mask, body),
-                &mut result,
-                256,
-            );
+            let body = if mask == 0 {
+                &[][..]
+            } else {
+                payload.as_slice()
+            };
+            decode(&message(kind, header, addrs, mask, body), &mut result, 256);
             assert!(!result.resyncRequired, "kind {kind:#x}");
             assert_eq!(result.changes.len(), 1);
             assert_eq!(result.changes[0].domain, domain);
@@ -261,7 +319,8 @@ mod checks {
             vec![0; 3],
             message(RTM_IFINFO, ifHeaderBytes, ifAddrsBytes, 0, &[])[..20].to_vec(),
             message(0x4, rtHeaderBytes, rtAddrsBytes, 0, &[]), // RTM_GET is unmodeled here
-            message(RTM_IFINFO2, if2HeaderBytes, ifAddrsBytes, 0, &[])[..if2HeaderBytes - 1].to_vec(),
+            message(RTM_IFINFO2, if2HeaderBytes, ifAddrsBytes, 0, &[])[..if2HeaderBytes - 1]
+                .to_vec(),
             message(0x99, rtHeaderBytes, rtAddrsBytes, 0, &[]),
         ] {
             let mut result = batch();

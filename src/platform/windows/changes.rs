@@ -107,8 +107,8 @@ pub(crate) fn changeRoute(
 }
 #[cfg(test)]
 mod checks {
-    use windows_sys::Win32::Networking::WinSock::{AF_INET,AF_INET6};
     use super::*;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
     #[test]
     fn prefixNextHopAndLinkLocalZoneUseNativeKeys() {
         for (destination, gateway) in [("198.51.100.0", None), ("2001:db8::", Some("fe80::1"))] {

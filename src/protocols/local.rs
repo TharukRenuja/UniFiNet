@@ -238,19 +238,33 @@ pub fn inspectWindowsLocalOwner(stream: &localStream) -> io::Result<String> {
 /// This does not verify server code/signature or guarantee the owner cannot change later.
 #[cfg(windows)]
 pub async fn connectWindowsLocalOwner(
-    path: &Path, expectedOwnerSid: &str, timeout: Duration,
+    path: &Path,
+    expectedOwnerSid: &str,
+    timeout: Duration,
 ) -> io::Result<localStream> {
     crate::platform::local::validateOwnerSid(expectedOwnerSid)?;
-    let deadline = Instant::now().checked_add(timeout).filter(|_| !timeout.is_zero())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid local owner deadline"))?;
-    let remaining = || deadline.checked_duration_since(Instant::now())
-        .filter(|value| !value.is_zero())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Local owner verification expired"));
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Invalid local owner deadline")
+        })?;
+    let remaining = || {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|value| !value.is_zero())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::TimedOut, "Local owner verification expired")
+            })
+    };
     let stream = connectLocal(path, remaining()?).await?;
     let owner = inspectWindowsLocalOwner(&stream)?;
     remaining()?;
     if owner != expectedOwnerSid {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Pipe owner differs from trusted SID"));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Pipe owner differs from trusted SID",
+        ));
     }
     Ok(stream)
 }

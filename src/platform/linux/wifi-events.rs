@@ -194,38 +194,48 @@ mod ownerChecks {
             nativeOwner: ":1.7".into(),
             activeConnectionPath: "/org/freedesktop/NetworkManager/ActiveConnection/9".into(),
         };
-        assert!(!ownerLost(
-            &signal(
-                "org.freedesktop.DBus",
-                "org.freedesktop.NetworkManager",
-                ":1.7"
-            ),
-            &target
-        )
-        .unwrap());
-        assert!(ownerLost(
-            &signal("org.freedesktop.DBus", "org.freedesktop.NetworkManager", ""),
-            &target
-        )
-        .unwrap());
-        assert!(ownerLost(
-            &signal(
-                "org.freedesktop.DBus",
-                "org.freedesktop.NetworkManager",
-                ":1.8"
-            ),
-            &target
-        )
-        .unwrap());
-        assert!(ownerLost(
-            &signal(":1.8", "org.freedesktop.NetworkManager", ""),
-            &target
-        )
-        .is_err());
-        assert!(ownerLost(
-            &signal("org.freedesktop.DBus", "org.other.Service", ""),
-            &target
-        )
-        .is_err());
+        assert!(
+            !ownerLost(
+                &signal(
+                    "org.freedesktop.DBus",
+                    "org.freedesktop.NetworkManager",
+                    ":1.7"
+                ),
+                &target
+            )
+            .unwrap()
+        );
+        assert!(
+            ownerLost(
+                &signal("org.freedesktop.DBus", "org.freedesktop.NetworkManager", ""),
+                &target
+            )
+            .unwrap()
+        );
+        assert!(
+            ownerLost(
+                &signal(
+                    "org.freedesktop.DBus",
+                    "org.freedesktop.NetworkManager",
+                    ":1.8"
+                ),
+                &target
+            )
+            .unwrap()
+        );
+        assert!(
+            ownerLost(
+                &signal(":1.8", "org.freedesktop.NetworkManager", ""),
+                &target
+            )
+            .is_err()
+        );
+        assert!(
+            ownerLost(
+                &signal("org.freedesktop.DBus", "org.other.Service", ""),
+                &target
+            )
+            .is_err()
+        );
     }
 }

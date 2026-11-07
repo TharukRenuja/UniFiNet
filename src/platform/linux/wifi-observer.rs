@@ -4,8 +4,8 @@ use crate::control::wifi::{
     networkManagerObservation, networkManagerObservationStop as stop, networkManagerProfileReceipt,
 };
 use futures_util::{
-    future::{select, Either},
     StreamExt,
+    future::{Either, select},
 };
 use std::time::Instant;
 use zbus::{Connection, MatchRule, MessageStream};

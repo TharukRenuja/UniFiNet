@@ -76,8 +76,6 @@ pub(crate) fn readRouting(mut mib: [i32; 6], deadline: std::time::Instant) -> io
     Err(io::Error::from_raw_os_error(libc::ENOMEM))
 }
 
-
-
 #[cfg(any(feature = "neighborInfo", feature = "routeInfo", feature = "topology"))]
 pub(crate) fn addresses(mut bytes: &[u8], mask: u32) -> io::Result<[Option<&[u8]>; 32]> {
     let mut fields = [None; 32];

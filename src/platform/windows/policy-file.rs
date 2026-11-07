@@ -17,8 +17,8 @@ use windows_sys::{
         Foundation::OBJECT_ATTRIBUTES,
         Storage::FileSystem::{
             FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
-            FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
-            FileFsDeviceInformation, FileRenameInformation, FILE_RENAME_INFORMATION, NtCreateFile,
+            FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
+            FILE_WRITE_THROUGH, FileFsDeviceInformation, FileRenameInformation, NtCreateFile,
             NtQueryVolumeInformationFile, NtSetInformationFile,
         },
         System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE},
@@ -43,10 +43,10 @@ use windows_sys::{
             BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY,
             FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DEVICE_DISK,
             FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_TYPE_DISK, FileDispositionInfo,
-            GetFileInformationByHandle, GetFileType, GetVolumeInformationByHandleW,
-            OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
+            FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_TYPE_DISK, FileDispositionInfo,
+            GetFileInformationByHandle, GetFileType, GetVolumeInformationByHandleW, OPEN_EXISTING,
+            READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
         },
         System::{
             IO::IO_STATUS_BLOCK,
@@ -752,29 +752,80 @@ pub(crate) mod checks {
         let stagedDirectory = fixture::new(&descriptor);
         let mut committed = openLedgerFile(&committedDirectory.0).unwrap();
         let mut staged = openLedgerFile(&stagedDirectory.0).unwrap();
-        assert_eq!(openLedgerFile(&committedDirectory.0).err().unwrap().kind(), io::ErrorKind::WouldBlock);
-        let epoch = [9;16];
-        let key = [31;32];
-        let ledger = quotaLedger::new(epoch,1,&[endpointQuota {
-            endpoint: endpointBlock { address: "127.0.0.1".parse().unwrap(), port: 443, protocol: crate::system::socketProtocol::tcp },
-            budgetBytes: 100,
-        }]).unwrap();
-        committed.replace(&ledger,&key,b"committed").unwrap();
+        assert_eq!(
+            openLedgerFile(&committedDirectory.0).err().unwrap().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        let epoch = [9; 16];
+        let key = [31; 32];
+        let ledger = quotaLedger::new(
+            epoch,
+            1,
+            &[endpointQuota {
+                endpoint: endpointBlock {
+                    address: "127.0.0.1".parse().unwrap(),
+                    port: 443,
+                    protocol: crate::system::socketProtocol::tcp,
+                },
+                budgetBytes: 100,
+            }],
+        )
+        .unwrap();
+        committed.replace(&ledger, &key, b"committed").unwrap();
         let authority = std::cell::Cell::new(1);
         let granted = std::cell::Cell::new(false);
-        commitQuotaReservation(&mut committed,&mut staged,1,&epoch,0,40,&key,b"committed",b"staged",
-            |expected,next| { assert_eq!(authority.get(),expected); authority.set(next); Ok(()) },
-            |lease| { assert_eq!(authority.get(),2); assert_eq!(lease.rows()[0].allowanceBytes(),40); granted.set(true); Ok(()) }
-        ).unwrap();
+        commitQuotaReservation(
+            &mut committed,
+            &mut staged,
+            1,
+            &epoch,
+            0,
+            40,
+            &key,
+            b"committed",
+            b"staged",
+            |expected, next| {
+                assert_eq!(authority.get(), expected);
+                authority.set(next);
+                Ok(())
+            },
+            |lease| {
+                assert_eq!(authority.get(), 2);
+                assert_eq!(lease.rows()[0].allowanceBytes(), 40);
+                granted.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
         assert!(granted.get());
         drop(committed);
         drop(staged);
         let committed = openLedgerFile(&committedDirectory.0).unwrap();
         let staged = openLedgerFile(&stagedDirectory.0).unwrap();
-        let recovered = recoverQuotaLedger(&committed,&staged,authority.get(),&epoch,&key,b"committed",b"staged").unwrap();
-        assert_eq!(recovered.rows()[0].reservedBytes(),40);
-        assert!(committed.read(&[32;32],b"committed").is_err());
-        assert!(recoverQuotaLedger(&committed,&staged,1,&epoch,&key,b"committed",b"staged").is_err());
+        let recovered = recoverQuotaLedger(
+            &committed,
+            &staged,
+            authority.get(),
+            &epoch,
+            &key,
+            b"committed",
+            b"staged",
+        )
+        .unwrap();
+        assert_eq!(recovered.rows()[0].reservedBytes(), 40);
+        assert!(committed.read(&[32; 32], b"committed").is_err());
+        assert!(
+            recoverQuotaLedger(
+                &committed,
+                &staged,
+                1,
+                &epoch,
+                &key,
+                b"committed",
+                b"staged"
+            )
+            .is_err()
+        );
     }
     #[test]
     fn nativeUnprotectedAndForeignAclRejected() {

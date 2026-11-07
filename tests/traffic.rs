@@ -295,7 +295,6 @@ fn dedicatedCgroupObservation() {
         }
     }
 
-
     assert!(session.readCounters(0, 0).is_err());
     assert!(session.readCounters(0, 16385).is_err());
     let mut peers = Vec::new();
@@ -417,10 +416,16 @@ fn dedicatedCgroupObservation() {
 #[cfg(all(feature = "macosFilter", not(target_os = "macos")))]
 #[test]
 fn providerScopeNeverOpensAnotherNativeSource() {
-    use unifinet::observe::traffic::{observationScope, openScopedObservation, openObservationStream};
+    use unifinet::observe::traffic::{
+        observationScope, openObservationStream, openScopedObservation,
+    };
     for capacity in [0, 1, 16_384, 16_385] {
-        assert!(matches!(openScopedObservation(observationScope::macosProvider {capacity}), Err(error) if error.kind() == std::io::ErrorKind::Unsupported));
-        assert!(matches!(openObservationStream(observationScope::macosProvider {capacity}), Err(error) if error.kind() == std::io::ErrorKind::Unsupported));
+        assert!(
+            matches!(openScopedObservation(observationScope::macosProvider {capacity}), Err(error) if error.kind() == std::io::ErrorKind::Unsupported)
+        );
+        assert!(
+            matches!(openObservationStream(observationScope::macosProvider {capacity}), Err(error) if error.kind() == std::io::ErrorKind::Unsupported)
+        );
     }
 }
 
@@ -428,26 +433,46 @@ fn providerScopeNeverOpensAnotherNativeSource() {
 #[test]
 fn providerScopeRequiresRegistrationInThisProcess() {
     use unifinet::observe::traffic::{observationScope, openObservationStream};
-    assert!(matches!(openObservationStream(observationScope::macosProvider {capacity: 32}), Err(error) if error.kind() == std::io::ErrorKind::NotConnected));
+    assert!(
+        matches!(openObservationStream(observationScope::macosProvider {capacity: 32}), Err(error) if error.kind() == std::io::ErrorKind::NotConnected)
+    );
 }
 
 #[cfg(all(feature = "macosFilter", not(target_os = "macos")))]
 #[test]
 fn periodicProviderScopeNeverFallsBackToAnotherSource() {
-    use unifinet::observe::{reports::macosReportFrequency, traffic::{observationScope, openObservationStream}};
-    for frequency in [macosReportFrequency::low, macosReportFrequency::medium, macosReportFrequency::high] {
-        assert!(matches!(openObservationStream(observationScope::macosPeriodicReports {capacity: 32, frequency}), Err(error) if error.kind() == std::io::ErrorKind::Unsupported));
+    use unifinet::observe::{
+        reports::macosReportFrequency,
+        traffic::{observationScope, openObservationStream},
+    };
+    for frequency in [
+        macosReportFrequency::low,
+        macosReportFrequency::medium,
+        macosReportFrequency::high,
+    ] {
+        assert!(
+            matches!(openObservationStream(observationScope::macosPeriodicReports {capacity: 32, frequency}), Err(error) if error.kind() == std::io::ErrorKind::Unsupported)
+        );
     }
 }
 
-#[cfg(all(feature = "macosFilter", feature = "macosXpc", not(target_os = "macos")))]
+#[cfg(all(
+    feature = "macosFilter",
+    feature = "macosXpc",
+    not(target_os = "macos")
+))]
 #[test]
 fn remoteMacosScopeNeverFallsBackToLocalCollection() {
-    use unifinet::{protocols::xpc::{newMacosXpcIdentity, macosXpcScope}, observe::traffic::{observationScope, openObservationStream}};
+    use unifinet::{
+        observe::traffic::{observationScope, openObservationStream},
+        protocols::xpc::{macosXpcScope, newMacosXpcIdentity},
+    };
     let peer = newMacosXpcIdentity("AB12CD34EF", "org.unifinet.fixture").unwrap();
     for namespace in [macosXpcScope::user, macosXpcScope::system] {
         let result = openObservationStream(observationScope::macosService {
-            service: "org.unifinet.fixture", namespace, peer: &peer,
+            service: "org.unifinet.fixture",
+            namespace,
+            peer: &peer,
             timeout: std::time::Duration::from_secs(5),
         });
         assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::Unsupported));

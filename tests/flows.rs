@@ -136,14 +136,16 @@ fn immutableSnapshotsRetainRevisionAndRejectInvalidReplacements() {
         assert!(flowPolicy::new(8, &[invalid]).is_err());
     }
     assert!(flowPolicy::new(8, &vec![rules[0].clone(); 257]).is_err());
-    assert!(flowPolicy::new(
-        8,
-        &[subnetBlock {
-            port: 0,
-            ..rules[0].clone()
-        }]
-    )
-    .is_err());
+    assert!(
+        flowPolicy::new(
+            8,
+            &[subnetBlock {
+                port: 0,
+                ..rules[0].clone()
+            }]
+        )
+        .is_err()
+    );
     assert_eq!(
         decision(&previous, "192.0.2.1:443"),
         flowDecision::block { ruleIndex: 0 }
@@ -212,9 +214,11 @@ fn revocationWatermarkBlocksDelayedPublicationAndSurvivesRevisionExhaustion() {
     state.revoke(u64::MAX).unwrap();
     assert_eq!(state.revision(), u64::MAX);
     assert!(state.snapshot().is_none());
-    assert!(state
-        .publish(flowPolicy::new(u64::MAX, &[]).unwrap())
-        .is_err());
+    assert!(
+        state
+            .publish(flowPolicy::new(u64::MAX, &[]).unwrap())
+            .is_err()
+    );
     state.revoke(u64::MAX).unwrap();
 }
 
@@ -228,9 +232,11 @@ fn restartRestoresTrustedWatermarkWithoutRestoringPolicy() {
     recovered.revoke(trustedRevision).unwrap();
     assert!(recovered.snapshot().is_none());
     for revision in [1, 40, 41] {
-        assert!(recovered
-            .publish(flowPolicy::new(revision, &[]).unwrap())
-            .is_err());
+        assert!(
+            recovered
+                .publish(flowPolicy::new(revision, &[]).unwrap())
+                .is_err()
+        );
         assert_eq!(recovered.revision(), trustedRevision);
         assert!(recovered.snapshot().is_none());
     }

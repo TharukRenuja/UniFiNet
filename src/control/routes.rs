@@ -307,15 +307,29 @@ pub fn changeRoutingRule(
 /// does not mark packets, infer application identity, install routes or guarantee forwarding.
 /// Other OSes return Unsupported. No automatic ownership, elevation, rollback or cleanup.
 pub fn changeMarkedRoutingRule(
-    timeout: Duration, rule: &routingRuleSpec, mark: u32, mask: u32, action: routeAction,
+    timeout: Duration,
+    rule: &routingRuleSpec,
+    mark: u32,
+    mask: u32,
+    action: routeAction,
 ) -> io::Result<()> {
-    let deadline = Instant::now().checked_add(timeout).filter(|_| !timeout.is_zero()).ok_or_else(invalid)?;
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(invalid)?;
     validateRule(rule)?;
-    if mask == 0 || mark & !mask != 0 { return Err(invalid()); }
+    if mask == 0 || mark & !mask != 0 {
+        return Err(invalid());
+    }
     #[cfg(target_os = "linux")]
-    { crate::platform::linux::ruleControl::changeMarked(deadline, rule, mark, mask, action) }
+    {
+        crate::platform::linux::ruleControl::changeMarked(deadline, rule, mark, mask, action)
+    }
     #[cfg(not(target_os = "linux"))]
-    { let _ = (deadline, action); Err(unsupported()) }
+    {
+        let _ = (deadline, action);
+        Err(unsupported())
+    }
 }
 
 /// Linux source/destination forward jump to a later rule priority.
@@ -608,7 +622,11 @@ pub fn replaceResilientNextHopGroup(
     #[cfg(target_os = "linux")]
     {
         crate::platform::linux::groups::replaceResilient(
-            deadline, expected, expectedOptions, replacement, replacementOptions,
+            deadline,
+            expected,
+            expectedOptions,
+            replacement,
+            replacementOptions,
         )
     }
     #[cfg(not(target_os = "linux"))]

@@ -485,9 +485,19 @@ pub fn registerMacosReservedPacketProvider(
 }
 /// Register inactive with trusted ledger selectors, revision and non-refundable remaining budget.
 /// Revoke/retire the current lease before publishing another; durable authority is host-owned.
-pub fn registerMacosLedgerPacketProvider(ledger: &crate::control::quotaLedger::quotaLedger) -> io::Result<&'static macosPacketController> {
+pub fn registerMacosLedgerPacketProvider(
+    ledger: &crate::control::quotaLedger::quotaLedger,
+) -> io::Result<&'static macosPacketController> {
     let quota = packetQuotaState::fromLedger(ledger)?;
-    registerController(providerState { quota, owner: None, running: false, lastRecord: None }, None)
+    registerController(
+        providerState {
+            quota,
+            owner: None,
+            running: false,
+            lastRecord: None,
+        },
+        None,
+    )
 }
 /// Register a packet-only preference authority with an independently trusted revision floor.
 /// A process restart must obtain its floor from the host; configuration bytes alone are not freshness evidence.

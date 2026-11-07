@@ -80,17 +80,21 @@ mod checks {
             "/org/freedesktop/NetworkManager/Settings/",
             "/org/freedesktop/NetworkManager/Settings/../7",
         ] {
-            assert!(validate(&networkManagerProfileRequest {
-                profilePath: path.into(),
-                ..request.clone()
-            })
-            .is_err());
+            assert!(
+                validate(&networkManagerProfileRequest {
+                    profilePath: path.into(),
+                    ..request.clone()
+                })
+                .is_err()
+            );
         }
-        assert!(validate(&networkManagerProfileRequest {
-            nativeOwner: "org.freedesktop.NetworkManager".into(),
-            ..request
-        })
-        .is_err());
+        assert!(
+            validate(&networkManagerProfileRequest {
+                nativeOwner: "org.freedesktop.NetworkManager".into(),
+                ..request
+            })
+            .is_err()
+        );
     }
 }
 
@@ -155,11 +159,13 @@ mod windowsChecks {
         };
         validateWindows(&request).unwrap();
         for name in ["".into(), "bad\0profile".into(), "x".repeat(256)] {
-            assert!(validateWindows(&windowsProfileRequest {
-                profileName: name,
-                ..request.clone()
-            })
-            .is_err());
+            assert!(
+                validateWindows(&windowsProfileRequest {
+                    profileName: name,
+                    ..request.clone()
+                })
+                .is_err()
+            );
         }
     }
 }

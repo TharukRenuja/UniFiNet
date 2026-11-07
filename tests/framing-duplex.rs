@@ -157,10 +157,19 @@ fn nativeUnixDuplex() {
 fn nativeNamedPipeDuplex() {
     use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
     run(async {
-        let name = format!(r"\\.\pipe\unifinetDuplex{}{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
-        let server = ServerOptions::new().first_pipe_instance(true)
-            .reject_remote_clients(true).create(&name).unwrap();
+        let name = format!(
+            r"\\.\pipe\unifinetDuplex{}{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .reject_remote_clients(true)
+            .create(&name)
+            .unwrap();
         let client = ClientOptions::new().open(&name).unwrap();
         server.connect().await.unwrap();
         exchange(client, server).await;

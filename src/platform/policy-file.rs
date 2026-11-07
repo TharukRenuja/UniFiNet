@@ -247,7 +247,8 @@ mod checks {
                 0 => nativePolicyFile::open(&path),
                 1 => nativePolicyFile::openQuota(&path),
                 _ => nativePolicyFile::openLedger(&path),
-            }.unwrap();
+            }
+            .unwrap();
             for length in [minimum, maximum] {
                 store.replace(&vec![7; length]).unwrap();
                 assert_eq!(store.read().unwrap().len(), length);

@@ -13,7 +13,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         snapshot.configuration.servers.len(),
         snapshot.configuration.domains.len(),
     );
-    println!("dnsOverTls={:?} dnssec={:?} dnssecSupported={:?} nativeScopesMask={:?}",
-        snapshot.dnsOverTls, snapshot.dnssec, snapshot.dnssecSupported, snapshot.nativeScopesMask);
+    println!(
+        "dnsOverTls={:?} dnssec={:?} dnssecSupported={:?} nativeScopesMask={:?}",
+        snapshot.dnsOverTls, snapshot.dnssec, snapshot.dnssecSupported, snapshot.nativeScopesMask
+    );
     Ok(())
 }

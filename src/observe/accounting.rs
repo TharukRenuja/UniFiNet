@@ -11,7 +11,9 @@ const maxCounters: usize = 16384;
 #[allow(non_upper_case_globals)]
 const maxObservations: usize = 4096;
 
-pub use super::measurement::{counterSample, measurementContext, validateSessionId, validateUtcTimestamp};
+pub use super::measurement::{
+    counterSample, measurementContext, validateSessionId, validateUtcTimestamp,
+};
 
 #[derive(Clone)]
 pub struct observationCore {

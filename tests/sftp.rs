@@ -319,7 +319,10 @@ fn reconnectAndSeekResumeDownloadsAndUploads() {
         file.close().await.unwrap();
         sftp.close().unwrap();
         drop(sftp);
-        tokio::time::timeout(Duration::from_secs(2), peer).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), peer)
+            .await
+            .unwrap()
+            .unwrap();
 
         let (connection, peer) = fixture(2, data.clone(), closes.clone()).await;
         let sftp = startSftp(connection, Duration::from_secs(2)).await.unwrap();
@@ -332,12 +335,19 @@ fn reconnectAndSeekResumeDownloadsAndUploads() {
         assert_eq!(*data.lock().unwrap(), payload);
         sftp.close().unwrap();
         drop(sftp);
-        tokio::time::timeout(Duration::from_secs(2), peer).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), peer)
+            .await
+            .unwrap()
+            .unwrap();
 
         data.lock().unwrap().truncate(137);
         let (connection, peer) = fixture(2, data.clone(), closes.clone()).await;
         let sftp = startSftp(connection, Duration::from_secs(2)).await.unwrap();
-        let mut file = sftp.session.open_with_flags("/fixture", OpenFlags::WRITE).await.unwrap();
+        let mut file = sftp
+            .session
+            .open_with_flags("/fixture", OpenFlags::WRITE)
+            .await
+            .unwrap();
         assert_eq!(file.seek(std::io::SeekFrom::Start(137)).await.unwrap(), 137);
         file.write_all(&payload[137..]).await.unwrap();
         file.flush().await.unwrap();
@@ -346,6 +356,9 @@ fn reconnectAndSeekResumeDownloadsAndUploads() {
         assert_eq!(closes.load(Ordering::SeqCst), 3);
         sftp.close().unwrap();
         drop(sftp);
-        tokio::time::timeout(Duration::from_secs(2), peer).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), peer)
+            .await
+            .unwrap()
+            .unwrap();
     });
 }
