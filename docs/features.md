@@ -2,6 +2,8 @@
 
 Unifinet supplies networking primitives. Applications choose and own service executables, installation, updates, approval UX, trusted-client policy and deployment secrets. No service is installed automatically.
 
+See the [base SDK contract](base.md) for compatibility decisions and verification boundaries.
+
 ## Host policy integration
 
 Enable `hostPolicy` to use `policyApproval`, `policyTicket`, `policyRequest`, `policyRequestSession`, and `policyRequestRevocation`. Existing import paths under `control::flows` are preserved. This feature enables `firewall`, but enabling `firewall` does not enable the host request protocol.

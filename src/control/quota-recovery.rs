@@ -131,6 +131,10 @@ pub fn recoverQuotaLedger(
 /// granted it: never retry that lease, refund it, restore it after restart or infer rollback.
 /// On recovery, promote an exact anchored stage explicitly before reserving again. Filesystem
 /// durability follows ledgerFile; Windows replacement does not promise power-loss durability.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve public call sites and explicit epoch/checkpoint/grant bindings"
+)]
 pub fn commitQuotaReservation(
     committed: &mut ledgerFile,
     staged: &mut ledgerFile,

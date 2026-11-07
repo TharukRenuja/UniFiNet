@@ -32,6 +32,10 @@ fn headerPolicyAndNativeExchange() {
             let address = listener.local_addr().unwrap();
             let server = async {
                 let (stream, _) = listener.accept().await.unwrap();
+                #[expect(
+                    clippy::result_large_err,
+                    reason = "Tungstenite Callback requires its native ErrorResponse by value"
+                )]
                 let policy = |request: &Request, mut response: Response| {
                     if request
                         .headers()
@@ -233,6 +237,10 @@ fn lateHeaderPolicyCannotReturnSuccessfulServerSession() {
     run(async {
         let (clientStream, serverStream) = tokio::io::duplex(65536);
         let server = async {
+            #[expect(
+                clippy::result_large_err,
+                reason = "Tungstenite Callback requires its native ErrorResponse by value"
+            )]
             let policy = |_request: &Request, response: Response| {
                 std::thread::sleep(Duration::from_millis(50));
                 Ok(response)

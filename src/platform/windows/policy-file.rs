@@ -157,8 +157,10 @@ fn currentPrincipal() -> io::Result<Vec<u32>> {
     };
     let sid = boundedSid(bytes)?;
     Ok(sid
-        .chunks_exact(4)
-        .map(|part| u32::from_ne_bytes(part.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|part| u32::from_ne_bytes(*part))
         .collect())
 }
 fn boundedSid(bytes: &[u8]) -> io::Result<&[u8]> {

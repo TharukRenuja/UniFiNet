@@ -151,6 +151,10 @@ impl linuxPolicyActions<'_> {
     /// Native authorization confirms that UID; host retains grant/scope coordination.
     /// A challenge alone never grants a ticket. Revocation is checked before and after await.
     /// No policy installation or prompt; apply/commit the returned ticket using existing APIs.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Preserve public call sites and separate native evidence from ticket lifetime"
+    )]
     pub async fn approveRequest(
         &self,
         session: &super::flows::policyRequestSession,
@@ -180,6 +184,10 @@ impl linuxPolicyActions<'_> {
     /// User-triggered interactive check followed by the same exact-request ticket binding.
     /// Deadline/drop cancellation follows checkLinuxActionInteractive. A revoked session is
     /// denied after the prompt returns; hosts may drop this future to request earlier cancellation.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Preserve public call sites and separate native evidence from ticket lifetime"
+    )]
     pub async fn approveInteractiveRequest(
         &self,
         session: &super::flows::policyRequestSession,

@@ -74,6 +74,10 @@ fn invalid(message: &'static str) -> policyRecoveryError {
 /// staging record must first be reconciled with `restorePolicy`, so a new stage cannot erase it.
 /// No callback supplies authentication automatically. File durability remains platform-dependent;
 /// Windows replacement does not promise directory durability through power loss.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve public call sites and explicit checkpoint/authority bindings"
+)]
 pub fn commitPolicy(
     committed: &mut policyFile,
     staged: &mut policyFile,
@@ -181,6 +185,10 @@ pub fn restorePolicy(
 /// and use restorePolicy before accepting a fresh connection or attempting another commit.
 /// Native prompt, anchor custody, installer and endpoint deployment remain host responsibilities.
 #[cfg(feature = "hostPolicy")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve public call sites and explicit request/checkpoint authority"
+)]
 pub fn commitApprovedRequest(
     session: &mut super::flows::policyRequestSession,
     request: super::flows::policyRequest,
@@ -234,6 +242,10 @@ pub fn commitApprovedRequest(
 /// publication. The in-memory watermark never moves backwards, including on failure.
 /// Host must close/revoke request sessions first and retain the same locks and authority
 /// guarantees as restorePolicy. This supplies neither anchor custody nor native rollback.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve public call sites and explicit checkpoint/authority bindings"
+)]
 pub fn restorePublishedPolicy(
     current: &mut flowPolicyState,
     committed: &mut policyFile,

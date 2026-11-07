@@ -64,7 +64,7 @@ pub(super) fn decodeRules(bytes: &[u8]) -> io::Result<Vec<subnetBlock>> {
         return Err(invalid());
     }
     let mut rules = Vec::with_capacity(bytes.len() / 22);
-    for row in bytes.chunks_exact(22) {
+    for row in bytes.as_chunks::<22>().0 {
         if row[3] != 0 {
             return Err(invalid());
         }

@@ -145,7 +145,7 @@ impl NetlinkDeserializable for nativeObject {
                     if value.is_empty() || value.len() % 8 != 0 || value.len() / 8 > 4096 {
                         return Err(invalid("Invalid next-hop group size"));
                     }
-                    for member in value.chunks_exact(8) {
+                    for member in value.as_chunks::<8>().0 {
                         let id = word(&member[..4])?;
                         if id == 0 {
                             return Err(invalid("Zero next-hop member ID"));

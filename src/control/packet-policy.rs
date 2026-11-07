@@ -212,7 +212,7 @@ impl packetQuotaUpdate {
             None
         };
         let mut rules = Vec::with_capacity(count);
-        for row in bytes[header..].chunks_exact(28) {
+        for row in bytes[header..].as_chunks::<28>().0 {
             let address = match row[0] {
                 4 if row[8..20] == [0; 12] => {
                     IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&row[4..8]).unwrap()))

@@ -169,7 +169,9 @@ fn legacyPolicyCiphertextAndAssociatedDataRemainCompatible() {
     let expected = "554e465301000102030405060708090a0b4dcfaf251c0bd94977b2e59ce2586cf3eada84f47cd627a4e477c910c8a49627";
     let golden = expected
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
         .collect::<Vec<_>>();
     let policy = flowPolicyUpdate::revoke { revision: 9 };

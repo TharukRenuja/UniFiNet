@@ -46,7 +46,7 @@ fn decodePhys(bytes: &[u8]) -> io::Result<Vec<windowsWifiPhy>> {
         ));
     }
     let mut phys = Vec::with_capacity(count);
-    for record in bytes[4..4 + count * 12].chunks_exact(12) {
+    for record in bytes[4..4 + count * 12].as_chunks::<12>().0 {
         let nativeIndex = u32::from_le_bytes(record[..4].try_into().unwrap());
         if phys
             .iter()

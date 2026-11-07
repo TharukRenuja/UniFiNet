@@ -177,7 +177,7 @@ impl quotaLedger {
         let epoch = bytes[20..36].try_into().unwrap();
         let mut quotas = Vec::with_capacity(count);
         let mut reservations = Vec::with_capacity(count);
-        for row in bytes[40..].chunks_exact(36) {
+        for row in bytes[40..].as_chunks::<36>().0 {
             let address = match row[0] {
                 4 if row[8..20] == [0; 12] => {
                     IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&row[4..8]).unwrap()))

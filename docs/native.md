@@ -1,6 +1,6 @@
 # Native validation handoff
 
-Run from the standalone unifinet checkout. Python 3.9+, the Rust toolchain required by Cargo.toml/dependencies, Git and the platform linker are needed. Dependencies can download during the first build; use `--offline` once cached. Keep the lockfile unchanged. These are development checks, not an installer or a claim of complete platform support.
+Run from the standalone unifinet checkout. Python 3.11+ (3.13 matches CI), the Rust toolchain required by Cargo.toml/dependencies, Git and the platform linker are needed. Dependencies can download during the first build; use `--offline` once cached. Keep the lockfile unchanged. These are development checks, not an installer or a claim of complete platform support.
 
 For a single-command machine check with a summary report, see [Check a machine](check.md). The same entry point supports --suite --run on Windows, macOS and Linux.
 
