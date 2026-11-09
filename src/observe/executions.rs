@@ -379,4 +379,196 @@ mod checks {
             assert!(guard.isRetired());
         }
     }
+
+    #[cfg(all(feature = "hostPolicy", feature = "processInfo", target_os = "linux"))]
+    mod scopes {
+        use super::*;
+        use crate::{
+            control::executionScope::{executionProcessBinding, executionScope},
+            system::processes::openProcess,
+        };
+        use std::{
+            io::{BufRead, Write},
+            process::{Child, Command, Stdio},
+            time::Duration,
+        };
+
+        struct childGuard(Child);
+        impl Drop for childGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        // Exec counts are synthetic; only retained process/image operations are native here.
+        fn currentScope(
+            first: &executionSnapshot,
+            binding: executionProcessBinding,
+        ) -> io::Result<executionScope> {
+            let process = openProcess(std::process::id())?;
+            let image = process.pinImage()?;
+            executionScope::new(process, image, first.guard(123, 456)?, binding)
+        }
+
+        #[test]
+        fn executionScopeRejectsUnknownAssociationAndRetiredGuard() {
+            let first = baseline();
+            assert!(
+                matches!(currentScope(&first, executionProcessBinding::unknown), Err(error) if error.kind() == io::ErrorKind::InvalidInput)
+            );
+            let process = openProcess(std::process::id()).unwrap();
+            let image = process.pinImage().unwrap();
+            let mut guard = first.guard(123, 456).unwrap();
+            guard.invalidate();
+            assert!(
+                matches!(executionScope::new(process, image, guard, executionProcessBinding::sameProcessInstance), Err(error) if error.kind() == io::ErrorKind::BrokenPipe)
+            );
+        }
+        #[test]
+        fn executionScopeKeepsNativeReadFailureAndRetirementIsPermanent() {
+            let first = baseline();
+            let mut scope =
+                currentScope(&first, executionProcessBinding::sameProcessInstance).unwrap();
+            assert_eq!(scope.identity().processId, std::process::id());
+            assert_eq!(scope.image().identity(), scope.identity());
+            assert!(!scope.check(Ok(&later(&first, 1))).unwrap());
+            let error = scope
+                .check(Err(io::Error::from_raw_os_error(5)))
+                .unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(5));
+            assert!(scope.isRetired());
+            assert!(scope.check(Ok(&later(&first, 1))).unwrap());
+            scope.close();
+        }
+        #[test]
+        fn executionScopeRejectsWrongImageAndDetectsControlledChildExit() {
+            let first = baseline();
+            let mut child = childGuard(Command::new("/bin/sleep").arg("60").spawn().unwrap());
+            let process = openProcess(child.0.id()).unwrap();
+            let image = process.pinImage().unwrap();
+            let wrongHandle = openProcess(std::process::id()).unwrap();
+            assert!(
+                matches!(executionScope::new(wrongHandle, image, first.guard(123, 456).unwrap(), executionProcessBinding::sameProcessInstance), Err(error) if error.kind() == io::ErrorKind::InvalidInput)
+            );
+            let image = process.pinImage().unwrap();
+            let mut scope = executionScope::new(
+                process,
+                image,
+                first.guard(123, 456).unwrap(),
+                executionProcessBinding::sameProcessInstance,
+            )
+            .unwrap();
+            let exitedHandle = openProcess(child.0.id()).unwrap();
+            let exitedImage = exitedHandle.pinImage().unwrap();
+            child.0.kill().unwrap();
+            child.0.wait().unwrap();
+            assert!(
+                matches!(executionScope::new(exitedHandle, exitedImage, first.guard(123, 456).unwrap(), executionProcessBinding::sameProcessInstance), Err(error) if error.kind() == io::ErrorKind::NotFound)
+            );
+            assert!(scope.check(Ok(&later(&first, 1))).unwrap());
+            assert!(scope.isRetired());
+        }
+        #[test]
+        fn executionScopeDetectsImageChangeWithStablePidAndSyntheticExecCount() {
+            let first = baseline();
+            let mut child = childGuard(
+                Command::new("/bin/sh")
+                    .args([
+                        "-c",
+                        "printf 'ready\\n'; read -r unifinetScope; exec /bin/sleep 60",
+                    ])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
+            let mut ready = String::new();
+            std::io::BufReader::new(child.0.stdout.take().unwrap())
+                .read_line(&mut ready)
+                .unwrap();
+            assert_eq!(ready, "ready\n");
+            let process = openProcess(child.0.id()).unwrap();
+            let identity = process.identity().clone();
+            let probe = openProcess(child.0.id()).unwrap();
+            let image = process.pinImage().unwrap();
+            let oldImage = process.pinImage().unwrap();
+            let mut scope = executionScope::new(
+                process,
+                image,
+                first.guard(123, 456).unwrap(),
+                executionProcessBinding::sameProcessInstance,
+            )
+            .unwrap();
+            child.0.stdin.take().unwrap().write_all(b"go\n").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while probe.image().unwrap().path.file_name() != Some(std::ffi::OsStr::new("sleep")) {
+                assert!(
+                    Instant::now() < deadline,
+                    "Controlled exec did not complete"
+                );
+                std::thread::yield_now();
+            }
+            assert_eq!(probe.identity(), &identity);
+            assert!(
+                matches!(executionScope::new(probe, oldImage, first.guard(123, 456).unwrap(), executionProcessBinding::sameProcessInstance), Err(error) if error.kind() == io::ErrorKind::Interrupted)
+            );
+            assert!(scope.check(Ok(&later(&first, 1))).unwrap());
+            assert!(scope.isRetired());
+            child.0.kill().unwrap();
+            child.0.wait().unwrap();
+        }
+        #[test]
+        fn executionScopeRetirementUsesExistingGateWithdrawalAndErrorOrdering() {
+            use crate::control::flows::{
+                flowPolicy, flowPolicyState, flowPolicyUpdate, policyRequest, policyRequestSession,
+            };
+            let first = baseline();
+            let mut scope =
+                currentScope(&first, executionProcessBinding::sameProcessInstance).unwrap();
+            let mut current = flowPolicyState::default();
+            current
+                .publish(flowPolicy::new(u64::MAX, &[]).unwrap())
+                .unwrap();
+            let mut session = policyRequestSession::new([7; 32], b"native", b"scope").unwrap();
+            let request = session
+                .admit(
+                    &policyRequest::new(
+                        [7; 32],
+                        1,
+                        flowPolicyUpdate::revoke { revision: u64::MAX },
+                    )
+                    .unwrap()
+                    .encode()
+                    .unwrap(),
+                )
+                .unwrap();
+            assert!(
+                !scope
+                    .retirePolicy(
+                        Ok(&later(&first, 1)),
+                        &session.revocationHandle(),
+                        &mut current,
+                        || panic!("Unchanged scope must not retire")
+                    )
+                    .unwrap()
+            );
+            assert!(current.snapshot().is_some());
+            let result = scope
+                .retirePolicy(
+                    Err(io::Error::from_raw_os_error(5)),
+                    &session.revocationHandle(),
+                    &mut current,
+                    || {
+                        assert!(session.check(&request, b"native").is_err());
+                        Err(io::Error::from_raw_os_error(13))
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(result.observationError.unwrap().raw_os_error(), Some(5));
+            assert_eq!(result.retirementError.unwrap().raw_os_error(), Some(13));
+            assert!(current.snapshot().is_none());
+            assert_eq!(current.revision(), u64::MAX);
+            assert!(scope.isRetired());
+        }
+    }
 }

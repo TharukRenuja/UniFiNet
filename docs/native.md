@@ -6,6 +6,8 @@ For a single-command machine check with a summary report, see [Check a machine](
 
 The separate [successful-exec source](executions.md) has an ordinary schema/parser/native-helper gate: `cargo test --locked --features trafficObserve --lib --test traffic`. It needs Linux BPF build prerequisites, but these ordinary fixtures do not load/attach BPF, migrate tasks or change cgroups. Privileged traffic fixtures stay ignored. This does not qualify the new exec source's verifier acceptance, live counts or detach/crash cleanup; the existing traffic collector proof does not test that separate asset.
 
+Retained-scope checks use `cargo test --locked --features hostPolicy,trafficObserve,processInfo --lib executions`. Linux fixtures retain current/controlled-child lifetime and image references, detect child exit and a controlled shell-to-sleep exec, and test retirement ordering with synthetic exec counters. They do not attach BPF or establish the caller's native process/exec association. Native BPF binding, continuous enforcement and foreign runtime qualification remain separate gates.
+
 Named groups also remain available:
 
 ```sh

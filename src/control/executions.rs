@@ -44,6 +44,14 @@ pub fn retireExecutionPolicy(
         Ok(true) => None,
         Err(error) => Some(error),
     };
+    retirePolicy(observationError, requests, current, retireNative)
+}
+pub(super) fn retirePolicy(
+    observationError: Option<io::Error>,
+    requests: &policyRequestRevocation,
+    current: &mut flowPolicyState,
+    retireNative: impl FnOnce() -> io::Result<()>,
+) -> Result<bool, executionPolicyError> {
     requests.revoke();
     current.withdraw();
     let retirementError = retireNative().err();
