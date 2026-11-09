@@ -12,6 +12,12 @@ use std::{
 mod guard;
 pub use guard::executionGuard;
 
+#[cfg(feature = "processInfo")]
+#[path = "process-executions.rs"]
+mod process;
+#[cfg(feature = "processInfo")]
+pub use process::{openProcessExecutionObservation, processExecutionObservation};
+
 /// Initial PID-namespace identity and group-leader start_boottime nanoseconds.
 /// This start basis cannot be equated with procfs start ticks or executable-file identity.
 #[derive(Clone, PartialEq, Eq)]

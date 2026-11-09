@@ -207,6 +207,7 @@ pub enum inspectionOperation {
     interfaceKinds,
     trafficObservation,
     executionObservation,
+    processExecutionObservation,
     remoteTrafficObservation,
     topologyNotifications,
 }
@@ -295,6 +296,10 @@ pub fn getCompiledInspection(operation: inspectionOperation) -> capabilityStatus
             linux || windows || (mac && cfg!(feature = "macosFilter")),
         ),
         executionObservation => (cfg!(feature = "trafficObserve"), linux),
+        processExecutionObservation => (
+            cfg!(all(feature = "trafficObserve", feature = "processInfo")),
+            linux,
+        ),
     };
     classify(enabled, implemented)
 }
@@ -389,6 +394,13 @@ mod discoveryChecks {
     }
     #[test]
     fn trafficDiscoveryDoesNotClaimUnimplementedProviders() {
+        assert_eq!(
+            getCompiledInspection(inspectionOperation::processExecutionObservation),
+            classify(
+                cfg!(all(feature = "trafficObserve", feature = "processInfo")),
+                cfg!(target_os = "linux")
+            )
+        );
         assert_eq!(
             getCompiledInspection(inspectionOperation::executionObservation),
             classify(cfg!(feature = "trafficObserve"), cfg!(target_os = "linux"))

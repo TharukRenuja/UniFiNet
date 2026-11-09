@@ -61,6 +61,10 @@ pub struct processHandle {
     native: crate::platform::macos::pinnedProcess,
 }
 impl processHandle {
+    #[cfg(all(target_os = "linux", feature = "trafficObserve"))]
+    pub(crate) fn executionDescriptor(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.native.executionDescriptor()
+    }
     /// Samples and retains the current executable file without reopening its display path.
     /// Linux compares a second executable sample and returns `Interrupted` when they differ.
     /// Exec after that comparison or exec away-and-back can escape detection; this does not

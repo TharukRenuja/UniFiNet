@@ -54,6 +54,9 @@ pub(crate) mod observe;
 #[cfg(feature = "trafficObserve")]
 pub(crate) mod executions;
 
+#[cfg(all(feature = "trafficObserve", feature = "processInfo"))]
+pub(crate) mod bindings;
+
 #[cfg(feature = "interfaces")]
 pub(crate) mod addresses;
 

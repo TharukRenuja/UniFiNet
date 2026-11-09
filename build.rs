@@ -12,6 +12,8 @@ fn main() {
     println!("cargo:rerun-if-changed=native/linux/ipv6.h");
     println!("cargo:rerun-if-changed=native/linux/executions.bpf.c");
     println!("cargo:rerun-if-changed=native/linux/executions.h");
+    println!("cargo:rerun-if-changed=native/linux/bindings.bpf.c");
+    println!("cargo:rerun-if-changed=native/linux/bindings.h");
     if std::env::var_os("CARGO_FEATURE_TRAFFICOBSERVE").is_none()
         || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
     {
@@ -19,6 +21,9 @@ fn main() {
     }
     for name in ["observe", "executions"] {
         compileBpf(name);
+    }
+    if std::env::var_os("CARGO_FEATURE_PROCESSINFO").is_some() {
+        compileBpf("bindings");
     }
 }
 

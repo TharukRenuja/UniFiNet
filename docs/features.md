@@ -6,6 +6,8 @@ See the [base SDK contract](base.md) for compatibility decisions and verificatio
 
 `trafficObserve` also provides a separately opened Linux [successful-exec source](executions.md), with cgroup-subtree scope and explicit diagnostic/session limits. It does not automatically enable executable-bound policy. `inspectionOperation::executionObservation` reports its compiled support.
 
+Add `processInfo` for the separately opened pidfd-associated exec source and `inspectionOperation::processExecutionObservation`. It owns one retained process binding and preserves startup-unknown/task-loss semantics; it does not silently join PID/start fields or create an enforcement grant.
+
 ## Host policy integration
 
 Enable `hostPolicy` to use `policyApproval`, `policyTicket`, `policyRequest`, `policyRequestSession`, and `policyRequestRevocation`. Existing import paths under `control::flows` are preserved. This feature enables `firewall`, but enabling `firewall` does not enable the host request protocol.

@@ -30,6 +30,11 @@ fn sameFile(left: &File, right: &File) -> io::Result<bool> {
     Ok(left.dev() == right.dev() && left.ino() == right.ino())
 }
 impl pinnedProcess {
+    #[cfg(feature = "trafficObserve")]
+    pub(crate) fn executionDescriptor(&self) -> std::os::fd::BorrowedFd<'_> {
+        use std::os::fd::AsFd;
+        self.descriptor.as_fd()
+    }
     pub(crate) fn pinImage(&self, identity: &processIdentity) -> io::Result<File> {
         self.image(identity)?;
         let directory = File::open(format!("/proc/{}", identity.processId))?;

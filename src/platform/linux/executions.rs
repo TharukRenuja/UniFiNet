@@ -93,7 +93,7 @@ fn sample(key: &[u8], value: &[u8]) -> io::Result<executionSample> {
     }
     Ok(record)
 }
-fn flag(value: &[u8]) -> io::Result<bool> {
+pub(super) fn flag(value: &[u8]) -> io::Result<bool> {
     match value {
         value if value == 0u32.to_ne_bytes() => Ok(false),
         value if value == 1u32.to_ne_bytes() => Ok(true),

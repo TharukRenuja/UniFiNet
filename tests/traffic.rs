@@ -29,6 +29,13 @@ fn publicObserverRejectsNonCgroupBeforeLoading() {
         assert!(matches!(stream, Err(error) if error.kind() == std::io::ErrorKind::InvalidInput));
         let result = unifinet::observe::executions::openExecutionObservation(&file);
         assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::InvalidInput));
+        #[cfg(feature = "processInfo")]
+        {
+            let process = unifinet::system::processes::openProcess(std::process::id()).unwrap();
+            let result =
+                unifinet::observe::executions::openProcessExecutionObservation(&file, process);
+            assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::InvalidInput));
+        }
         let result = unifinet::observe::traffic::openObservation(&file);
         assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::InvalidInput));
     }
@@ -42,6 +49,11 @@ fn nativeCounterHelperRejectsMissingSocketAndReportsMapFailure() {
 #[test]
 fn nativeExecHelperRetainsRepeatCountsAndStickyFailures() {
     checkNativeHelper("executions");
+}
+#[cfg(all(target_os = "linux", feature = "processInfo"))]
+#[test]
+fn nativePidfdCounterHelperPreservesUnknownAndStickyFailures() {
+    checkNativeHelper("bindings");
 }
 #[cfg(target_os = "linux")]
 #[test]
@@ -89,6 +101,12 @@ fn checkNativeHelper(source: &str) {
 #[test]
 fn unsupportedNativeCollectionIsExplicit() {
     let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+    #[cfg(all(feature = "processInfo", any(windows, target_os = "macos")))]
+    {
+        let process = unifinet::system::processes::openProcess(std::process::id()).unwrap();
+        let result = unifinet::observe::executions::openProcessExecutionObservation(&file, process);
+        assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::Unsupported));
+    }
     let result = unifinet::observe::executions::openExecutionObservation(&file);
     assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::Unsupported));
     let result = unifinet::observe::traffic::openObservation(&file);

@@ -8,6 +8,8 @@ The separate [successful-exec source](executions.md) has an ordinary schema/pars
 
 Retained-scope checks use `cargo test --locked --features hostPolicy,trafficObserve,processInfo --lib executions`. Linux fixtures retain current/controlled-child lifetime and image references, detect child exit and a controlled shell-to-sleep exec, and test retirement ordering with synthetic exec counters. They do not attach BPF or establish the caller's native process/exec association. Native BPF binding, continuous enforcement and foreign runtime qualification remain separate gates.
 
+The pidfd task-storage source's ordinary gate is `cargo test --locked --features trafficObserve,processInfo --lib --test traffic`. It opens/parses embedded schemas, checks actual retained pidfd duplication/close-on-exec, exercises strict data/terminal-state models and runs the shared native counter helper with controlled substitutes. It does not load BPF, update kernel maps or attach hooks. Existing privileged traffic fixtures remain ignored and do not qualify this separate asset. Live startup/exec/nonleader-exec/namespace/scope-loss and detach/crash proof requires a separately authorized native environment.
+
 Named groups also remain available:
 
 ```sh
