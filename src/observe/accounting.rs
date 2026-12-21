@@ -1,4 +1,4 @@
-//! Bounded observation accounting extracted from Aura. No native collection or enforcement.
+//! Bounded accounting for caller-supplied observation samples.
 //! Native adapters supply counter identities, process-lifetime evidence and measurement bases.
 // Public identifiers follow the project's camelCase convention.
 #![allow(non_snake_case, non_camel_case_types)]

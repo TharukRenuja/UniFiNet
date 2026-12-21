@@ -4,6 +4,17 @@ Unifinet is an SDK for network monitoring, diagnostics, and network management o
 
 [Quickstart](docs/quickstart.md) · [Usage reference](docs/usage.md) · [Cargo features](docs/features.md) · [SDK contracts](docs/base.md) · [Architecture](docs/architecture.md) · [Native validation](docs/native.md)
 
+## Add to your application
+
+Add Unifinet directly from GitHub in your application's `Cargo.toml`.
+
+```toml
+[dependencies]
+unifinet = { git = "https://github.com/TharukRenuja/UniFiNet.git", rev = "4f3a752a74f020a5d39a6cefdf522c637ed29cbc" }
+```
+
+**GitHub access is required while the repository is private.** Configure [Cargo Git authentication](https://doc.rust-lang.org/cargo/appendix/git-authentication.html) for your account or CI. This example pins an available commit. Add the [Cargo features](docs/features.md) your application needs and commit your application's `Cargo.lock` for reproducible builds.
+
 ## Status
 
 [![Roadmap coverage: 77.5%](https://img.shields.io/badge/roadmap_coverage-77.5%25-167d69)](#reading-the-map) [![Checklist: 181 of 233](https://img.shields.io/badge/checklist-181%20of%20233-167d69)](#reading-the-map) [![Verify on main](https://github.com/TharukRenuja/UniFiNet/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/TharukRenuja/UniFiNet/actions/workflows/verify.yml?query=branch%3Amain)

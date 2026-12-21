@@ -4,7 +4,7 @@ Start with **interface totals and connection snapshots**. Add live app traffic w
 
 ## 1. Select the features you need
 
-Add Unifinet to the component that reads OS network data. For a local checkout, set the path relative to that component's `Cargo.toml`.
+Add Unifinet to the component that reads OS network data. The [GitHub dependency example](../README.md#add-to-your-application) pins a remote commit. For development with a local checkout, use a path dependency:
 
 ```toml
 [dependencies]
@@ -19,7 +19,7 @@ unifinet = { path = "/path/to/unifinet", features = ["interfaces", "inventory", 
 | Network details | `routeInfo`, `neighborInfo`, `systemDns` | Native route and neighbor snapshots and configured DNS |
 | App or flow traffic | `trafficObserve` | Provider-specific observations and loss evidence, subject to native setup |
 
-**For Aura**, the natural integration point is `aura-daemon`. Keep Aura's API, storage, and UI responsible for presentation and history. Run synchronous SDK queries on a blocking worker so native calls can finish independently of the UI or async request loop.
+**Keep presentation and history in your application.** Run synchronous SDK queries on a blocking worker so native calls can finish independently of the UI or async request loop.
 
 ## 2. Read interface counters
 
