@@ -55,3 +55,7 @@ The rates are estimates based on query completion times. Interface totals and ob
 | Live app traffic | Scoped cgroup BPF, with native load and cleanup qualification pending | Own ETW session, with native runtime qualification pending | Network Extension reports, with signed deployment qualification pending |
 
 **Treat compiled support, ordinary-user execution, and privileged or signed deployment as separate checks.** Surface native permission errors and partial snapshots in the app. Use [native validation](native.md) for the run commands and [Cargo features](features.md) for optional capture, controls, protocols, and host integration.
+
+## Continue integration
+
+Use the [usage reference](usage.md) for operation-specific contracts, the [architecture guide](architecture.md) for module boundaries, and the [SDK contract](base.md) for compatibility and evidence handling.

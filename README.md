@@ -2,7 +2,7 @@
 
 Unifinet is an SDK for network monitoring, diagnostics, and network management on Linux, Windows, and macOS. The crate is currently unpublished.
 
-[Quickstart](docs/quickstart.md) · [Usage reference](docs/usage.md) · [Cargo features](docs/features.md) · [SDK contracts](docs/base.md) · [Native validation](docs/native.md)
+[Quickstart](docs/quickstart.md) · [Usage reference](docs/usage.md) · [Cargo features](docs/features.md) · [SDK contracts](docs/base.md) · [Architecture](docs/architecture.md) · [Native validation](docs/native.md)
 
 ## Status
 

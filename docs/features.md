@@ -44,14 +44,14 @@ Typed `counterSample`, `measurementContext`, timestamp/session validators, and t
 
 The default build has no normal external dependencies. Optional Linux firewall support still selects serde_json because libnftables uses JSON; JSON is not removed from operations that need it. Tests also use serde_json as a development dependency, which does not add it to a consumer's default normal dependency graph.
 
-## Existing opt-in helpers
+## Optional host integrations
 
 - Native authorization/prompt adapters: `actionAuth`; request orchestration additionally requires `hostPolicy`.
 - macOS report transport/server: explicit `macosXpc,macosFilter` combination and explicit constructor calls. Basic XPC can be used separately.
 - Encrypted policy files: `policyStore`.
 - Native key custody/wrapping: `policyKeys`, `policySecret`, or `policyKeychain`.
 
-These helpers do not prescribe a service installer, global user roles, product storage retention or approval UI. Keep native permissions, resource cleanup and validation intact when selecting features. Moving service deployment to consumer guidance does not waive qualification of native code shipped by the SDK.
+**Validate deployment on the target OS.** Check permissions, resource cleanup, and the application’s approval flow for each enabled host integration. The application supplies its installer, roles, and retention policy.
 
 ## Compatibility notes
 

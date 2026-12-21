@@ -73,11 +73,3 @@ jobs:
           python -I tests/ci-checks.py
       - name: Verify native build and selected runtime groups
         run: python -I tests/ci.py --target '${{ matrix.target }}'
-      - name: Upload structured verification summary
-        if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, Node 24
-        with:
-          name: verification-${{ matrix.runner }}
-          path: reports/ci-report.json
-          if-no-files-found: warn
-          retention-days: 7

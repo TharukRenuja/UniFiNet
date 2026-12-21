@@ -9,6 +9,7 @@
 | Read network state | [Interfaces](#read-local-interface-addresses), [routes](#read-native-route-records), [neighbors](#read-the-neighbor-cache), [configured DNS](#read-configured-dns) |
 | Monitor usage and connections | [Interface counters](#read-interface-traffic-counters), [counter rates](#compare-interface-counter-samples), [socket state](#inspect-socket-state), [native traffic](#native-traffic-observation-host), [packet capture](#local-packet-capture) |
 | Connect or diagnose | [TCP and UDP](#tcp-and-udp), [TCP endpoint probe](#check-a-tcp-endpoint), [TLS](#connect-a-tls-stream), [QUIC](#quic), [HTTP and WebSocket](#http-and-websocket) |
+| Manage connectivity | [Cached Wi-Fi](#unified-cached-wi-fi-query), [current Wi-Fi links](#shared-current-wi-fi-links), [VPN inventory](#macos-service-inventory-and-unified-vpn-dispatch), [VPN disconnect](#common-vpn-disconnect-entry-point) |
 | Control traffic | [Endpoint blocking](#temporary-endpoint-blocking), [Linux traffic shaping](#linux-token-bucket-shaping), [Linux quotas](#linux-endpoint-quotas) |
 
 For build options, see [Cargo features](features.md). For native setup and runtime evidence, see [native validation](native.md).
@@ -103,8 +104,6 @@ Configure only encrypted connections when plaintext fallback is unacceptable. En
 
 Use `resolverBuilder(config, timeout)?.with_tls_config(clientConfig).build()?` when an application needs a private CA or mutual TLS. This exposes the same bounded defaults before the native build step. Callers overriding native options own the resulting policy. Keep certificate and name verification enabled; test fixtures install no global CA.
 
-The local checks cover successful DNS-over-TLS, unknown-issuer and wrong-name rejection, authenticated HTTP/2 DNS-over-HTTPS, untrusted HTTPS rejection and rejection of a wrong DNS response content type. Encrypted transport protects the path to the resolver; that resolver still sees queries. DNSSEC validation, HTTP/3 DNS and system split-DNS configuration remain pending.
-
 ## Read configured DNS
 
 Enable `systemDns` and call `system::dns::getDnsConfiguration()` from a worker thread. This is a read-only provider snapshot, separate from host resolution and explicit-server record queries. It does not resolve names, activate a resolver service or change settings.
@@ -145,8 +144,6 @@ On Linux, `system::dns::planSystemdResolvedDnsRoutes(global, links, queryName)` 
 `planSystemdResolvedSingleLabelSearches(global, links, queryLabel)` returns bounded expanded-name and route candidates for configured systemd-resolved search domains. It only handles single-label names and preserves snapshot order; an empty result does not establish whether direct single-label forwarding is enabled because `ResolveUnicastSingleLabel` is not exposed by these snapshots. The planner does not issue lookups or predict which search suffix returns an answer. The `systemd-dns-plan` example accepts either a multi-label query name or a single label and prints candidate counts. See [systemd-resolved routing and single-label behavior](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.html), [resolved.conf search domains](https://www.freedesktop.org/software/systemd/man/latest/resolved.conf.html), and the [resolve1 API](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.resolve1.html).
 Run `cargo run --locked --offline --features systemDns --example systemd-dns-plan -- host.example.com` on Linux to print candidate scope IDs and reasons only. It reads current systemd-resolved state; it does not send DNS queries or change settings.
 
-macOS production code passes a Darwin target build check; native framework execution remains pending. Pure Rust address/interface translation checks run on Linux without pretending to exercise CoreFoundation.
-
 ## Inspect socket state
 
 Enable `socketInfo` and call `system::sockets::listSockets(family, protocol, timeout, maxRecords)`. Select ipv4/ipv6 and tcp/udp explicitly, with a nonzero deadline and 1..=16384 record limit. Each call queries one native table; combining calls is not a globally atomic network snapshot.
@@ -175,8 +172,6 @@ Windows opens a non-inheritable limited-query/synchronize handle, captures creat
 
 Opening a PID from a prior socket row does not prove it is still the process represented by that row: it may have exited and the PID may have been reused before openProcess. This API does not promote nativeTablePid into verified socket ownership, an operation actor or an exclusive owner. Native permission/unsupported errors are retained; it never requests elevation or falls back to PID-only identity. Reads are blocking worker-thread operations with bounded metadata size, not a whole-operation cancellation guarantee.
 
-The Linux current-process/controlled-child checks pass, including repeated exit checks, immutable captured marker and close-on-exec. Windows code and the common lifecycle test harness compile; Windows execution remains pending. macOS now has the public libproc/kqueue adapter described below; native execution remains pending. `cargo run --features processInfo --example process --offline` reports only current-process liveness and basis.
-
 
 ## Check a TCP endpoint
 
@@ -190,8 +185,6 @@ This measures TCP connection setup, not ICMP latency, TLS trust, HTTP health, th
 With optional `diagnosticsAsync`, `diagnostics::probeTcpAsync(target, timeout).await` returns the same report on the caller's Tokio runtime with I/O and timers enabled. Its cooperative deadline starts when polled, covers connection setup and rejects late completion; the outcome remains inside `connection`. Drop the future to release its owned connection attempt. Cancellation cannot undo packets or a handshake already observed by the peer. No task/runtime is spawned, no target DNS lookup is performed, and no application payload is sent. Runtime stalls can delay return. The blocking function remains available unchanged, with no default runtime dependency.
 
 `diagnostics::probeTcpTargetsAsync(&targets, timeout)` probes1..=256 explicitly supplied numeric endpoints sequentially and returns ordered reports, retaining duplicates and per-target native failures. Invalid count/deadline is rejected before traffic. The timeout is per target; wrap the whole future in an overall deadline when needed. Cancellation stops the current attempt and prevents later ones, but cannot undo traffic already sent. There is no address-range generation, discovery inference or background scan.
-
-Linux checks exercise IPv4/IPv6 handshake/EOF, native refusal, invalid and unpolled no-connect cases, plus a manually polled real loopback attempt dropped before reactor completion and an attempt resumed after its deadline. The latter deliberately stalls the runtime and verifies a `TimedOut` report and peer EOF; it is not a remote packet-loss or blackhole test. Windows tests compile/link and macOS library source checks are separate gates from native execution.
 
 ## Inspect one process's socket descriptors
 
@@ -216,7 +209,7 @@ Windows uses GetIpNetTable2 and frees the returned native allocation on every su
 
 Queries require a nonzero representable timeout and 1..=16,384 output limit. Linux enforces 1 MiB per datagram and 16 MiB aggregate response bounds; Windows rejects implausible counts over 1,048,576 rows and translates only the requested number. `truncated` reports more rows than the output limit. Deadlines are checked during work, but native blocking/scheduling can finish late. Use a worker thread and treat any native error or truncated result as incomplete evidence. The library does not persist these potentially sensitive addresses.
 
-Linux live IPv4/IPv6 reads and wire/error/state fixtures pass. Windows ABI/tests compile; pure state/link translation fixtures run on Linux. Windows native execution remains pending; macOS has the routing-cache adapter described below, with native execution pending. Run `cargo run --features neighborInfo --example neighbors --offline` for a count-only cache read. On Windows use an ordinary account to run `cargo test --features neighborInfo --test neighbors --offline`; do not change permissions to disguise failures.
+Linux, Windows, and macOS use separate neighbor-cache providers. macOS rows retain unknown normalized reachability when the native cache lacks it.
 
 
 ## Read native route records
@@ -233,8 +226,6 @@ Windows uses GetIpForwardTable2 and frees its native allocation on all successfu
 
 The query requires a nonzero representable timeout and 1..=16,384 output limit. Linux bounds datagrams to 1 MiB and aggregate input to 16 MiB, validates dump identity/completion/errors, and limits a multipath attribute to 4,096 paths. Windows checks its native count/row layout, rejects counts over 1,048,576 and translates only the requested number; the OS allocates its full table before these limits can be checked. Both report output truncation. Synchronous calls/scheduling may exceed the deadline; use a worker thread. Native errors are preserved except Windows' documented ERROR_NOT_FOUND no-entry result. No route changes, discovery probes, logging or persistence occur in the library.
 
-Linux live IPv4/IPv6 reads, wire/error/limit tests, selectors, extended tables, unknown attributes, cross-family gateways and multipath fixtures pass. Windows production/test code compiles; native execution is pending. macOS now has the native routing-table adapter described below, with execution pending; its earlier simplified route summaries remain available. `cargo run --features routeInfo --example routes --offline` prints only counts. On Windows run `cargo test --features routeInfo --lib --test routes --offline` under an ordinary account and preserve permission/unsupported failures as evidence.
-
 
 ## Read interface traffic counters
 
@@ -248,8 +239,6 @@ Do not sum all interfaces into an internet total: loopback, virtual links, tunne
 
 Queries need a nonzero representable timeout and a 1..=16,384 record limit, with explicit `truncated`. Duplicate indices fail validation. Linux bounds input to 1 MiB per datagram/16 MiB aggregate; macOS buffers are capped at 16 MiB with three allocation attempts. Windows allocates the full table inside the native call before output/count validation (a 1,048,576 row sanity bound). Synchronous work can finish late, so use a worker thread. Unknown/unsupported native calls remain errors; use missing/truncated data as incomplete evidence.
 
-Linux tests verify native reads, explicit query timing and a controlled loopback UDP transfer advancing counters without asserting payload equality. Width/unknown/short/duplicate fixtures pass. Windows pure field fixtures and macOS message-header fixtures execute on Linux; they do not prove native OS runtime. `cargo run --features counterInfo --example counters --offline` prints only interface counts. On Windows/macOS run `cargo test --features counterInfo --lib --test counters --offline` under an ordinary account; preserve native failures and do not elevate to disguise them. Packet counters, per-queue statistics, hardware diagnostics, counter reset detection and persistent history remain separate work.
-
 
 ## Connect a TLS stream
 
@@ -260,8 +249,6 @@ The helper's cooperative deadline spans numeric TCP setup plus TLS handshake. It
 System trust setup is synchronous and happens separately when creating the configuration. Certificate verification follows the caller's native trust context: a service account may differ from the desktop user. Platform verification can perform native network/cache/revocation operations, and synchronous crypto/OS verification or a stalled runtime can delay return beyond the requested deadline. This is cooperative cancellation, not a guarantee that OS background verification work can be recalled or interrupted.
 
 The returned Tokio Rustls stream uses ordinary async I/O. Subsequent reads/writes need their own cancellation, deadlines and message/body size limits; the initial handshake timeout does not apply to the entire session. The helper connects directly rather than interpreting system proxy/PAC settings or performing STARTTLS negotiation. Native Rustls and Tokio Rustls APIs remain re-exported for ALPN, private roots, client certificates, servers and upgrades; the caller owns any replacement TLS policy. The default factory uses an explicit AWS-LC provider, safe protocol versions, platform certificate verification and no client certificate, without installing a process-global crypto provider or changing OS trust.
-
-Local Linux fixtures verify unknown-CA and wrong-name rejection as TLS validation failures, private-CA encrypted exchange, preserved TCP refusal, a silent handshake deadline/connection close, and invalid-input no-connect behavior. Test trust is confined to a private client; no test CA is installed in system trust. Windows TLS library/tests compile but have not run natively. The macOS TLS build is not verified here: the crypto dependency's cross C compilation fails with the available host compiler/header setup; a proper Darwin C compiler/SDK or native Mac build is required. Run `cargo test --features tls --test tls --offline` on the target OS as an ordinary user before claiming support. No public endpoints are used by these tests.
 
 
 ## Temporary endpoint blocking
@@ -280,8 +267,6 @@ Native libnftables calls are synchronous without a hard deadline. Requests and c
 With `tls`, call `protocols::tls::acceptTls(socket, config, timeout)` on an already accepted Tokio TCP stream. The caller provides an Arc<rustls::ServerConfig> with certificates, private keys, ALPN and client-certificate verification policy. No listener, key loader, certificate provisioning or background runtime is created. No authentication defaults are substituted. A configuration without client authentication does not identify the remote user; application authorization remains the caller's responsibility.
 
 The helper consumes the socket. Failure, cancellation, invalid timeout or deadline expiry drops it. The cooperative deadline starts at this call, excludes time waiting for TCP acceptance, and does not bound later application I/O. Synchronous crypto or custom callbacks may overrun it; late successful results are rejected. The returned native server TLS stream retains access to negotiated ALPN and peer certificates. TLS errors remain native I/O errors, with no plaintext fallback.
-
-Linux local fixtures verify trusted encrypted exchange, rejected untrusted server/wrong name, invalid input and silent-peer timeout with closure, plaintext rejection, cancellation closure, and required client-certificate rejection. Windows production/tests compile; native Windows/macOS execution remains pending.
 
 
 ## Compare interface counter samples
@@ -308,8 +293,6 @@ This is outbound connection authorization and native reauthorization, distinct f
 
 The marker basis is macosBsdStartMicroseconds, with 1,000,000 representation units per second. This is native BSD start-time metadata, not a boot-unique ID or proof of microsecond clock accuracy. No private unique-ID APIs are required. Registration and metadata are separate native calls, not an atomic generation query, and a later process open cannot establish ownership of an earlier socket. Permission, visibility, sandbox and process-exit races may return native errors. Calls are synchronous without a whole-operation deadline.
 
-The actual macOS production adapter, native unit checks and common current-process/child lifecycle tests compile. Timestamp validation fixtures execute on Linux; macOS lifecycle/descriptor behavior is unverified. On a Mac under an ordinary account run `cargo test --features processInfo --lib --test processes --offline`, then `cargo run --features processInfo --example process --offline`. The lifecycle test terminates only its own fixture child. Preserve failures rather than running with sudo to conceal permission restrictions.
-
 
 ## Inspect a macOS process socket
 
@@ -319,8 +302,6 @@ The association basis is nativeProcessDescriptor: an observation-time PID/descri
 
 Scoped IPv6 uses a checked read of the native embedded-scope mode, with a second socket query bracketed by stable mode reads. Embedded zone bits are removed from the address and exposed as scopeId when nonzero. Mode-read errors or detected changes fail explicitly; non-embedded mode leaves scope unknown rather than guessing. Native reads are snapshots, not atomic with mode changes. Deadlines are checked around native calls; kernel work may return late. Non-IP/unsupported socket kinds return Unsupported; native failures remain errors.
 
-Mac proof gate: first compile and run `cc -std=c11 tests/macos.c -o /tmp/unifinetMacAbi` and `/tmp/unifinetMacAbi` against the real SDK. Then run `cargo test --features socketInfo --lib --test socket --offline` under an ordinary account. Tests inspect only their own loopback TCP listeners/streams, duplicated streams, connected/unconnected UDP and a Unix socket. Linux fixtures and Darwin source checks pass; actual Mac layout/runtime, scoped LAN sockets, sandbox restrictions and PID/descriptor reuse remain unverified. No new dependency, SDK download or privilege elevation is used.
-
 
 ## Inspect a Linux process socket
 
@@ -329,8 +310,6 @@ The same `getProcessSocket(pid, descriptor, timeout)` operation opens an anchore
 The result basis is nativeDescriptorInodeMatch, distinct from macOS's direct nativeProcessDescriptor query. This is an observed inode association; matching reads do not prove continuity through every instant or establish exclusive/historical process ownership. The library does not silently join an earlier socket row to a processHandle. Native socket cookie, inode and credential UID retain their original table meanings.
 
 Each queried table is limited to 16,384 rows and the existing 16 MiB input bound. At most four family/protocol tables are searched, under one deadline; the search stops at a unique match in a complete queried table. Truncation or ambiguous matches fail. A changed descriptor inode returns Interrupted; native permission/exit/metadata failures stay errors. NotFound means absent from the supported named TCP/UDP tables searched here, not proof the descriptor was never a socket. An unbound socket, Unix/raw socket or socket living in another network namespace may have no match. Unsupported IPv6/native queries can also fail; no empty fallback is manufactured. Regular files are Unsupported.
-
-Linux native fixtures pass for own IPv4/IPv6 TCP listener/connected/duplicate descriptors, connected/unconnected UDP, unsupported kinds and closed descriptors. Other-user permissions, cross-namespace socket passing, PID/descriptor/inode reuse and sustained churn remain unverified. Queries are synchronous and may exceed their cooperative deadline. This operation does not capture traffic, read payloads or change settings.
 
 
 ## Read macOS neighbor-cache entries
@@ -352,8 +331,6 @@ AF_LINK gateways contribute an interface, without turning their bytes into an IP
 
 IPv6 uses the same checked scope decoder as Mac sockets/neighbors and brackets the read with stable native scope-mode checks, including for scoped cross-family IP gateways. No route changes, name resolution or probes occur. Output limits and cooperative deadlines match other route adapters; native calls may return late. Windows/Linux routes retain their existing behavior.
 
-The actual Mac production manifest and native source/tests compile; Linux route/neighbor/counter/socket fixtures pass. Actual Mac SDK/native route behavior remains pending. Run the `tests/macos.c` SDK gate on a Mac, then ordinary-account `cargo test --features routeInfo,neighborInfo,counterInfo,socketInfo --lib --test routes --test neighbors --test counters --test socket --offline`. Preserve unsupported/malformed/permission errors; do not change routes to manufacture a passing test.
-
 
 ## Local packet capture
 
@@ -368,8 +345,6 @@ Select a device returned by `listCaptureDevices(limit)` (1–4096), then pass `c
 The filter is installed after native activation: the native buffer may briefly receive unfiltered traffic, although no packets are returned before filter installation succeeds. Filtering is not an authorization boundary. Buffer sizes are requests, not hard total-memory limits; the binding does not expose setter acknowledgements. Activation warnings are treated as errors by the binding.
 
 Lengths and `linkType` describe native capture records, including possible link/pseudoheaders and offload effects; they do not establish physical-wire, application or process byte totals. Timestamps preserve native seconds/microseconds without a monotonic-clock or accuracy guarantee. Statistics preserve raw native counters; availability and filter semantics vary, and zero does not prove no loss. Capture alone does not identify an owning process.
-
-The Linux proof runs only in a fresh user/network namespace and checks its own IPv4/IPv6 loopback UDP traffic, decoy filtering, snapshot truncation, nonblocking reads, statistics and repeated/failed-open handle cleanup. An isolated run timed out waiting for a selected packet and a rerun passed; native delivery timing remains under investigation. Windows/macOS source compilation has passed; native capture runtime, Windows linking and provider approval behavior remain unverified. `cargo test --all-features --offline` also needs the native capture link library installed.
 
 
 ## Packet metadata
@@ -394,19 +369,17 @@ With `routeInfo`, `system::routes::lookupRoute(destination, timeout)` asks the O
 
 A successful result describes the query context at that moment. It does not predict routing for an application's differently bound socket, source/interface selector, firewall mark, transport ports, cgroup policy, later policy changes or IPv6 zone selection. No implicit process attribution or guarantee of successful connectivity follows. Caller/broker context matters, especially if the caller runs as root. Scope selection and additional selectors are not supported yet. Windows selects an interface with `GetBestInterfaceEx`, then queries `GetBestRoute2` constrained to that interface. These are two native calls and can race with routing changes; the returned route must match the selected interface. The selected source and its reported IPv6 scope are retained separately from the route prefix/preferred-source fields. macOS uses a dedicated nonblocking routing socket with a bounded RTM_GET exchange. PID/sequence matching separates its response from unrelated events; native errors are preserved. It reports no selected source (`None`) because interface-address information is not proof of source selection. Native IPv6 scope mode is checked before and after the query. Windows code and native tests compile/link, but runtime behavior still needs a Windows machine. The blocking native work may overrun the requested deadline, so use a worker thread.
 
-macOS route lookup is implemented and its source compiles, with pure request/reply fixtures checked on Linux. Native runtime and real-SDK ABI checks (`tests/macos.c`) are still pending. Its routing socket is closed on success, error or timeout; unrelated native events are bounded to 64 receive attempts. Socket flags are configured with close-on-exec after creation; no atomic fork/exec inheritance guarantee is claimed.
+Its routing socket is closed on success, error or timeout; unrelated native events are bounded to 64 receive attempts. Socket flags are configured with close-on-exec after creation; no atomic fork/exec inheritance guarantee is claimed.
 
 
 Enable both `capture,packetInfo` to call `capturedPacket::decodeMetadata()`. **Supported link layouts** include Ethernet with up to three VLAN tags, native raw IP and IPv4/IPv6, Linux cooked v1/v2, native NULL and LOOP loopback, PPP/PPPoE, and supported 802.11 data frames with or without Radiotap. The bridge validates record and header lengths before decoding an IP snapshot. Unknown layouts, protocols, and hardware types return errors. MACsec and foreign savefile decoding are outside this bridge. Metadata omits VLAN, interface, and direction fields.
 
 Native raw IP uses DLT12 on supported hosts; savefile LINKTYPE101 is deliberately rejected here. NULL loopback family encoding is host-specific, including Npcap's documented IPv6 value24, rather than Winsock's value23. This method accepts records originating on the current supported host, not arbitrary imported pcap files. It returns the existing explicit `incompletePayload` result and retains no payload. Native captured/reported lengths remain separate evidence of truncation.
 
-The isolated Linux proof checks both `lo` and `any`, IPv4/IPv6, short and complete capture snapshots, decoy filtering and handle cleanup. Native Windows/macOS provider execution remains pending even though their mapping code compiles.
-
 
 ## Linux process-observation kernel asset
 
-The Aura-owned BPF observation source is available at `native/linux/observe.bpf.c`; see `native/linux/readme.md` for its explicit build requirements and measurement limits. Default Cargo builds do not compile or load it. This is the first native asset extraction toward reusable process-attributed traffic observation, with no standalone Rust loader yet. The existing Aura prototype builds this same source through a compatibility include. An extraction check confirmed all eight program sections stayed byte-identical and the existing nonprivileged proof passed; kernel verification/attachment still requires a separate native runtime proof.
+The Linux provider builds the kernel asset with `trafficObserve`. See [Linux observation requirements](../native/linux/readme.md) for the build and measurement basis.
 
 
 ## Native traffic observation host
@@ -470,8 +443,6 @@ Enable `http3` for pinned h30.0.8/h3-quinn0.0.10 over the existing QUIC/TLS feat
 
 Use one logical HTTP/3 driver per QUIC connection; avoid competing drivers on cloned transport handles. Driver shutdown/cancellation, later request/body deadlines, body and concurrency limits, status policy, authority-to-authenticated-identity checks and application authorization remain caller responsibilities. The constructor deadline covers initialization only, not a request. `maxFieldBytes` is the native field-section accounting limit, including protocol-defined per-field overhead; it is not a hard transport/QPACK allocation or process memory limit. Invalid/cancelled initialization drops owned handles; already-sent control frames and native close/drain work cannot be rolled back.
 
-Private loopback checks cover authenticated HTTP/3 request/response bodies, HTTP/3 version/status, ALPN and input rejection before control-stream creation, and oversized response field sections. Windows test executables compile/link but have not run; macOS crypto C-toolchain/SDK and runtime checks remain pending. This does not supply an automatic URL client, redirects, connection pooling/coalescing, proxy discovery, WebTransport, HTTP datagrams or DNS-over-HTTP3.
-
 ### DNS over QUIC
 
 Enable `dnsQuic` and configure `protocols::dns::config::NameServerConfig::quic(numericIp, serverName)` through the existing `resolverBuilder`/`createResolver` API. The native default port is 853; connection configuration can explicitly override it. `queryRecords` retains its absolute-name check, whole-lookup deadline and typed errors/results, while the factory retains its bounded 128-response cache and explicit-server/hosts-file policy. No second resolver or application-created QUIC endpoint is needed. Enabling this transport does not activate the separate generic `quic` module, rewrite OS DNS or add a plaintext fallback. Choose only the connection protocols you intend to permit.
@@ -486,15 +457,11 @@ The optional firewall controller also accepts `subnetBlock { network, prefixLeng
 
 Existing `replace(&[endpointBlock])` callers remain compatible and are converted to exact host prefixes; `subnetBlock::from(&endpointRule)` permits mixing explicit host rules into a subnet replacement. All validation precedes native mutation, preserving existing policy on invalid input. The same owned transient cleanup, namespace/session scope and native-failure behavior apply. Linux uses nftables prefixes; Windows uses native WFP host-order IPv4 masks or IPv6 prefix conditions. A native batch failure still releases this controller's blocks; this is not persistent or fail-closed policy.
 
-Linux disposable-namespace checks cover multiple addresses inside/outside IPv4 and IPv6 prefixes, family separation for `/0`, UDP/TCP selection, invalid replacement preserving policy, old exact-host conversion and cleanup. Prior endpoint lifecycle/crash and independent-controller proofs also pass after the extension. Windows mask fixtures and disposable-VM enforcement test sources compile/link but are not executed. macOS enforcement remains unsupported.
-
 ### Native process executable locations
 
 With `processInfo`, `openProcess(pid)?.image()` returns `processImage { identity, path, provider }` for the retained process handle. A process observed stopped is rejected; native permission/unavailable-data errors remain errors. The path is display metadata, not a signature, content hash, package identity or retained executable-file handle. A process can execute another image while retaining PID/start identity. A privileged policy operation must resolve and authorize its own native application target rather than treating this snapshot as an immutable identity.
 
 Linux uses pidfd target/start-marker checks around an anchored procfs executable-link read, capped at 64 KiB. Link text remains native, including ` (deleted)` and possible non-filesystem names; nothing strips that suffix or reopens/canonicalizes the result. Windows queries the retained limited-query process handle using Win32 image-path format with a 32768-unit UTF-16 cap. macOS brackets `proc_pidpath` with its existing start-marker and retained-exit checks, using the native maximum path buffer. All retain native path encoding, including non-UTF8 Unix bytes and Windows UTF-16 units. These are best-effort snapshots, not atomic exec-generation proof or historical socket attribution. Calls are synchronous and may block; use a worker.
-
-Linux checks cover own/child image reads, process exit, and a controlled same-PID exec to a private test executable followed by unlink: the path changes while start identity stays the same, then the deletion text remains intact. Windows safe decoder/unit/integration executables compile/link, and actual macOS native Rust/test sources compile. Native Windows/macOS execution, broader permissions, namespace/mount changes, rapid exec/reuse races and platform signing/package identities remain pending. No command line, environment, executable contents or automatic logging is added.
 
 
 ### Local client transports
@@ -507,8 +474,6 @@ The timeout starts at first poll, is cooperative, and rejects late native comple
 
 `UnixListener` and Windows `named_pipe` native APIs are available for explicit server construction. This library does not choose production server permissions: Unix requires a protected parent directory and deliberate socket access policy; Windows requires a deliberate DACL and local/first-instance policy. Neither a socket pathname nor pipe name authenticates the server, and client peer identity is not authorization. Authenticate before sending secrets or privileged commands. No endpoint unlink/permission changes or stale-path replacement is performed automatically.
 
-Linux local fixtures cover native byte exchange/EOF, a non-UTF-8 path in a private directory, invalid/absent endpoints, unpolled no-connect, in-flight cancellation and late-result cleanup. Pure Windows namespace fixtures also execute on Linux. Real Windows adapter/test sources compile/link (exchange and busy-error fixture prepared), and the macOS library compiles; native Windows/macOS execution and production authentication/permissions remain pending.
-
 
 ### Local peer evidence
 
@@ -517,8 +482,6 @@ With `localIpc`, `protocols::local::inspectLocalPeer(&stream)` returns tagged `l
 Windows client streams return `windowsPipeServerProcess { processId }`. For an explicitly configured connected Windows server pipe, `inspectLocalClient(&server)` returns `windowsPipeClientProcess { processId }`. Both query native pipe handles and preserve native errors; zero returned PID is invalid. A Windows server must reject remote clients in its configuration; this inspection does not prove locality, a SID, session, token rights, signature or process lifetime. It performs no impersonation or process/token opening.
 
 The result is evidence for an application policy, not authorization. Unix credentials can survive peer exit; a PID can be reused, and handles can be inherited/transferred. Opening that PID later does not establish that it is still the original peer. Do not grant privileged operations based only on message claims, a PID, the connection name, or an executable-path snapshot. Apply explicit native user/token policy and per-operation authorization in the host.
-
-Linux tests verify both directions against a separate ordinary child: its deliberately false payload PID does not replace the native PID, and the retained socket still reports the same credentials after the child exits. Windows PID-inspection fixtures compile/link and actual macOS production/test source compiles; execution, credential changes, handle transfer, namespace transitions and production authorization remain unverified.
 
 
 ### Asynchronous WebSocket handshakes
@@ -531,8 +494,6 @@ Zero/overflow deadlines fail before stream I/O. A cooperative deadline starts at
 
 Privacy: unifinet installs no logger. The pinned upstream Tungstenite implementation emits serialized client request headers and frame/message contents at TRACE, and close reasons/errors at DEBUG. Production hosts carrying credentials or private traffic must keep the `tungstenite` and `tokio_tungstenite` logging targets at INFO or stricter and avoid indiscriminately logging native response/error objects. This applies to the blocking adapter too; the library does not change process-global logging policy.
 
-Linux fixtures verify both-role frame limits, native HTTP403 error retention, Origin/authorization callback rejection, selected subprotocol and exchange/close; timeout, invalid input, cancellation and a deliberately late callback; and authenticated TLS composition with untrusted/wrong-name rejection. Fifteen affected TCP/UDP/WebSocket/TLS checks pass. Actual Windows test executables compile/link, and the macOS async adapter library compiles without TLS composition. Native Windows/macOS execution and the macOS TLS C-toolchain/SDK gate remain pending.
-
 
 ### Blocking secure WebSocket
 
@@ -541,8 +502,6 @@ With both `websocket` and `tls`, `protocols::websocket::openSecureClient(request
 The helper accepts empty or exclusively `http/1.1` ALPN configuration and rejects incompatible alternatives before stream I/O. It performs the RFC6455 HTTP/1.1 upgrade, not HTTP/2/3 extended CONNECT. Native TLS and WebSocket APIs remain in use, with the existing message/frame/write-buffer limits. The returned native connection is TLS-backed; no plaintext downgrade, DNS lookup, dial, redirect, retry, header-authentication policy or application-message authorization is added.
 
 Use a worker and an already blocking TCP socket. A nonzero representable timeout is installed separately on native reads and writes and remains set after success. These settings also affect other native socket clones; there is no restoration of prior timeouts. This is not an overall exchange or handshake deadline: scheduling, synchronous crypto and repeated successful I/O can exceed it. Use the async API for a cooperative whole-handshake deadline. Failure releases the owned handshake state; native interruptions return `WouldBlock` after dropping partial state, and other native WebSocket errors remain available as the I/O error source. Other socket owners can keep the transport alive. Upstream trace/debug privacy restrictions above still apply.
-
-Four Linux fixtures cover private-root encrypted exchange, unknown issuer/wrong name rejection, absent and HTTP/1.1 ALPN, unchanged unset global crypto provider, plaintext/malformed/invalid-deadline/incompatible-ALPN rejection without handshake bytes, retained socket timeouts and release of a stalled native TLS handshake. Nineteen combined protocol/TLS/WebSocket checks pass. Actual Windows fixture executables compile/link; native Windows/macOS execution and the macOS TLS C-toolchain/SDK proof remain pending.
 
 
 ### Routing-policy snapshots
@@ -553,7 +512,7 @@ Records retain source/destination prefixes, table ID, priority, raw action/flags
 
 Limits: nonzero representable timeout, 1..=16384 output records, shared 1 MiB datagram/16 MiB aggregate bounds and 128 attributes per row. Duplicate translated fields, malformed sizes/ranges/families/flags and invalid interface strings fail rather than broadening a selector. Output order is native and truncation is explicit. Queries are synchronous and can finish late; use a worker. Interface strings currently require valid UTF-8. Snapshots are not atomic with route/rule changes; no logging or persistence is added.
 
-Linux tests include live ordinary-account IPv4/IPv6 reads and a disposable user/network namespace proof with real marks, UID/port ranges, interfaces, goto, extended table and 64-bit tunnel selectors. Host routing was unchanged. Twenty-four ordinary checks plus the isolated proof pass. Windows/macOS policy backends are not implemented. The common API compiles for both targets; Windows policy tests compile/link but have not run natively.
+The policy-rule backend is currently Linux-only. Windows and macOS return Unsupported for this operation.
 
 ### Next-hop objects
 
@@ -571,8 +530,6 @@ println!("{} objects, truncated={}", snapshot.records.len(), snapshot.truncated)
 Records retain native family/scope/protocol/flags, interface, optional IP gateway, blackhole/FDB roles, group type/member IDs and raw member weight/reserved bytes. High weight bytes depend on kernel ABI/version; do not assume they are valid on older kernels or reuse inline route path weights. `nativeOperationFlags` retains native response evidence. Unknown attribute IDs stay visible; encapsulation, bucket placement and statistics are not translated. Optional `resilient` metadata retains bucket count, idle/unbalanced timer values and elapsed unbalanced time. Timer fields ending in `ClockTicks` are native Linux clock_t ticks, with optional omission distinct from zero; no milliseconds conversion or timer scheduling is inferred. Nested unknown IDs remain visible. No IPv6 zone is synthesized. Snapshot references can disappear or change between separate queries; this API neither resolves them automatically nor predicts forwarding.
 
 Queries are synchronous with cooperative timeouts; use a worker thread. Timeout must be nonzero/representable, output limit 1..=16384. Linux additionally bounds each native datagram to 1 MiB, received bytes to 16 MiB, each object's attributes to 128, resilient nested attributes to 128 and group members to 4096. Oversized/malformed responses and native permission/kernel failures remain errors rather than empty success. No routes, rules, capture, logging or persistence are changed.
-
-The explicit Linux disposable-namespace proof exercises IPv4/IPv6 direct and on-link gateway objects, weighted and resilient groups, blackholes, route ID references and truncation. The same proof verifies resilient bucket count and raw timers using the native clock-tick rate; bucket placement remains separate. These tests do not establish reachability or kernel forwarding selection.
 
 ### Asynchronous TCP and UDP
 
@@ -593,8 +550,6 @@ With `routeInfo`, call `system::routes::lookupRouteOnInterface(destination, inte
 Linux supplies `RTA_OIF` with the destination/effective UID; Windows passes the requested `InterfaceIndex` directly to `GetBestRoute2`; macOS supplies `RTF_IFSCOPE` and the checked 16-bit route-header index. Zero is invalid; macOS rejects indices above 65535 before native access. Invalid deadlines and native route/interface errors remain errors. This synchronous query can return late; run it on a worker thread.
 
 An interface selector is separate from an IPv6 address zone, binding a socket, or testing reachability. The API still takes `IpAddr` and cannot represent a destination zone. Source/mark/port/protocol selectors and other network compartments are not implicitly added. Returned route/source evidence remains native, with no copied or synthesized address scope. No packets are explicitly sent and no route is changed.
-
-Linux verification includes a disposable namespace with two virtual egresses and competing IPv4/IPv6 routes to the same destination, proving both explicit selections while preserving the ordinary default lookup. Windows code/tests link and macOS code compiles; native execution and the macOS SDK assertions remain pending.
 
 ### Process proxy variables
 
@@ -917,8 +872,6 @@ Records contain native device type, optional nonzero entry/correlation GUIDs, su
 
 Output accepts0..4096 with explicit `truncated`. Native enumeration is limited to4096 rows and3 resize attempts; malformed counts/byte sizes, null/duplicate handles and non-growing buffers fail. A deadline is checked around blocking native calls; it cannot cancel them. Successful late results are rejected; native API failure codes remain available. The current adapter uses modern versioned RAS structures, with no downgrade to older structures. Other operating systems return Unsupported for this provider-specific operation.
 
-For later Windows verification, run `tests/native/ras.ps1` or `cargo run --locked --features vpnInfo --example vpn` under an ordinary account. They only print counts and perform read-only native queries. The Windows test/example executables link here, but neither has run on Windows. Full-layout checks in `tests/ras.c` require a current x64 Microsoft SDK (`cl /std:c11 /W4 /WX /c tests/ras.c` from its developer prompt). This machine's older MinGW RAS header validates only shared prefixes, not the modern correlation-ID/status-substate tails.
-
 ## macOS service inventory and unified VPN dispatch
 
 With `vpnInfo`, `system::vpn::listMacosConnectionServices(timeout, maxRecords)` reads configured PPP/IPSec services visible in the default SystemConfiguration preferences. It returns service ID/type, reported enabled flag and optional raw connection status. PPP status uses a status-only reference with no callback or scheduling; IPSec status remains None because this adapter does not assume unsupported status coverage. PPP can also be non-VPN. These are configured services, including inactive ones, unlike the active-session scopes of the Linux/Windows providers. Other applications' Network Extension tunnels and every virtual interface are outside this list.
@@ -926,8 +879,6 @@ With `vpnInfo`, `system::vpn::listMacosConnectionServices(timeout, maxRecords)` 
 No service names, configuration dictionaries, connection options, credentials, endpoints or private preference files are read. No preference lock/write/commit/apply or connection start/stop is performed. Service IDs are native metadata, not authorization; Debug redacts them. Fields are sequential, not an atomic snapshot. Output0..4096 has explicit truncation. Native arrays above4096 entries fail; strings are bounded to256 UTF-16 units per ID,128 per type and512Ki UTF-16 units aggregate. Native allocations precede these checks, so they are not a hard process-memory ceiling. Missing/malformed/duplicate retained evidence and invalid PPP service status fail rather than becoming an empty/disconnected result. Unknown status numbers remain raw. Framework errors carry `macosServiceQueryError.nativeCode` as SystemConfiguration codes, not POSIX errors. Native calls can exceed the cooperative deadline.
 
 `listVpnInventory(timeout, maxRecords, provider)` offers explicit `vpnInventoryProvider::{networkManager, windowsRas, macosServices}` dispatch. Match the `vpnInventory` response variant and preserve its scope; the function does not claim equal or comprehensive VPN detection. Provider errors remain unchanged. A provider unavailable on this OS returns Unsupported.
-
-For later ordinary-account macOS verification, run `sh tests/native/vpn.sh` from the repository root. It first checks `tests/vpn.c` against the Apple SDK, then runs an explicitly ignored read-only service test. `cargo run --locked --features vpnInfo --example vpn` also selects the native provider and prints counts only. The actual Darwin source/test/example type-checks here, but Apple SDK compilation and native execution are unverified. A zero-service result would qualify only the configured-service scope, not absence of VPN traffic.
 
 ## Native interface kinds
 
@@ -970,8 +921,6 @@ Feature `queueControl` exports `control::queues::{tbfRequest, createTokenBucket,
 
 Policy persists after process exit. Remove explicitly while you control the interface lifecycle; removal matches index/handle/kind but is not a retained lifetime token and cannot protect against privileged replacement/reuse. No automatic Drop deletion, stale-tree rollback, elevation or retry. Calls share existing checked native ACK/deadline handling; failures may follow a submitted/applied change and retain networkChangeError details. Windows/macOS return Unsupported.
 
-The ignored tests/shaping.rs isolatedShaping gate requires a fresh mapped-user/network namespace and explicit proof/original-namespace environment markers. It creates/deletes a dedicated veth pair, verifies TBF identity, rejects a conflicting root request and removes TBF. A timed 64-frame Ethernet exchange checks broad rate-delay bounds at32768bytes/second; this is not hardware/offload calibration, exact burst accuracy or crash recovery proof. Never enable this gate directly in the host namespace.
-
 Windows `queueControl` exports `shapeWindowsUdp(&connectedUdpSocket, rateBitsPerSecond)`. This is application-socket outgoing IP rate shaping, including headers, not Linux-like interface shaping or other processes' traffic. Rate1..=8e12bits/second;best-effort nonadaptive qWAVE ShapeOnly. Retains socket borrow and private QoS handle;do not reconnect/change destination while active. Native service/policy/availability errors propagate;no pacing fallback,elevation or explicit service-control call. Native APIs may involve the OS service and block.
 
 Call `finish()` to observe cleanup failure;successful close removes the owned handle's flows. Failed finish retains the handle for a later attempt;Drop makes a best-effort cleanup attempt and cannot report failure. Setup errors carry `windowsShapingError` nativeCode/cleanupCode;cleanup failure leaves uncertainty even if Drop later retries. No hard deadline or measured rate guarantee. Windows source/tests link here;native qWAVE execution remains pending. `tests/native/qos.ps1 -AllowLocalFlow` checks a local UDP lifecycle;localhost may be unsupported by the native provider,which is a failed gate,not a reason to silently skip or enable services. This gate does not measure rate accuracy.
@@ -997,8 +946,6 @@ With `firewall`, `resolveWindowsApplication(absolutePath)` returns an owned opaq
 Existing native privilege/non-impersonation/ALE/reauthorization/dynamic-session failure and cleanup limits apply. New filters are not persistent,global allow rules or guaranteed existing-connection termination. Native Windows tests compile here;they have not run. `tests/native/application.ps1 -AllowLocalFilter` checks current-executable identity,one ephemeral loopback TCP endpoint blocked and restored after clear. This is a privileged test. Different-executable isolation,IPv6,native failures,existing flows and file replacement remain pending.
 
 Linux `endpointBlocker::replaceForLinuxSocketUid(nativeUid, &subnetRules)` narrows all replacement rules with nftables originating-socket UID metadata. It is not a PID/executable/signature identity or necessarily the sender task's current UID. Inherited/passed sockets may retain another owner. UID meaning follows native user/network-namespace mapping;u32::MAX is rejected. Rule validation precedes native changes;owned-table replacement,fail-open cleanup and no-global-allow semantics remain unchanged. It replaces the entire controller policy;it does not combine with previous quota/application scopes.
-
-Native isolated proof in a mapped user/network namespace passed nonmatching UID1 allow,matching UID0 block and explicit empty-rule restoration. It does not establish behavior for all UID maps,credential transitions,socket passing,IPv6 UID selectors or concurrent policy replacement. Windows application-path identity and Linux socket UID remain separate native scopes.
 
 ## Linux socket-cgroup endpoint rules
 
@@ -1027,8 +974,6 @@ MQTT packet bounds retain native codec semantics: incoming `maxPacketBytes` limi
 
 MQTT5 uses `createMqtt5Client` and, with `mqttTls`, `createMqtt5TlsClient`, with native `rumqttc::v5::MqttOptions`. Queue/host/client/keepalive/inflight validation is shared with the MQTT3 constructor. `maxIncomingBytes` replaces the native CONNECT maximum-packet-size property; `inflight` replaces receive-maximum and the outgoing inflight upper limit. Other native properties remain caller-selected. Outgoing packet size follows broker negotiation rather than a constructor-provided outgoing limit. MQTT3 and MQTT5 native event/property types stay distinct. Caller polling, privacy, queue-memory and cancellation responsibilities apply equally.
 
-Private MQTT5 fixtures verify protocol-level5 CONNECT, advertised limits, CONNACK and QoS0 publish, plus trusted/untrusted TLS. They do not establish every MQTT5 property, enhanced authentication, persistent sessions, subscription behavior or QoS2 delivery. No hidden broker, runtime or retry task is created.
-
 ## Process inventory
 
 Feature `processInfo` adds `system::processes::listProcesses(timeout, maxRecords)` for bounded numeric PID candidates: Linux verified procfs, Windows K32EnumProcesses and macOS libproc. Bounds are a positive cooperative deadline and1..=16384 output records. PID0 is omitted; returned candidates are sorted and deduplicated. A native full buffer or scan/output bound sets `truncated`; visibility restrictions and process churn can still hide processes even when false. Linux scans at most65536 directory entries. This reads no target image, command line, environment or socket payload and opens no target process handles.
@@ -1046,8 +991,6 @@ Linux joins one current-network-namespace INET_DIAG table with the process's pro
 
 Each provider scans at most16384 socket descriptors/table rows before output filtering, with underlying existing byte/scan limits and cooperative deadline. Native incompleteness remains `truncated` even if few requested-process rows survive. Missing rows do not establish no traffic; these are snapshots without byte counters, events or connection history. Linux/macOS preserve descriptor association evidence; Windows preserves table PID evidence. `unclassifiedDescriptors` is absent for table-join providers. Snapshot Debug contains endpoints/PIDs and should not enter ordinary logs.
 
-The process-list native scripts now also run controlled loopback TCP/UDP endpoint checks for both IP families and output truncation. These bind local sockets without sending application payload or changing configuration; no elevation is requested. Linux passed; Windows/macOS execution and Apple SDK/ABI qualification remain pending.
-
 
 ## SMTP transport
 
@@ -1056,10 +999,6 @@ Feature `smtp` exposes `protocols::smtp::{lettre, createSmtpClient}` using pinne
 Construction sends no mail or connection request. The returned native async transport runs on the caller's Tokio runtime. Use native `AsyncTransport`/envelope/message APIs for explicit submission; this integration does not enable the message-builder feature, pooling, automatic retries or sendmail. Cargo feature unification can enable additional native Lettre features in a consuming application, including pooling, so audit the final application's feature tree. No background delivery service is supplied.
 
 The timeout applies to native operations, not total transaction duration or hard cancellation. Wrap explicit operations in a caller deadline as needed. A timeout/drop after DATA or final submission may leave delivery uncertain; do not blindly retry and duplicate mail. Bound message/recipient allocation in the application. Avoid logging credentials, envelopes, contents or native Debug output. This is SMTP submission, not IMAP retrieval, a mail server or delivery-history storage.
-
-Private local fixtures verify constructor validation/no-runtime construction, trusted/untrusted implicit TLS, NOOP/QUIT, and failure before AUTH when mandatory STARTTLS is absent even if AUTH is advertised. They send no external email or external traffic. STARTTLS and local authenticated submission are verified below; broader retry cases and native Windows/macOS execution remain pending. Windows test source compilation is checked separately; macOS crypto/SDK build limits remain.
-
-SMTP additional verification: a local fixture now upgrades with mandatory STARTTLS, repeats EHLO inside TLS, authenticates only after encryption, submits envelope/DATA and checks final acceptance/QUIT. A second scenario receives the full message but withholds its final acknowledgment: the caller deadline expires and the connection closes. Timeout therefore does not establish that a message was unsent. No external mail is delivered; the loopback server discards the fixture.
 
 Run tests/native/smtp.sh on Linux/macOS or tests/native/smtp.ps1 on Windows for these loopback-only checks. No administrator privileges or real credentials are used. Native DATA encoding appends a CRLF before its terminator. Windows fixture sources compile here; native Windows/macOS execution and broader retry/delivery cases remain pending.
 
@@ -1081,8 +1020,6 @@ The report retains target, total elapsed and a response result. Response fields 
 
 The library first attempts native datagram ICMP sockets and can fall back to raw sockets under existing privileges. Windows/macOS permission and socket behavior remain native; this crate changes no capabilities, groups or sysctls. A native receive task starts for the explicit operation. Client drop requests task abortion; cleanup completes when the runtime schedules cancellation. Dropping the caller future cannot retract emitted packets. Whole-probe deadlines include the asynchronous send/wait but cannot preempt synchronous native setup or a stalled runtime. No packet payload is returned; report Debug and dependency debug tracing can expose target/network metadata.
 
-Linux loopback IPv4/IPv6 echo and owned-socket cleanup passed, alongside invalid-input and ICMP-error classification fixtures. Windows test sources and macOS library sources compile; native execution and cancellation/timeout under loss, privilege failures and wider raw-socket coverage remain pending. Run the prepared native scripts only with explicit loopback opt-in. The compiled protocol catalog includes `icmpProbe`; it does not probe native permissions or reachability.
-
 ## Bounded byte-stream framing
 
 Optional feature framing exports protocols::framing::newFramedStream(transport, maxFrameBytes) and framedStream. Wrap an already connected Tokio-compatible async byte stream. The wire format is exactly a four-byte unsigned big-endian payload length followed by that many bytes. Both peers must agree on this format and application schema; no serialization, message type, protocol version, authentication or encryption is implied.
@@ -1092,8 +1029,6 @@ Frame limits are1..=1MiB; empty frames are allowed. readFrame(timeout) validates
 Each operation takes exclusive mutable access: this API supports sequential request/response, not concurrent full-duplex I/O or multiplexed subscriptions. A partial read/write, EOF, malformed length, native error, deadline or cancellation after I/O starts invalidates the wrapper. Its transport value is dropped, and later operations return NotConnected; no raw transport is recoverable through this wrapper. Supply an exclusively owned transport for native close-on-failure behavior. Borrowed/shared transport values cannot force other holders to close the underlying resource. Invalid caller limits/deadlines fail without starting I/O; constructor failure drops its consumed transport. An unpolled operation does nothing.
 
 Deadlines require the caller's Tokio timers and are cooperative, with late-result rejection. A deadline detected before taking the transport preserves it because I/O has not begun. Native scheduling/runtime stalls can exceed wall time. Do not retry an ambiguous partial send automatically. Debug exposes only limit/availability; returned bytes still require the application's privacy and allocation policy. Authenticate local peers and authorize actions before exchanging privileged messages; framing supplies neither filesystem permissions nor pipe ACLs.
-
-Fixtures cover split input, empty frames, oversized declarations, truncated bodies, caller cancellation, write backpressure, validation preservation and owned-peer EOF. Linux native Unix sockets and loopback TCP pass. Windows named-pipe fixture sources compile; macOS library sources compile, while integration-test dependencies require the Apple crypto toolchain. Native Windows/macOS execution remains pending. protocols capability discovery includes framedStream; no new dependency is introduced.
 
 ## Unix local-client admission
 
@@ -1115,8 +1050,6 @@ RTT uses Linux microseconds, Windows microseconds and macOS milliseconds. Native
 
 Linux uses a bounded512byte UAPI buffer and validates field presence. Windows uses socket-local SIO_TCP_INFO v0, requiring Windows10 version1703/Server2016 or later; native unsupported/errors remain errors without fallback to enabling collection. The output is decoded as bytes so a native BOOLEAN is never assumed to be a valid Rust bool. macOS uses the public C byte offsets, avoiding the cached libc mirror's expanded bitfield layout; its SDK ABI gate must pass before native qualification. Native counters are read-only connection evidence, not a replacement for privileged global traffic collection.
 
-Linux native C-layout checks and controlled4096byte IPv4/IPv6 TCP transfer/delta checks passed, with metadata reads leaving both directions usable. Windows/macOS sources compile; native execution and the macOS SDK layout check remain pending. Prepared tcp-info native scripts run the layout gate before the controlled loopback fixture. No elevation is requested. Compiled inspection discovery includes tcpStreamInfo.
-
 ## TCP table measurements
 
 Optional tcpConnections enables tcpInfo/socketInfo and adds system::tcp::listTcpConnections(family, timeout, maxRecords). On Linux it requests INET_DIAG_INFO in the current network namespace and returns socket identity/endpoint metadata plus optional tcpStreamInfo in each native dump row. Missing attributes stay None, including states where native TCP information is unavailable. Duplicate, malformed or oversized info attributes fail the query rather than supplying ambiguous measurements.
@@ -1134,8 +1067,6 @@ Feature processTcpInfo combines tcpConnections/processSockets and adds system::t
 The Linux provider still reads the caller's current network namespace; it does not enter the target's namespace or scan arbitrary namespaces. Descriptor scans and native table acquisition each retain their existing bounded/partial semantics, including global-table truncation even if few matching rows remain. Output is1..=16384 records under a positive cooperative deadline. Native measurement basis, cookie/inode identity, missing counters and widths remain unchanged. The result supplies nativeDescriptorInodeMatch association evidence; it does not silently promote that to exclusive ownership.
 
 A process can inherit, share, pass or close a socket, and undetected ABA descriptor changes remain possible. Socket-lifetime byte counters can include traffic from before this process held it or bytes sent by another holder. These are process-associated measurements, not exact per-process causal accounting; do not add shared sockets across processes as if every total were independent. Per-query process identity does not pin descriptors or prove the same mapping in earlier samples.
-
-Linux checks verify current-process IPv4/IPv6 counter changes, stable cookies, retained identity, explicit association basis, exclusion of a controlled child listener, child-query visibility, output truncation, exit denial and detected descriptor churn. Existing process socket snapshots pass after sharing their acquisition guard. Windows/macOS source checks pass, but this measurement backend returns Unsupported there; owned-stream TCP info and process socket inspection remain separate. Compiled discovery includes processTcpConnectionInfo. Run tests/native/process-tcp.sh on Linux for the ordinary-user controlled fixture.
 
 
 ### Concurrent framed streams
@@ -1480,8 +1411,6 @@ Remote readLosses returns macosRemoteFilter: droppedReports and grantRevision ar
 A remote request rejection, malformed reply, native error or timeout closes this common session; failed/abandoned reads count once, last successful source counters remain available, and future reads return NotConnected. Reopen explicitly after resolving authorization/service failure; the adapter never joins a replacement service silently. A read admitted/drained at the server may be lost on timeout/close. Local page-limit mistakes preserve an outstanding request; complete it with its original limit or close. Shared remote queries serialize the native client in a mutex. Common trafficSession remains Send+Sync; only native connection ownership uses the already documented narrow Send wrapper, not listeners/interfaces or a blanket external trait override. In-provider scopes and their original readout/loss variants keep their behavior.
 
 Implicit FTPS uses `protocols::ftp::connectImplicitFtps(address, serverName, config, timeout)` with the same inputs and return type. TLS verification occurs before the encrypted220 greeting, followed by required PBSZ0/PROT Private acknowledgements; it sends no AUTH command. One setup deadline includes all of these stages. The numeric port is explicit (commonly990), with no port guessing, protocol auto-detection, fallback or automatic login. Native commands may change the returned client's protections; the caller owns any such overrides. The `ftps` feature enables suppaftp12.2.1's `deprecated` feature solely to expose its maintained legacy implicit constructor. Prefer explicit FTPS for new deployments. Both modes share the verified-name TLS connector for passive data channels and initially pin passive IPs to the control peer.
-
-The local FTPS gate covers both modes' encrypted1024-byte upload/download and completion acknowledgements. Implicit-specific checks cover TLS-before-greeting, PBSZ/PROT refusal, unknown CA/wrong name, malformed name/zero or unrepresentable deadline before connection, handshake/greeting timeout and cancellation cleanup, and rejection of a plaintext greeting without downgrade. These controlled fixtures do not establish compatibility with arbitrary servers, TLS session-reuse requirements or interrupted transfer recovery. Later commands/transfers still need caller bounds; failed/interrupted writes can have remote effects.
 
 
 ## Recovering a policy revision after restart
@@ -1959,8 +1888,6 @@ Keep the object alive while enforcement is required. Replacement uses the backen
 For optional policy coordination, use an independently authorized inbound scope and bind that direction to the exact request/cryptographic context. A publish installer can call inbound.replaceSourceSubnets(policy.rules()) and revocation can explicitly replace with[]; doing this chooses removal rather than a fail-closed revocation policy. The existing policy wire has no direction. Do not reuse an outbound scope's authority/approval/state for inbound source rules.
 
 Native contracts: [nftables input/source/service selectors](https://netfilter.org/projects/nftables/manpage.html) and [Windows ALE receive/accept](https://learn.microsoft.com/en-us/windows/win32/fwp/ale-layers).
-
-Linux inbound TCP qualification: the disposable namespace proof passed IPv4/IPv6 existing-connection packet blocking and new-handshake blocking, with the same existing connection resuming queued-byte delivery after clear and Drop cleanup. These rules do not inherently terminate or reset TCP sockets. This result does not establish Windows ALE or signed macOS provider behavior.
 
 ## Decode loopback packet records
 
