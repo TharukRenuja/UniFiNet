@@ -1,6 +1,6 @@
 # Unifinet
 
-Unifinet is an SDK for network monitoring, diagnostics, and network management on Linux, Windows, and macOS. The crate is currently unpublished.
+Unifinet is an SDK for network monitoring, diagnostics, and network management on Linux, Windows, and macOS.
 
 [Quickstart](docs/quickstart.md) · [Usage reference](docs/usage.md) · [Cargo features](docs/features.md) · [SDK contracts](docs/base.md) · [Architecture](docs/architecture.md) · [Native validation](docs/native.md)
 
@@ -12,8 +12,6 @@ Add Unifinet directly from GitHub in your application's `Cargo.toml`.
 [dependencies]
 unifinet = { git = "https://github.com/TharukRenuja/UniFiNet.git", rev = "4f3a752a74f020a5d39a6cefdf522c637ed29cbc" }
 ```
-
-**GitHub access is required while the repository is private.** Configure [Cargo Git authentication](https://doc.rust-lang.org/cargo/appendix/git-authentication.html) for your account or CI. This example pins an available commit. Add the [Cargo features](docs/features.md) your application needs and commit your application's `Cargo.lock` for reproducible builds.
 
 ## Status
 
