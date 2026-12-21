@@ -1,46 +1,19 @@
-# Use unifinet
+# SDK usage reference
 
-`unifinet` is a standalone Rust networking foundation. Its default normal dependency graph is empty; selected features add the native/protocol dependencies they need. It has no Aura, GUI or SQLite dependency and installs no services. Native collection and changes require explicit features, calls and OS permissions. The original JSON observation engine is available through legacyAccounting.
+**New integration?** Start with the [network monitor quickstart](quickstart.md). This reference describes individual operations, their platform behavior, and the evidence they return.
 
-From another Rust application, add a path dependency pointing to the `unifinet` directory:
+## Find an operation
 
-```toml
-[dependencies]
-unifinet = { path = "/path/to/unifinet" }
-```
+| Task | Start here |
+| --- | --- |
+| Read network state | [Interfaces](#read-local-interface-addresses), [routes](#read-native-route-records), [neighbors](#read-the-neighbor-cache), [configured DNS](#read-configured-dns) |
+| Monitor usage and connections | [Interface counters](#read-interface-traffic-counters), [counter rates](#compare-interface-counter-samples), [socket state](#inspect-socket-state), [native traffic](#native-traffic-observation-host), [packet capture](#local-packet-capture) |
+| Connect or diagnose | [TCP and UDP](#tcp-and-udp), [TCP endpoint probe](#check-a-tcp-endpoint), [TLS](#connect-a-tls-stream), [QUIC](#quic), [HTTP and WebSocket](#http-and-websocket) |
+| Control traffic | [Endpoint blocking](#temporary-endpoint-blocking), [Linux traffic shaping](#linux-token-bucket-shaping), [Linux quotas](#linux-endpoint-quotas) |
 
-Add `features = ["legacyAccounting"]` to the dependency only when using the JSON observation engine described below. Other networking consumers can select their own features independently.
+For build options, see [Cargo features](features.md). For native setup and runtime evidence, see [native validation](native.md).
 
-Run the self-checking synthetic example from this project's root:
-
-```sh
-cargo run --example usage --features legacyAccounting --offline
-cargo test --offline
-```
-
-The opt-in legacyAccounting example feeds two cumulative counter samples into `observationCore`, which produces a 20-byte sent delta and a 40-byte received delta. Those values are synthetic, not device traffic.
-
-## Current API
-
-- `measurementContext`: supplies the byte measurement basis and native process-time basis.
-- `counterSample`: one cumulative counter sample with counter identity and ownership evidence.
-- `observationCore::new`: creates an isolated collector session.
-- `ingest`: validates sample progression and produces a usage delta when consecutive evidence exists.
-- `completeSample`: records native collector loss diagnostics.
-- `getStatus`, `listProcesses`, `queryUsage`, `snapshot`: read the bounded current window.
-- `stop`: marks stopped or failed collection.
-
-The first sample and counter resets establish baselines and produce no measured usage. Conflicting duplicates and ownership changes without shared evidence are rejected. Gaps remain visible; absent evidence is not converted into zero traffic. The engine keeps up to 16,384 counters/processes and 4,096 observations; older observations are evicted and reported as partial retention.
-
-The current interface preserves the existing v0 names and JSON-shaped outputs for compatibility. `socketCookie` means the adapter's counter-instance identity within its session; the first implemented input path uses Linux socket cookies. `processStartedNs` must be interpreted using `processTimeBasis`; it is not a universal wall-clock timestamp. `observed` ownership means evidence supplied by the adapter, not a guarantee of exclusive ownership. Adapters remain responsible for native evidence and input-schema validation. The broader cross-platform contract is not yet stable.
-
-## What is available
-
-Aura's existing Linux adapter consumes its experimental collector stream and now uses this engine through compatibility exports. It remains in `platform/linux`; it is not a reusable Windows/macOS backend inside this package.
-
-Native Windows and macOS traffic collectors, enforcement, typed cross-platform connection events and portable service packaging are not implemented by this crate yet. Their APIs require platform-specific permissions and, in some cases, signed native components. Compiling this engine on an OS does not verify those capabilities there.
-
-No third-party project implementation was copied into this package. It is not published; release licensing and a stable external API remain undecided.
+**Platform availability.** Cargo features expose the APIs. At runtime, availability also depends on the OS and provider, permissions, and any required deployment setup. See the operation's documented scope before enabling it.
 
 ## Read local interface addresses
 
@@ -313,11 +286,11 @@ Linux local fixtures verify trusted encrypted exchange, rejected untrusted serve
 
 ## Compare interface counter samples
 
-With `counterInfo`, call `system::counters::compareInterfaceCounters(&previous, &current, interfaceIndex, sameCounterEpoch)`. This is pure calculation; it starts no sampler and retains no history. Set sameCounterEpoch only when your collector knows both snapshots are from the same machine, network namespace, interface lifetime and uninterrupted counter epoch. A matching index or native ID alone is insufficient. Unknown continuity returns InvalidInput; the library does not establish continuity for you.
+**Calculate a rate.** With `counterInfo`, call `system::counters::compareInterfaceCounters(&previous, &current, interfaceIndex, sameCounterEpoch)`. This is pure calculation; it starts no sampler and retains no history. Set sameCounterEpoch only when your collector knows both snapshots are from the same machine, network namespace, interface lifetime and uninterrupted counter epoch. A matching index or native ID alone is insufficient. Unknown continuity returns InvalidInput; the library does not establish continuity for you.
 
-Each byte/error/drop field becomes `counterChange::available { delta, perSecond }`, `unavailable`, or `decreased`. Missing values remain unavailable; true zero deltas remain available zero. Decreases can mean reset, wrap or discontinuity; no wrap amount is inferred. A reset that grows beyond the previous value is undetectable from these samples, which is why external continuity matters. Exact integer deltas are retained alongside floating-point rates.
+**Display the result.** Each byte/error/drop field becomes `counterChange::available { delta, perSecond }`, `unavailable`, or `decreased`. Missing values remain unavailable; true zero deltas remain available zero. Decreases can mean reset, wrap or discontinuity; no wrap amount is inferred. A reset that grows beyond the previous value is undetectable from these samples, which is why external continuity matters. Exact integer deltas are retained alongside floating-point rates.
 
-Rates divide by the difference between local query completion times. Both query durations are returned to expose sampling uncertainty. Native caching and scheduling mean this is an estimate, not an exact hardware rate or physical rate bound. Queries must have ordered, non-overlapping envelopes with positive completion-time separation. Different providers, native IDs (including changes in availability), measurement bases, widths, ambiguous rows or values exceeding a declared 32-bit width are rejected. An absent row returns NotFound even in a truncated result; this does not imply interface removal. No link rates are combined into total process traffic.
+**Interpret the estimate.** Rates divide by the difference between local query completion times. Both query durations are returned to expose sampling uncertainty. Native caching and scheduling mean this is an estimate, not an exact hardware rate or physical rate bound. Queries must have ordered, non-overlapping envelopes with positive completion-time separation. Different providers, native IDs (including changes in availability), measurement bases, widths, ambiguous rows or values exceeding a declared 32-bit width are rejected. An absent row returns NotFound even in a truncated result; this does not imply interface removal. No link rates are combined into total process traffic.
 
 
 ## Windows temporary endpoint firewall
@@ -424,7 +397,7 @@ A successful result describes the query context at that moment. It does not pred
 macOS route lookup is implemented and its source compiles, with pure request/reply fixtures checked on Linux. Native runtime and real-SDK ABI checks (`tests/macos.c`) are still pending. Its routing socket is closed on success, error or timeout; unrelated native events are bounded to 64 receive attempts. Socket flags are configured with close-on-exec after creation; no atomic fork/exec inheritance guarantee is claimed.
 
 
-Enable both `capture,packetInfo` to call `capturedPacket::decodeMetadata()` directly. The native adapter validates record lengths and removes supported native link headers before invoking the short-IP decoder. Supported host layouts are Ethernet (including up to three 802.1Q/802.1ad tags), native raw IP, native IPv4/IPv6, Linux cooked v1/v2 and native NULL loopback. Linux cooked loopback is handled explicitly. Unknown layouts/protocols/hardware types fail instead of guessing; LOOP encapsulation, wireless/MACsec and foreign savefile decoding are not implemented by this bridge. VLAN/interface/direction fields are not returned as metadata.
+Enable both `capture,packetInfo` to call `capturedPacket::decodeMetadata()`. **Supported link layouts** include Ethernet with up to three VLAN tags, native raw IP and IPv4/IPv6, Linux cooked v1/v2, native NULL and LOOP loopback, PPP/PPPoE, and supported 802.11 data frames with or without Radiotap. The bridge validates record and header lengths before decoding an IP snapshot. Unknown layouts, protocols, and hardware types return errors. MACsec and foreign savefile decoding are outside this bridge. Metadata omits VLAN, interface, and direction fields.
 
 Native raw IP uses DLT12 on supported hosts; savefile LINKTYPE101 is deliberately rejected here. NULL loopback family encoding is host-specific, including Npcap's documented IPv6 value24, rather than Winsock's value23. This method accepts records originating on the current supported host, not arbitrary imported pcap files. It returns the existing explicit `incompletePayload` result and retains no payload. Native captured/reported lengths remain separate evidence of truncation.
 
@@ -1546,7 +1519,7 @@ Optional `policySeal` enables `flowPolicyUpdate::seal(&key, binding)` and `flowP
 
 Typical recovery is: authenticate/decrypt a stored update, obtain its independent trusted revision anchor, call `flowPolicyState::recover`, then reconcile the explicitly chosen native enforcement scope. Sealing/decryption performs no file I/O or native action. Successful decryption does not authorize a request, establish a user identity or prove freshness. An attacker can replay a valid old ciphertext unless the anchor is protected against rollback; storing that anchor alongside attacker-replaceable ciphertext is insufficient. Mismatched checkpoint/anchor after a crash needs explicit reconciliation rather than resetting to zero.
 
-The host owns OS-protected key custody, rotation, atomic file replacement, durable revision coordination and permissions. Never store the key beside the record or log plaintext/key bytes. Random nonces require a per-key usage/rotation policy; keep well below the96-bit birthday bound (for example, rotate before2^24 seals across all uses of a key). The API does not enforce a global key counter. Use a dedicated policy key and a binding that distinguishes authority, profile and intended native scope. Native key-store adapters and a transaction coordinating ciphertext, revision anchor and native enforcement are not yet implemented. The optional POSIX file backend below supplies atomic ciphertext replacement only.
+The host owns OS-protected key custody, rotation, atomic file replacement, durable revision coordination and permissions. Never store the key beside the record or log plaintext/key bytes. Random nonces require a per-key usage/rotation policy; keep well below the96-bit birthday bound (for example, rotate before2^24 seals across all uses of a key). The API does not enforce a global key counter. Use a dedicated policy key and a binding that distinguishes authority, profile and intended native scope. Choose a platform-specific key adapter where appropriate. The [private file backend](#private-policy-files) and [interrupted publication helper](#interrupted-policy-publication) provide building blocks. The host still owns the independent revision anchor and native enforcement recovery.
 
 Own temporary plaintext buffers and the cipher's supported internal state are zeroized on drop; decoded active policy and the caller's key remain live as requested. This is protection for stored/transmitted records, not against a privileged attacker or malware that can read the process/key. The maintained cryptographic dependency's target/constant-time constraints still apply. The feature is opt-in and adds nothing to the default dependency tree.
 
@@ -2060,11 +2033,11 @@ For Linux forwarding queries, supply nonzero ingressInterfaceIndex and a valid s
 
 With `systemDns`, `getMacosDnsServiceOrder()` reads the current network location’s user-specified service identifiers in order. It returns `None` when no current set/order is available, and Unsupported on other OSes. Match identifiers to the service component in Dynamic Store provider scopes. This stored preference is separate from runtime DNS resolver precedence; supplemental/scoped resolvers and active state can differ. Reads are sequential and do not form an atomic DNS snapshot. Apple documents the order in [SCNetworkSetGetServiceOrder](https://developer.apple.com/documentation/systemconfiguration/scnetworksetgetserviceorder(_:)).
 
-With `tcpInfo`, `system::tcp::getSocketPathMtu(&stream, timeout)` reads the Linux connected socket’s cached IPv4/IPv6 route MTU in bytes through IP_MTU/IPV6_MTU. It sends no probe, preserves native errors, and rejects invalid returned lengths/values. Other OSes return Unsupported. The cached value can be stale; this does not establish the current end-to-end path MTU. Capability discovery exposes `inspectionOperation::socketPathMtu`.
+With `tcpInfo`, `system::tcp::getSocketPathMtu(&stream, timeout)` reads the Linux connected socket’s cached IPv4/IPv6 route MTU in bytes through IP_MTU/IPV6_MTU. It sends no probe, preserves native errors, and rejects invalid returned lengths/values. The cached value can be stale; this does not establish the current end-to-end path MTU. Capability discovery exposes `inspectionOperation::socketPathMtu`.
 
-Windows `getSocketPathMtu` uses Winsock IP_MTU/IPV6_MTU on the connected socket and preserves WSA errors. These report the system path estimate as a DWORD; returned size and zero are validated. See https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options . Windows native execution remains pending.
+**Windows.** `getSocketPathMtu` uses Winsock IP_MTU/IPV6_MTU on the connected socket and preserves WSA errors. These report the system path estimate as a DWORD; returned size and zero are validated. See https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options . Windows native execution remains pending.
 
-macOS supports `getSocketPathMtu` for connected IPv6 streams via IPV6_PATHMTU (Darwin in6.h option 44), returning the MTU from ip6_mtuinfo. IPv4 returns Unsupported. Darwin caps this result at 65535; it is a native route estimate with source-routing/interface-option limitations, not a jumbogram measurement. Source: https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet6/ip6_output.c .
+**macOS.** Connected IPv6 streams use `getSocketPathMtu` via IPV6_PATHMTU (Darwin in6.h option 44), returning the MTU from ip6_mtuinfo. IPv4 returns Unsupported. Darwin caps this result at 65535; it is a native route estimate with source-routing/interface-option limitations, not a jumbogram measurement. Source: https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet6/ip6_output.c .
 
 Neighbor records now include optional `cacheAges` with Linux confirmed/used/updated elapsed ages in USER_HZ clock ticks. These are not internal kernel jiffies, timestamps or proof of reachability. Native zero and u32 wrapping remain intact; missing attributes and other OS providers return None. This adds a public struct field, so downstream neighborRecord literals need updating. Kernel conversion: https://github.com/torvalds/linux/blob/master/net/core/neighbour.c .
 
@@ -2081,3 +2054,27 @@ The `tcpInfo` measurement feature also exports `system::tcp::getDatagramPathMtu(
 Queue inventory exposes optional `fifoCapacity::packets(value)` or `fifoCapacity::bytes(value)` for native pfifo/bfifo options. Zero remains reported zero. Missing options remain None, malformed lengths fail, and decoded options no longer appear as unmodeled. This adds a public queueDiscipline field requiring downstream struct-literal updates.
 
 Queue records expose optional `fairQueue` FQ-CoDel settings: target/interval in native microseconds, packet/memory limits and ECN. Missing fields remain None; unknown option IDs are retained, duplicate or malformed modeled options fail. Kernel time conversion can quantize requested values (5000us read back as4999us on the proof host). Public struct literals need the new field.
+
+## Legacy JSON accounting
+
+Enable `legacyAccounting` when a consumer uses `observationCore` or its JSON outputs. Run the synthetic example from the SDK checkout:
+
+```sh
+cargo run --locked --features legacyAccounting --example usage
+```
+
+The opt-in legacyAccounting example feeds two cumulative counter samples into `observationCore`, which produces a 20-byte sent delta and a 40-byte received delta. Those values are synthetic, not device traffic.
+
+### Legacy accounting API
+
+- `measurementContext`: supplies the byte measurement basis and native process-time basis.
+- `counterSample`: one cumulative counter sample with counter identity and ownership evidence.
+- `observationCore::new`: creates an isolated collector session.
+- `ingest`: validates sample progression and produces a usage delta when consecutive evidence exists.
+- `completeSample`: records native collector loss diagnostics.
+- `getStatus`, `listProcesses`, `queryUsage`, `snapshot`: read the bounded current window.
+- `stop`: marks stopped or failed collection.
+
+The first sample and counter resets establish baselines and produce no measured usage. Conflicting duplicates and ownership changes without shared evidence are rejected. Gaps remain visible; absent evidence is not converted into zero traffic. The engine keeps up to 16,384 counters/processes and 4,096 observations; older observations are evicted and reported as partial retention.
+
+The current interface preserves the existing v0 names and JSON-shaped outputs for compatibility. `socketCookie` means the adapter's counter-instance identity within its session; the first implemented input path uses Linux socket cookies. `processStartedNs` must be interpreted using `processTimeBasis`; it is not a universal wall-clock timestamp. `observed` ownership means evidence supplied by the adapter, not a guarantee of exclusive ownership. Adapters remain responsible for native evidence and input-schema validation. The broader cross-platform contract is not yet stable.

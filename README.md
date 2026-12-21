@@ -2,7 +2,7 @@
 
 Unifinet is an SDK for network monitoring, diagnostics, and network management on Linux, Windows, and macOS. The crate is currently unpublished.
 
-[Usage](docs/usage.md) · [Cargo features](docs/features.md) · [SDK contracts](docs/base.md) · [Native validation](docs/native.md)
+[Quickstart](docs/quickstart.md) · [Usage reference](docs/usage.md) · [Cargo features](docs/features.md) · [SDK contracts](docs/base.md) · [Native validation](docs/native.md)
 
 ## Status
 
@@ -51,10 +51,4 @@ The SDK's all-feature build checks that the feature set compiles together. The c
 
 Native adapter entries describe the available SDK APIs. The [native validation guide](docs/native.md) records execution gates and platform prerequisites. The interface graph uses successive counter samples with confirmed continuity. Socket snapshots report endpoints and available process evidence. The app owns polling, graph history, process labels, retention, and how it displays unavailable data.
 
-## Start with the monitor APIs
-
-- Use `interfaces` and `inventory` for addresses and link metadata.
-- Use `counterInfo` for cumulative interface counters and interval rate estimates.
-- Use `socketInfo` or `processSockets` for endpoint and process views.
-- Use `routeInfo`, `neighborInfo`, and `systemDns` for network details.
-- Add `trafficObserve` when the app can meet its platform's scope and deployment requirements.
+**Integrating a monitor?** Follow the [quickstart](docs/quickstart.md) for a feature list, an ordinary-user counter example, and platform setup.

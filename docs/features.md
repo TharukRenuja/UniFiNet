@@ -1,8 +1,22 @@
-# Optional SDK integrations
+# Cargo features
 
-Unifinet supplies networking primitives. Applications choose and own service executables, installation, updates, approval UX, trusted-client policy and deployment secrets. No service is installed automatically.
+**The default build has no normal external dependencies.** Add features to the consumer dependency for the workflows you want. See the [quickstart](quickstart.md) for the monitor example and [Cargo.toml](../Cargo.toml) for the complete feature list and dependencies.
 
-See the [base SDK contract](base.md) for compatibility decisions and verification boundaries.
+## Choose features by workflow
+
+| Workflow | Cargo features to look at |
+| --- | --- |
+| Interface and network inventory | `interfaces`, `inventory`, `counterInfo`, `routeInfo`, `neighborInfo`, `systemDns`, `proxyInfo`, `topology` |
+| Connections and processes | `socketInfo`, `processInfo`, `processSockets`, `tcpInfo`, `tcpConnections`, `processTcpInfo` |
+| Traffic and packet capture | `trafficObserve`, `capture`, `packetInfo` |
+| Controls, shaping, and quotas | `interfaceControl`, `addressControl`, `routeControl`, `dnsControl`, `firewall`, `queueInfo`, `queueControl`, `packetQuota`, `packetPacing` |
+| Wi-Fi, VPN, and tunnels | `wifiInfo`, `wifiScan`, `wifiControl`, `vpnInfo`, `vpnControl`, `tunnel` |
+| Protocols | `transportAsync`, `tls`, `quic`, `http`, `http3`, `websocket`, `dns`, `dnsTls`, `dnsHttps`, `dnsQuic`, `mqtt`, `mqttTls`, `smtp`, `imap`, `ssh`, `sftp`, `ftps` |
+| Local integration | `localIpc`, `actionAuth`, `hostPolicy`, `policyStore`, platform-specific credential features |
+
+**Applications own deployment.** They choose service executables, installation, approvals, trusted clients, and deployment secrets. Use [native validation](native.md) to confirm what works on the installed target and the [SDK contract](base.md) for compatibility and evidence boundaries.
+
+## Linux execution observation
 
 `trafficObserve` also provides a separately opened Linux [successful-exec source](executions.md), with cgroup-subtree scope and explicit diagnostic/session limits. It does not automatically enable executable-bound policy. `inspectionOperation::executionObservation` reports its compiled support.
 
@@ -39,11 +53,19 @@ The default build has no normal external dependencies. Optional Linux firewall s
 
 These helpers do not prescribe a service installer, global user roles, product storage retention or approval UI. Keep native permissions, resource cleanup and validation intact when selecting features. Moving service deployment to consumer guidance does not waive qualification of native code shipped by the SDK.
 
-macosFilter report compatibility: process capture is explicitly enabled per subscription with enableProcessEvidence. Pages with that evidence use UNFR version2; updated decoders read versions1/2, old peers reject2. Default records retain version1 encoding. The maximum supported page is now828448 bytes. The new optional processes field is on the existing non-exhaustive report model. Update native report consumers before opting in.
+## Compatibility notes
+
+### macOS traffic reports
+
+Enable process evidence per subscription with `enableProcessEvidence`. **Update report consumers before enabling it.** Pages that carry process evidence use UNFR version 2. Updated decoders read versions 1 and 2, while older peers reject version 2. Default records retain version 1 encoding. The maximum supported page is 828,448 bytes. The non-exhaustive report model carries evidence in the optional `processes` field.
+
+### Packet layouts and firewall selectors
 
 packetInfo adds explicit `packetFormat::ieee80211` and `packetFormat::radiotap` layouts for unencrypted, unfragmented 802.11 data carrying RFC 1042 LLC/SNAP IP. Native capture recognizes DLT 105/127. These variants do not parse radio metrics, management/control frames, encrypted payloads, fragments or A-MSDU. Existing exhaustive matches need the new variants; no dependency/default-feature changes.
 
 firewall adds a separate inboundBlocker/createTransientInboundBlocker with explicit source/local-port replacement. New controlOperation::inboundBlock and nativeScope::networkNamespaceInputPackets/windowsAleReceiveAccept enum variants require downstream exhaustive matches to be updated. No new dependencies/default features; native scope differences and runtime gates remain explicit.
+
+### Route and DNS evidence
 
 With `routeInfo,topology`, `system::routes::listObservedRouteGraph` brackets the route/next-hop graph read with native invalidation evidence. It reports queued changes, loss/resync requests, and unsupported next-hop watchers. A clean notification interval is not an atomic snapshot or proof that the kernel view did not change.
 

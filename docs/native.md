@@ -1,8 +1,14 @@
-# Native validation handoff
+# Native validation
+
+**Choose the level of evidence you need.** A build confirms compilation, an ordinary run tests the selected workflows on that OS, and a privileged or signed fixture qualifies a specific native lifecycle.
+
+## Start with ordinary-user checks
 
 Run from the standalone unifinet checkout. Python 3.11+ (3.13 matches CI), the Rust toolchain required by Cargo.toml/dependencies, Git and the platform linker are needed. Dependencies can download during the first build; use `--offline` once cached. Keep the lockfile unchanged. These are development checks, not an installer or a claim of complete platform support.
 
 For a single-command machine check with a summary report, see [Check a machine](check.md). The same entry point supports --suite --run on Windows, macOS and Linux.
+
+## Linux execution observation checks
 
 The separate [successful-exec source](executions.md) has an ordinary schema/parser/native-helper gate: `cargo test --locked --features trafficObserve --lib --test traffic`. It needs Linux BPF build prerequisites, but these ordinary fixtures do not load/attach BPF, migrate tasks or change cgroups. Privileged traffic fixtures stay ignored. This does not qualify the new exec source's verifier acceptance, live counts or detach/crash cleanup; the existing traffic collector proof does not test that separate asset.
 
@@ -10,7 +16,7 @@ Retained-scope checks use `cargo test --locked --features hostPolicy,trafficObse
 
 The pidfd task-storage source's ordinary gate is `cargo test --locked --features trafficObserve,processInfo --lib --test traffic`. It opens/parses embedded schemas, checks actual retained pidfd duplication/close-on-exec, exercises strict data/terminal-state models and runs the shared native counter helper with controlled substitutes. It does not load BPF, update kernel maps or attach hooks. Existing privileged traffic fixtures remain ignored and do not qualify this separate asset. Live startup/exec/nonleader-exec/namespace/scope-loss and detach/crash proof requires a separately authorized native environment.
 
-Named groups also remain available:
+## Plan, build, or run a named group
 
 ```sh
 python3 -I tests/native/verify.py --group system
