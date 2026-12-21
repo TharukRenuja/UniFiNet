@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="515" viewBox="0 0 760 515" role="img" aria-labelledby="title description">
+  <title id="title">Unifinet roadmap coverage</title>
+  <desc id="description">Checked checklist items by category. Shared SDK: 8 of 10. Interfaces, addressing and routing: 19 of 23. DNS and proxies: 20 of 23. Processes and sockets: 7 of 10. Live traffic, accounting and capture: 23 of 30. Firewall and policy: 24 of 31. Shaping and quotas: 24 of 34. Wi-Fi, VPN and tunnels: 8 of 13. Transports and application protocols: 15 of 17. Local IPC and authorization: 12 of 14. Diagnostics and discovery: 6 of 8. Validation and handoff: 15 of 20.</desc>
+  <rect width="760" height="515" rx="12" fill="#101a29"/>
+  <g font-family="system-ui, sans-serif">
+    <text x="24" y="37" font-size="23" font-weight="700" fill="#f2f7fc">Roadmap coverage by category</text>
+    <text x="24" y="61" font-size="14" fill="#aebfd2">Checked items · November 9, 2026 checkpoint</text>
+    <text x="24" y="103" font-size="15" fill="#eef5fc">Shared SDK</text>
+    <rect x="325" y="90" width="320" height="16" rx="4" fill="#304158"/>
+    <rect x="325" y="90" width="256.0" height="16" rx="4" fill="#45d3b1"/>
+    <text x="735" y="103" text-anchor="end" font-size="15" fill="#eef5fc">8/10</text>
+    <text x="24" y="135" font-size="15" fill="#eef5fc">Interfaces, addressing and routing</text>
+    <rect x="325" y="122" width="320" height="16" rx="4" fill="#304158"/>
+    <rect x="325" y="122" width="264.3" height="16" rx="4" fill="#45d3b1"/>
+    <text x="735" y="135" text-anchor="end" font-size="15" fill="#eef5fc">19/23</text>
+    <text x="24" y="167" font-size="15" fill="#eef5fc">DNS and proxies</text>
+    <rect x="325" y="154" width="320" height="16" rx="4" fill="#304158"/>
+    <rect x="325" y="154" width="278.3" height="16" rx="4" fill="#45d3b1"/>
+    <text x="735" y="167" text-anchor="end" font-size="15" fill="#eef5fc">20/23</text>
+    <text x="24" y="199" font-size="15" fill="#eef5fc">Processes and sockets</text>
+    <rect x="325" y="186" width="320" height="16" rx="4" fill="#304158"/>
+    <rect x="325" y="186" width="224.0" height="16" rx="4" fill="#45d3b1"/>
+    <text x="735" y="199" text-anchor="end" font-size="15" fill="#eef5fc">7/10</text>
+    <text x="24" y="231" font-size="15" fill="#eef5fc">Live traffic, accounting and capture</text>
+    <rect x="325" y="218" width="320" height="16" rx="4" fill="#304158"/>
+    <rect x="325" y="218" width="245.3" height="16" rx="4" fill="#45d3b1"/>
+    <text x="735" y="231" text-anchor="end" font-size="15" fill="#eef5fc">23/30</text>
+    <text x="24" y="263" font-size="15" fill="#eef5fc">Firewall and policy</text>
+    <rect x="325" y="250" width="320" height="16" rx="4" fill="#304158"/>
+    <rect x="325" y="250" width="247.7" height="16" rx="4" fill="#45d3b1"/>
+    <text x="735" y="263" text-anchor="end" font-size="15" fill="#eef5fc">24/31</text>
+    <text x="24" y="295" font-size="15" fill="#eef5fc">Shaping and quotas</text>
+    <rect x="325" y="282" width="320" height="16" rx="4" fill="#304158"/>
+    <rect x="325" y="282" width="225.9" height="16" rx="4" fill="#45d3b1"/>
+    <text x="735" y="295" text-anchor="end" font-size="15" fill="#eef5fc">24/34</text>
+    <text x="24" y="327" font-size="15" fill="#eef5fc">Wi-Fi, VPN and tunnels</text>
+    <rect x="325" y="314" width="320" height="16" rx="4" fill="#304158"/>
+    <rect x="325" y="314" width="196.9" height="16" rx="4" fill="#45d3b1"/>
+    <text x="735" y="327" text-anchor="end" font-size="15" fill="#eef5fc">8/13</text>
+    <text x="24" y="359" font-size="15" fill="#eef5fc">Transports and application protocols</text>
+    <rect x="325" y="346" width="320" height="16" rx="4" fill="#304158"/>
+    <rect x="325" y="346" width="282.4" height="16" rx="4" fill="#45d3b1"/>
+    <text x="735" y="359" text-anchor="end" font-size="15" fill="#eef5fc">15/17</text>
+    <text x="24" y="391" font-size="15" fill="#eef5fc">Local IPC and authorization</text>
+    <rect x="325" y="378" width="320" height="16" rx="4" fill="#304158"/>
+    <rect x="325" y="378" width="274.3" height="16" rx="4" fill="#45d3b1"/>
+    <text x="735" y="391" text-anchor="end" font-size="15" fill="#eef5fc">12/14</text>
+    <text x="24" y="423" font-size="15" fill="#eef5fc">Diagnostics and discovery</text>
+    <rect x="325" y="410" width="320" height="16" rx="4" fill="#304158"/>
+    <rect x="325" y="410" width="240.0" height="16" rx="4" fill="#45d3b1"/>
+    <text x="735" y="423" text-anchor="end" font-size="15" fill="#eef5fc">6/8</text>
+    <text x="24" y="455" font-size="15" fill="#eef5fc">Validation and handoff</text>
+    <rect x="325" y="442" width="320" height="16" rx="4" fill="#304158"/>
+    <rect x="325" y="442" width="240.0" height="16" rx="4" fill="#b8a5fb"/>
+    <text x="735" y="455" text-anchor="end" font-size="15" fill="#eef5fc">15/20</text>
+    <text x="24" y="493" font-size="14" fill="#aebfd2">Teal: SDK roadmap categories · Purple: validation and handoff</text>
+  </g>
+</svg>

@@ -1,0 +1,54 @@
+# Unifinet
+
+Unifinet is a Rust SDK for network monitoring, diagnostics, and network management on Linux, Windows, and macOS. The crate is currently unpublished.
+
+[Usage](docs/usage.md) · [Cargo features](docs/features.md) · [SDK contracts](docs/base.md) · [Native validation](docs/native.md)
+
+## Status
+
+[![Roadmap coverage: 77.5%](https://img.shields.io/badge/roadmap_coverage-77.5%25-167d69)](#reading-the-map)
+[![Checklist: 181 of 233](https://img.shields.io/badge/checklist-181%20of%20233-167d69)](#reading-the-map)
+[![Recorded CI checkpoint: 6 of 6 targets](https://img.shields.io/badge/CI_at_faec333-6%20of%206-315eb6)](docs/ci.md)
+
+[![Roadmap progress map for networking, protocols, policy and validation](docs/progress.svg)](#reading-the-map)
+
+### Reading the map
+
+At the November 9, 2026 checkpoint, **181 of 233** roadmap items were checked. The **77.5%** figure averages coverage across 12 equally weighted categories. Checked items record documented implementation or handoff milestones. The six-target CI badge refers to the recorded run at `faec333`. Native runtime qualification varies by feature, platform, and execution environment.
+
+## SDK capabilities
+
+Applications can include the full set of SDK capabilities that fit their target and deployment. Cargo features select the APIs at build time. At runtime, show compiled capabilities with their actual native availability, including permission failures and incomplete data.
+
+| Area | Available APIs |
+| --- | --- |
+| Network state | Interfaces, addresses, counters, routes, neighbors, DNS, proxies, processes and sockets |
+| Traffic observation | Native flow sources, accounting, optional packet capture and packet metadata |
+| Network control | Interface, address, route and DNS changes, firewall and policy helpers, shaping and quotas |
+| Connectivity | Wi-Fi and VPN inventory and selected controls, tunnel devices |
+| Protocols | TCP, UDP, TLS, QUIC, HTTP, HTTP/3, WebSocket, DNS transports, MQTT, SMTP, IMAP, SSH, SFTP and FTPS |
+| Host integration | Local IPC, authorization evidence, policy storage and platform credential providers |
+| Diagnostics | Reachability probes, local discovery and path measurements |
+
+See the [feature guide](docs/features.md) for Cargo combinations and the [usage guide](docs/usage.md) for operation scope. Capture, traffic collectors, control APIs and signed providers have platform-specific prerequisites. Applications choose when to activate them and supply the permissions, approval flows and deployment setup they require.
+
+## Network monitor status
+
+| What the app shows | Linux | Windows | macOS |
+| --- | --- | --- | --- |
+| Interfaces, IP addresses, and link details | Native adapters | Native adapters | Native adapters |
+| Current upload and download by interface | Counter snapshots and rate estimates | Counter snapshots and rate estimates | Counter snapshots and rate estimates |
+| Routes, neighbors, and configured DNS | Native snapshots | Native snapshots | Native snapshots |
+| TCP and UDP endpoints | System socket tables | System socket tables | Bounded scan of visible processes |
+| Connections associated with a process | Scoped socket evidence | Native PID evidence | Per-process socket inspection, subject to visibility |
+| Live traffic by app or flow | Scoped cgroup BPF; live qualification pending | ETW source; native qualification pending | Network Extension reports; signed qualification pending |
+
+Native adapter entries describe the available SDK APIs. The [native validation guide](docs/native.md) records execution gates and platform prerequisites. The interface graph uses successive counter samples with confirmed continuity. Socket snapshots report endpoints and available process evidence. The app owns polling, graph history, process labels, retention, and how it displays unavailable data.
+
+## Start with the monitor APIs
+
+- Use `interfaces` and `inventory` for addresses and link metadata.
+- Use `counterInfo` for cumulative interface counters and interval rate estimates.
+- Use `socketInfo` or `processSockets` for endpoint and process views.
+- Use `routeInfo`, `neighborInfo`, and `systemDns` for network details.
+- Add `trafficObserve` when the app can meet its platform's scope and deployment requirements.
