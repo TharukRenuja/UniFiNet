@@ -1,14 +1,12 @@
 # Unifinet
 
-Unifinet is a Rust SDK for network monitoring, diagnostics, and network management on Linux, Windows, and macOS. The crate is currently unpublished.
+Unifinet is an SDK for network monitoring, diagnostics, and network management on Linux, Windows, and macOS. The crate is currently unpublished.
 
 [Usage](docs/usage.md) · [Cargo features](docs/features.md) · [SDK contracts](docs/base.md) · [Native validation](docs/native.md)
 
 ## Status
 
-[![Roadmap coverage: 77.5%](https://img.shields.io/badge/roadmap_coverage-77.5%25-167d69)](#reading-the-map)
-[![Checklist: 181 of 233](https://img.shields.io/badge/checklist-181%20of%20233-167d69)](#reading-the-map)
-[![Recorded CI checkpoint: 6 of 6 targets](https://img.shields.io/badge/CI_at_faec333-6%20of%206-315eb6)](docs/ci.md)
+[![Roadmap coverage: 77.5%](https://img.shields.io/badge/roadmap_coverage-77.5%25-167d69)](#reading-the-map) [![Checklist: 181 of 233](https://img.shields.io/badge/checklist-181%20of%20233-167d69)](#reading-the-map) [![Recorded CI checkpoint: 6 of 6 targets](https://img.shields.io/badge/CI_at_faec333-6%20of%206-315eb6)](docs/ci.md)
 
 [![Roadmap progress map for networking, protocols, policy and validation](docs/progress.svg)](#reading-the-map)
 
@@ -31,6 +29,14 @@ Applications can include the full set of SDK capabilities that fit their target 
 | Diagnostics | Reachability probes, local discovery and path measurements |
 
 See the [feature guide](docs/features.md) for Cargo combinations and the [usage guide](docs/usage.md) for operation scope. Capture, traffic collectors, control APIs and signed providers have platform-specific prerequisites. Applications choose when to activate them and supply the permissions, approval flows and deployment setup they require.
+
+## Shipping with Unifinet
+
+1. Pin the SDK revision in the consumer workspace. Use a path dependency during local integration. Select shared and target-specific Cargo features in the consumer's manifest.
+2. Build the consumer for each release target with its actual feature set and native build dependencies. Run the app as an ordinary user and verify every workflow it exposes by default.
+3. Qualify optional privileged workflows in their native environments. Package or document prerequisites for capture, drivers and signed providers as appropriate. Show a setup or preview state until the installed app can use the feature.
+
+The SDK's all-feature build checks that the feature set compiles together. The consumer's release checks establish what users can actually run. A public SDK release also needs a licensing decision and release validation.
 
 ## Network monitor status
 
