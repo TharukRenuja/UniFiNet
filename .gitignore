@@ -3,6 +3,7 @@
 /AGENTS.md
 /.agents/
 /.codex/
+/.gemini/
 .env
 .env.*
 *.log
