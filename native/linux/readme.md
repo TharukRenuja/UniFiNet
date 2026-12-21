@@ -10,6 +10,11 @@ The asset records cgroup skb lengths, requested peers, observed flow tuples, and
 
 Use [native traffic observation](../../docs/usage.md#native-traffic-observation-host) for the public SDK calls and [native validation](../../docs/native.md) for ordinary checks and qualification boundaries.
 
-## License scope
+## Licenses
 
-The programs declare `GPL` or `Dual BSD/GPL` in their BPF loader license sections. Linux uses these values for kernel compatibility checks. The [repository MIT grant](../../LICENSE) excludes these BPF source files and headers. See [Linux BPF licensing](https://www.kernel.org/doc/html/latest/bpf/bpf_licensing.html) for the loader rules.
+| Files | Source license |
+| --- | --- |
+| `observe.bpf.c`, `counters.h`, `ipv6.h` | [BSD-2-Clause](../../LICENSES/BSD-2-Clause.txt) or [GPL-2.0-only](../../LICENSES/GPL-2.0-only.txt) |
+| `executions.bpf.c`, `executions.h`, `bindings.bpf.c`, `bindings.h` | [GPL-2.0-only](../../LICENSES/GPL-2.0-only.txt) |
+
+The SPDX identifiers mark the source licenses. The programs also supply `GPL` or `Dual BSD/GPL` to the loader for the kernel's compatibility checks. See [Linux BPF licensing](https://www.kernel.org/doc/html/latest/bpf/bpf_licensing.html) for the loader rules.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0-only
+
 #pragma once
 
 // Locate only the visible TCP/UDP header; this does not validate options or authenticate AH.

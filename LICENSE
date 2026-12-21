@@ -1,4 +1,4 @@
-This license applies to the project-owned Unifinet source and documentation, excluding the BPF source files and headers under native/linux/. Third-party components retain their own terms.
+Unifinet uses the MIT License. The Linux BPF sources and headers use the licenses marked in their files. License texts are in LICENSES/. Third-party components retain their own licenses.
 
 MIT License
 

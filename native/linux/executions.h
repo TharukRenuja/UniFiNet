@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
 #pragma once
 
 static __always_inline void executionFault(__u32 index)

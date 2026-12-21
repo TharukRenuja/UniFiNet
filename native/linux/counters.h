@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0-only
+
 #pragma once
 
 static __always_inline struct socketCounters *getCounters(__u64 socketCookie)

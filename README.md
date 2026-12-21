@@ -64,4 +64,4 @@ Native adapter entries describe the available SDK APIs. The [native validation g
 
 ## License
 
-Unifinet's SDK code and docs use the [MIT License](LICENSE). The Linux BPF files have separate licensing requirements. See [third-party notices](THIRD-PARTY-NOTICES.md) for the projects we build on.
+Unifinet uses the [MIT License](LICENSE). The [Linux BPF files](native/linux/readme.md#licenses) have their own licenses. See [third-party notices](THIRD-PARTY-NOTICES.md) for the projects we build on.
