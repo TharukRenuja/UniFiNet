@@ -1,6 +1,6 @@
 # Base SDK contract
 
-Unifinet 0.1.0 is an unpublished, feature-selected SDK. This guide describes the consumer contract. Native support varies by platform. Licensing and final release qualification remain open.
+Unifinet 0.1.0 is a feature-selected SDK. This guide describes the consumer contract. Native support varies by platform. See [LICENSE](../LICENSE) for the scope of the SDK's MIT license.
 
 ## Feature selection
 

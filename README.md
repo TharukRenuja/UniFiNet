@@ -61,3 +61,7 @@ The SDK's all-feature build checks that the feature set compiles together. The c
 Native adapter entries describe the available SDK APIs. The [native validation guide](docs/native.md) records execution gates and platform prerequisites. The interface graph uses successive counter samples with confirmed continuity. Socket snapshots report endpoints and available process evidence. The app owns polling, graph history, process labels, retention, and how it displays unavailable data.
 
 **Integrating a monitor?** Follow the [quickstart](docs/quickstart.md) for a feature list, an ordinary-user counter example, and platform setup.
+
+## License
+
+The project-owned SDK code and documentation use the [MIT License](LICENSE). See the license file for the scope of the grant and the Linux BPF exception.
