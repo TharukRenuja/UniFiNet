@@ -6,13 +6,13 @@ Unifinet is an SDK for network monitoring, diagnostics, and network management o
 
 ## Status
 
-[![Roadmap coverage: 77.5%](https://img.shields.io/badge/roadmap_coverage-77.5%25-167d69)](#reading-the-map) [![Checklist: 181 of 233](https://img.shields.io/badge/checklist-181%20of%20233-167d69)](#reading-the-map) [![Recorded CI checkpoint: 6 of 6 targets](https://img.shields.io/badge/CI_at_faec333-6%20of%206-315eb6)](docs/ci.md)
+[![Roadmap coverage: 77.5%](https://img.shields.io/badge/roadmap_coverage-77.5%25-167d69)](#reading-the-map) [![Checklist: 181 of 233](https://img.shields.io/badge/checklist-181%20of%20233-167d69)](#reading-the-map) [![Verify on main](https://github.com/TharukRenuja/UniFiNet/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/TharukRenuja/UniFiNet/actions/workflows/verify.yml?query=branch%3Amain)
 
 [![Roadmap progress map for networking, protocols, policy and validation](docs/progress.svg)](#reading-the-map)
 
 ### Reading the map
 
-At the November 9, 2026 checkpoint, **181 of 233** roadmap items were checked. The **77.5%** figure averages coverage across 12 equally weighted categories. Checked items record documented implementation or handoff milestones. The six-target CI badge refers to the recorded run at `faec333`. Native runtime qualification varies by feature, platform, and execution environment.
+At the November 9, 2026 checkpoint, **181 of 233** roadmap items were checked. The **77.5%** figure averages coverage across 12 equally weighted categories. Checked items record documented implementation or handoff milestones. The Verify badge tracks GitHub Actions on remote `main`. See the [CI guide](docs/ci.md) for the recorded six-target checkpoint and its verification scope. Native runtime qualification varies by feature, platform, and execution environment.
 
 ## SDK capabilities
 
