@@ -12,6 +12,7 @@ pub enum controlOperation {
     interfaceFairQueue,
     interfaceFifoQueue,
     interfacePriorityQueue,
+    interfaceNetemQueue,
     socketFlowShape,
     packetDevice,
     /// Guarded lease receiver; compiled support does not supply durable authority.
@@ -99,13 +100,15 @@ pub fn getCompiledCapability(operation: controlOperation) -> compiledCapability 
             windows,
             nativeScope::windowsPathIdentity,
         ),
-        interfaceTokenBucket | interfaceFairQueue | interfaceFifoQueue | interfacePriorityQueue => {
-            (
-                cfg!(feature = "queueControl"),
-                linux,
-                nativeScope::interfaceEgress,
-            )
-        }
+        interfaceTokenBucket
+        | interfaceFairQueue
+        | interfaceFifoQueue
+        | interfacePriorityQueue
+        | interfaceNetemQueue => (
+            cfg!(feature = "queueControl"),
+            linux,
+            nativeScope::interfaceEgress,
+        ),
         socketFlowShape => (
             cfg!(feature = "queueControl"),
             windows,

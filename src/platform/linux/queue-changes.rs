@@ -339,3 +339,183 @@ mod priorityChecks {
         assert_eq!(priorityMessage(request, false).attributes.len(), 1);
     }
 }
+
+/// Native loss unit is a u32 fraction of `UINT32_MAX`, not a percentage: sch_netem.c's
+/// CLG_RANDOM model compares `q->loss >= get_crandom()` against a full-range u32 draw, and
+/// iproute2 scales with `rint(per * UINT32_MAX)`. Integer half-up rounding matches that without
+/// floats; 0 stays 0 (loss disabled) and 100 becomes `UINT32_MAX` (effectively every packet).
+fn netemLossRaw(percent: u8) -> u32 {
+    ((percent as u64 * u32::MAX as u64 + 50) / 100) as u32
+}
+fn netemOptions(request: crate::control::queues::netemQueueRequest) -> Vec<u8> {
+    // TCA_OPTIONS is a flat struct tc_netem_qopt (6 native u32), optionally followed by nested
+    // attributes. latency/jitter/gap/duplicate are left zero: the two time fields are PSCHED
+    // ticks (64 ns), not the microseconds the UAPI comment claims, so the exact nanosecond
+    // TCA_NETEM_LATENCY64(10)/TCA_NETEM_JITTER64(11) attributes carry the values instead,
+    // matching iproute2 since Linux 4.20.
+    let mut options = Vec::with_capacity(48);
+    options.extend_from_slice(&0u32.to_ne_bytes()); // latency, legacy ticks
+    options.extend_from_slice(&request.limitPackets.to_ne_bytes());
+    options.extend_from_slice(&netemLossRaw(request.lossPercent.unwrap_or(0)).to_ne_bytes());
+    options.extend_from_slice(&0u32.to_ne_bytes()); // gap
+    options.extend_from_slice(&0u32.to_ne_bytes()); // duplicate
+    options.extend_from_slice(&0u32.to_ne_bytes()); // jitter, legacy ticks
+    if request.delayMicros != 0 {
+        let nanos = i64::from(request.delayMicros) * 1_000;
+        options.extend(attribute(10, &nanos.to_ne_bytes()));
+    }
+    if let Some(jitter) = request.jitterMicros.filter(|jitter| *jitter != 0) {
+        let nanos = i64::from(jitter) * 1_000;
+        options.extend(attribute(11, &nanos.to_ne_bytes()));
+    }
+    options
+}
+fn netemMessage(request: crate::control::queues::netemQueueRequest) -> TcMessage {
+    let mut message = TcMessage::default();
+    message.header.index = request.interfaceIndex as i32;
+    message.header.parent = u32::MAX.into();
+    // No explicit handle: the kernel auto-assigns a root handle for CREATE|EXCL.
+    message.attributes.push(TcAttribute::Kind("netem".into()));
+    message.attributes.push(TcAttribute::Other(DefaultNla::new(
+        2,
+        netemOptions(request),
+    )));
+    message
+}
+pub(crate) fn createNetem(
+    deadline: Instant,
+    request: crate::control::queues::netemQueueRequest,
+) -> io::Result<()> {
+    super::configure::applyMessage(
+        deadline,
+        RouteNetlinkMessage::NewQueueDiscipline(netemMessage(request)),
+        NLM_F_CREATE | NLM_F_EXCL,
+    )
+}
+fn netemIdentityMessage(index: u32, handle: u32) -> TcMessage {
+    let mut message = TcMessage::default();
+    message.header.index = index as i32;
+    message.header.handle = handle.into();
+    message.header.parent = u32::MAX.into();
+    message.attributes.push(TcAttribute::Kind("netem".into()));
+    message
+}
+pub(crate) fn removeNetem(deadline: Instant, index: u32, handle: u32) -> io::Result<()> {
+    super::configure::applyMessage(
+        deadline,
+        RouteNetlinkMessage::DelQueueDiscipline(netemIdentityMessage(index, handle)),
+        0,
+    )
+}
+#[cfg(test)]
+mod netemChecks {
+    use super::*;
+    use netlink_packet_core::{Emitable, NlasIterator};
+
+    #[test]
+    fn netemOptionsUseFlatNativeStructThenNanosecondAttributes() {
+        let message = netemMessage(crate::control::queues::netemQueueRequest {
+            interfaceIndex: 7,
+            delayMicros: 20_000,
+            jitterMicros: Some(5_000),
+            lossPercent: Some(10),
+            limitPackets: 64,
+        });
+        let mut bytes = vec![0; message.buffer_len()];
+        message.emit(&mut bytes);
+        assert_eq!(i32::from_ne_bytes(bytes[4..8].try_into().unwrap()), 7);
+        assert_eq!(u32::from_ne_bytes(bytes[8..12].try_into().unwrap()), 0);
+        assert_eq!(
+            u32::from_ne_bytes(bytes[12..16].try_into().unwrap()),
+            u32::MAX
+        );
+        let attributes = NlasIterator::new(&bytes[20..])
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+        assert_eq!(attributes.len(), 2);
+        assert_eq!(attributes[0].value(), b"netem\0");
+        assert_eq!(attributes[1].kind(), 2);
+        let options = attributes[1].value();
+        // struct tc_netem_qopt: latency, limit, loss, gap, duplicate, jitter.
+        assert_eq!(&options[..4], &0u32.to_ne_bytes());
+        assert_eq!(&options[4..8], &64u32.to_ne_bytes());
+        assert_eq!(&options[8..12], &429_496_730u32.to_ne_bytes());
+        assert_eq!(&options[12..16], &0u32.to_ne_bytes());
+        assert_eq!(&options[16..20], &0u32.to_ne_bytes());
+        assert_eq!(&options[20..24], &0u32.to_ne_bytes());
+        let nested = NlasIterator::new(&options[24..])
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            nested.iter().map(|nla| nla.kind()).collect::<Vec<_>>(),
+            [10, 11]
+        );
+        assert_eq!(nested[0].value(), 20_000_000i64.to_ne_bytes());
+        assert_eq!(nested[1].value(), 5_000_000i64.to_ne_bytes());
+    }
+
+    #[test]
+    fn netemOmitsUnusedOptionFieldsAndAttributes() {
+        for jitter in [None, Some(0)] {
+            for loss in [None, Some(0)] {
+                let message = netemMessage(crate::control::queues::netemQueueRequest {
+                    interfaceIndex: 7,
+                    delayMicros: 0,
+                    jitterMicros: jitter,
+                    lossPercent: loss,
+                    limitPackets: 1,
+                });
+                let mut bytes = vec![0; message.buffer_len()];
+                message.emit(&mut bytes);
+                let attributes = NlasIterator::new(&bytes[20..])
+                    .map(Result::unwrap)
+                    .collect::<Vec<_>>();
+                // Exactly struct tc_netem_qopt; no ns attributes and no loss scaling.
+                assert_eq!(attributes[1].value().len(), 24);
+                assert_eq!(&attributes[1].value()[4..8], &1u32.to_ne_bytes());
+                assert_eq!(&attributes[1].value()[8..12], &0u32.to_ne_bytes());
+            }
+        }
+        // Delay without jitter still carries its ns attribute; loss 100 tops out at UINT32_MAX.
+        let options = netemOptions(crate::control::queues::netemQueueRequest {
+            interfaceIndex: 7,
+            delayMicros: 1,
+            jitterMicros: None,
+            lossPercent: Some(100),
+            limitPackets: u32::MAX,
+        });
+        assert_eq!(&options[4..8], &u32::MAX.to_ne_bytes());
+        assert_eq!(&options[8..12], &u32::MAX.to_ne_bytes());
+        let nested = NlasIterator::new(&options[24..])
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+        assert_eq!(nested.len(), 1);
+        assert_eq!(nested[0].kind(), 10);
+        assert_eq!(nested[0].value(), 1_000i64.to_ne_bytes());
+        assert_eq!(netemLossRaw(0), 0);
+        assert_eq!(netemLossRaw(50), 2_147_483_648);
+        assert_eq!(netemLossRaw(1), 42_949_673);
+        assert_eq!(netemLossRaw(100), u32::MAX);
+    }
+
+    #[test]
+    fn netemDeletionCarriesExactHandleIdentityWithoutOptions() {
+        let message = netemIdentityMessage(7, 0x30f00000);
+        let mut bytes = vec![0; message.buffer_len()];
+        message.emit(&mut bytes);
+        assert_eq!(i32::from_ne_bytes(bytes[4..8].try_into().unwrap()), 7);
+        assert_eq!(
+            u32::from_ne_bytes(bytes[8..12].try_into().unwrap()),
+            0x30f00000
+        );
+        assert_eq!(
+            u32::from_ne_bytes(bytes[12..16].try_into().unwrap()),
+            u32::MAX
+        );
+        let attributes = NlasIterator::new(&bytes[20..])
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+        assert_eq!(attributes.len(), 1);
+        assert_eq!(attributes[0].value(), b"netem\0");
+    }
+}

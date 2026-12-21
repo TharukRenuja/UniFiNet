@@ -493,3 +493,195 @@ pub fn removePriorityQueue(timeout: Duration, interfaceIndex: u32, handle: u32) 
         ))
     }
 }
+
+/// Kernel-side silent truncation bound for jitter: sch_netem.c caps `abs(q->jitter)` at
+/// `INT_MAX` nanoseconds, so a larger submitted value is silently rewritten by the kernel.
+/// Expressed in microseconds because `netemQueueRequest` carries native microseconds.
+#[allow(non_upper_case_globals)]
+const netemJitterMicros: u32 = (i32::MAX as u32) / 1_000;
+
+/// Explicit Linux netem (network emulator) root queue discipline: added delay, jitter,
+/// random packet loss and the native packet queue limit.
+///
+/// All three effects are emulation, not shaping guarantees: `delayMicros` is per-packet added
+/// latency (zero is valid and means a pure loss/limit emulator), there is no bandwidth cap and
+/// no measured-rate claim. `lossPercent` is the legacy random loss model: `None` and `Some(0)`
+/// both disable loss; 100 approximates dropping every packet. The native field is a 32-bit
+/// fraction of `UINT32_MAX`, not a percentage, and the platform encoder scales it; see
+/// `netemLossRaw`. `limitPackets` is the native queue bound counted in packets, not bytes, and
+/// is the caller's memory-sizing decision (the kernel default is 1000).
+///
+/// Delay and jitter travel as native 64-bit nanosecond attributes rather than the legacy
+/// `tc_netem_qopt` fields: those are PSCHED scheduler ticks (64 ns on current kernels), not the
+/// microseconds the UAPI comment claims, so they are left zero. The kernel does not require
+/// jitter <= delay; samples below zero become immediate sends, which is emulation rather than an
+/// error. Jitter above `netemJitterMicros` is refused here instead of letting the kernel clamp
+/// it silently.
+#[derive(Clone, Copy, Debug)]
+pub struct netemQueueRequest {
+    pub interfaceIndex: u32,
+    pub delayMicros: u32,
+    pub jitterMicros: Option<u32>,
+    pub lossPercent: Option<u8>,
+    pub limitPackets: u32,
+}
+/// Creates a persistent Linux root netem qdisc with CREATE|EXCL and no REPLACE.
+/// The native message carries no handle, so the kernel auto-assigns the root handle; discover it
+/// through queueInfo records, because removal requires naming it exactly.
+/// Native errors propagate; a late error/timeout does not prove the submitted operation was
+/// unapplied. Requires caller-owned interface lifecycle, explicit removal and native
+/// authorization for queue changes; no elevation, retry or rollback is attempted.
+pub fn createNetemQueue(timeout: Duration, request: netemQueueRequest) -> io::Result<()> {
+    let deadline = netemDeadline(timeout, request.interfaceIndex)?;
+    if !netemFieldsValid(&request) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid netem request",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::queueChanges::createNetem(deadline, request)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "netem provider unavailable",
+        ))
+    }
+}
+fn netemFieldsValid(request: &netemQueueRequest) -> bool {
+    request.limitPackets != 0
+        && request.lossPercent.is_none_or(|loss| loss <= 100)
+        && request
+            .jitterMicros
+            .is_none_or(|jitter| jitter <= netemJitterMicros)
+}
+/// Removes only the root qdisc whose native handle exactly matches the named handle and whose
+/// native kind is "netem"; other foreign roots are refused natively. The interface index is part
+/// of the native identity and cannot be omitted. Index/handle reuse or privileged replacement
+/// still requires consumer synchronization; this is not a lifetime token.
+pub fn removeNetemQueue(timeout: Duration, interfaceIndex: u32, handle: u32) -> io::Result<()> {
+    let deadline = queueDeadline(timeout, interfaceIndex, handle)?;
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::queueChanges::removeNetem(deadline, interfaceIndex, handle)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = deadline;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "netem provider unavailable",
+        ))
+    }
+}
+fn netemDeadline(timeout: Duration, interfaceIndex: u32) -> io::Result<Instant> {
+    if timeout.is_zero() || interfaceIndex == 0 || interfaceIndex > i32::MAX as u32 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid netem interfaceIndex",
+        ));
+    }
+    Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid netem deadline"))
+}
+#[cfg(test)]
+mod netemChecks {
+    use super::*;
+    fn validRequest() -> netemQueueRequest {
+        netemQueueRequest {
+            interfaceIndex: 1,
+            delayMicros: 20_000,
+            jitterMicros: Some(5_000),
+            lossPercent: Some(10),
+            limitPackets: 64,
+        }
+    }
+    #[test]
+    fn invalidNetemRequestsNeverSubmit() {
+        for invalid in [
+            netemQueueRequest {
+                interfaceIndex: 0,
+                ..validRequest()
+            },
+            netemQueueRequest {
+                interfaceIndex: u32::MAX,
+                ..validRequest()
+            },
+            netemQueueRequest {
+                limitPackets: 0,
+                ..validRequest()
+            },
+            netemQueueRequest {
+                lossPercent: Some(101),
+                ..validRequest()
+            },
+            netemQueueRequest {
+                lossPercent: Some(u8::MAX),
+                ..validRequest()
+            },
+            netemQueueRequest {
+                jitterMicros: Some(netemJitterMicros + 1),
+                ..validRequest()
+            },
+        ] {
+            assert_eq!(
+                createNetemQueue(Duration::from_secs(1), invalid)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        for timeout in [Duration::ZERO, Duration::MAX] {
+            assert_eq!(
+                createNetemQueue(timeout, validRequest())
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+            for (index, handle) in [
+                (0, 0x20000),
+                (u32::MAX, 0x20000),
+                (1, 0),
+                (1, 1),
+                (1, 0xffff0000),
+            ] {
+                assert_eq!(
+                    removeNetemQueue(timeout, index, handle).unwrap_err().kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
+        }
+    }
+    #[test]
+    fn netemFieldBoundsAreInclusive() {
+        assert!(netemFieldsValid(&validRequest()));
+        assert!(netemFieldsValid(&netemQueueRequest {
+            delayMicros: 0,
+            jitterMicros: None,
+            lossPercent: None,
+            ..validRequest()
+        }));
+        assert!(netemFieldsValid(&netemQueueRequest {
+            jitterMicros: Some(netemJitterMicros),
+            lossPercent: Some(100),
+            ..validRequest()
+        }));
+        assert!(!netemFieldsValid(&netemQueueRequest {
+            jitterMicros: Some(netemJitterMicros + 1),
+            ..validRequest()
+        }));
+        assert!(!netemFieldsValid(&netemQueueRequest {
+            lossPercent: Some(101),
+            ..validRequest()
+        }));
+        assert!(!netemFieldsValid(&netemQueueRequest {
+            limitPackets: 0,
+            ..validRequest()
+        }));
+    }
+}

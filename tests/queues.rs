@@ -138,3 +138,112 @@ fn isolatedPriorityQueue() {
             .any(|row| row.interfaceIndex == 1 && row.nativeHandle == request.handle)
     );
 }
+
+/// Disposable mapped-user/network namespace only; never runs in the host namespace.
+#[cfg(all(feature = "queueControl", feature = "queueInfo"))]
+#[test]
+#[ignore = "Disposable mapped-user/network namespace only"]
+fn netemIsolated() {
+    use std::{process::Command, time::Duration};
+    use unifinet::{
+        control::{
+            networkChangeError,
+            queues::{
+                createNetemQueue, createPriorityQueue, netemQueueRequest, priorityQueueRequest,
+                removeNetemQueue, removePriorityQueue,
+            },
+        },
+        system::queues::listQueueDisciplines,
+    };
+    assert_eq!(
+        std::env::var("unifinetQueueProof").as_deref(),
+        Ok("isolated")
+    );
+    let mapping = std::fs::read_to_string("/proc/self/uid_map")
+        .unwrap()
+        .split_whitespace()
+        .map(|v| v.parse::<u64>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(mapping.len(), 3);
+    assert_eq!(mapping[0], 0);
+    assert!(mapping[1] > 0);
+    assert_eq!(mapping[2], 1);
+    assert_ne!(
+        std::fs::read_link("/proc/self/ns/net").unwrap(),
+        std::path::PathBuf::from(std::env::var("unifinetQueueOriginalNet").unwrap())
+    );
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(15));
+        std::process::exit(124);
+    });
+    assert!(
+        Command::new("ip")
+            .args(["link", "set", "dev", "lo", "up"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let name = std::ffi::CString::new("lo").unwrap();
+    let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+    assert_ne!(index, 0);
+    let timeout = Duration::from_secs(5);
+    let request = netemQueueRequest {
+        interfaceIndex: index,
+        delayMicros: 20_000,
+        jitterMicros: Some(5_000),
+        lossPercent: Some(10),
+        limitPackets: 64,
+    };
+    createNetemQueue(timeout, request).unwrap();
+    let rows = listQueueDisciplines(timeout, 16384).unwrap();
+    assert!(!rows.truncated);
+    let row = rows
+        .records
+        .iter()
+        .find(|row| row.interfaceIndex == index && row.nativeKind.as_deref() == Some("netem"))
+        .unwrap();
+    let handle = row.nativeHandle;
+    assert_ne!(handle, 0);
+    assert_eq!(handle & 0xffff, 0);
+    // Exclusive create: the identical request is refused with the native EEXIST retained.
+    let duplicate = createNetemQueue(timeout, request).unwrap_err();
+    assert_eq!(
+        duplicate
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<networkChangeError>()
+            .unwrap()
+            .nativeOsError,
+        Some(libc::EEXIST)
+    );
+    let wrongHandle = if handle == 0x10000 { 0x20000 } else { 0x10000 };
+    assert!(removeNetemQueue(timeout, index, wrongHandle).is_err());
+    assert!(
+        listQueueDisciplines(timeout, 16384)
+            .unwrap()
+            .records
+            .iter()
+            .any(|row| row.interfaceIndex == index && row.nativeHandle == handle)
+    );
+    removeNetemQueue(timeout, index, handle).unwrap();
+    assert!(
+        !listQueueDisciplines(timeout, 16384)
+            .unwrap()
+            .records
+            .iter()
+            .any(|row| row.interfaceIndex == index && row.nativeKind.as_deref() == Some("netem"))
+    );
+
+    createPriorityQueue(
+        timeout,
+        priorityQueueRequest {
+            interfaceIndex: index,
+            handle,
+            bands: 2,
+            priorityMap: [0; 16],
+        },
+    )
+    .unwrap();
+    assert!(removeNetemQueue(timeout, index, handle).is_err());
+    removePriorityQueue(timeout, index, handle).unwrap();
+}

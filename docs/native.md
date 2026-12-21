@@ -339,6 +339,14 @@ This controlled one-hop UDP proof passed on Linux7.2.11. It does not qualify UID
 
 `priority.sh` — Priority scheduler lifecycle: build `cargo test --locked --offline --features queueInfo,queueControl --test queues --no-run`, then pass the absolute generated queues executable to `sh tests/native/priority.sh /absolute/path/to/queues-executable`. Run as an ordinary user. Requires Linux user/network namespaces and the prio qdisc. The 20-second runner changes only the disposable namespace’s loopback root qdisc, verifies explicit handle readback, duplicate/wrong-handle refusal and removal. Namespace exit discards remaining state after failure. It does not generate traffic or qualify scheduling/fairness/offload behavior.
 
+For netem lifecycle validation, build the same queues executable and run the following as an ordinary user. This requires `ip`, Linux user/network namespaces and the netem and prio qdiscs. The fixture checks root handle discovery, exclusive creation, refusal of the wrong handle or kind, and removal. It does not measure the configured delay or loss.
+
+```sh
+unifinetQueueProof=isolated unifinetQueueOriginalNet="$(readlink /proc/self/ns/net)" \
+  timeout 20s unshare --user --map-root-user --net \
+  /absolute/path/to/queues-executable netemIsolated --exact --ignored --nocapture
+```
+
 TCP native ABI fixtures also assert Linux/Windows path-MTU option constants, DWORD width, and Darwin IPV6_PATHMTU plus ip6_mtuinfo size/MTU offset. The existing tcp-info.sh/tcp-info.ps1 runners select these assertions. Rust loopback coverage checks IPv4 provider support and IPv6 connected-route results on Linux/Windows, with a separate Darwin IPv6 test. Apple/Windows header execution must occur on those SDK hosts.
 
 The `priority.sh` isolated fixture additionally creates packet and byte FIFO roots in the disposable namespace and verifies typed capacity readback (64 packets /64 bytes), removing each before exit. No packet traffic is generated.
