@@ -183,7 +183,7 @@ class handoffChecks(unittest.TestCase):
 
     def testEveryNativeEntryPointHasAnEffectInventory(self):
         root = Path(__file__).resolve().parent.parent
-        inventory = (root / "docs" / "native.md").read_text()
+        inventory = (root / "docs" / "check.md").read_text()
         for path in (root / "tests" / "native").iterdir():
             if path.suffix in [".sh", ".ps1", ".py"]:
                 self.assertIn("`" + path.name + "`", inventory)

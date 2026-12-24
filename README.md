@@ -2,7 +2,12 @@
 
 Unifinet is an SDK for network monitoring, diagnostics, and network management on Linux, Windows, and macOS.
 
-[Quickstart](docs/quickstart.md) · [Usage reference](docs/usage.md) · [Cargo features](docs/features.md) · [SDK contracts](docs/base.md) · [Architecture](docs/architecture.md) · [Native validation](docs/native.md)
+- [Quickstart](docs/quickstart.md)
+- [Usage reference](docs/usage.md)
+- [Cargo features](docs/features.md)
+- [SDK contracts](docs/base.md)
+- [Architecture](docs/architecture.md)
+- [Native validation](docs/check.md)
 
 ## Add to your application
 
@@ -10,22 +15,22 @@ Add Unifinet directly from GitHub in your application's `Cargo.toml`.
 
 ```toml
 [dependencies]
-unifinet = { git = "https://github.com/TharukRenuja/UniFiNet.git", rev = "4f3a752a74f020a5d39a6cefdf522c637ed29cbc" }
+unifinet = { git = "https://github.com/TharukRenuja/UniFiNet.git", rev = "1e080e0a4d8528cb3eab6ec4cc89fd7e8ee0045a" }
 ```
 
 ## Status
 
 [![Roadmap coverage: 77.5%](https://img.shields.io/badge/roadmap_coverage-77.5%25-167d69)](#reading-the-map) [![Checklist: 181 of 233](https://img.shields.io/badge/checklist-181%20of%20233-167d69)](#reading-the-map) [![Verify on main](https://github.com/TharukRenuja/UniFiNet/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/TharukRenuja/UniFiNet/actions/workflows/verify.yml?query=branch%3Amain)
 
-[![Roadmap progress map for networking, protocols, policy and validation](docs/progress.svg)](#reading-the-map)
+[![Roadmap progress map for networking, protocols, policy and validation](assets/progress.svg)](#reading-the-map)
 
 ### Reading the map
 
-At the November 9, 2026 checkpoint, **181 of 233** roadmap items were checked. The **77.5%** figure averages coverage across 12 equally weighted categories. Checked items record documented implementation or handoff milestones. The Verify badge tracks GitHub Actions on remote `main`. See the [CI guide](docs/ci.md) for the recorded six-target checkpoint and its verification scope. Native runtime qualification varies by feature, platform, and execution environment.
+At the November 9, 2026 checkpoint, **181 of 233** roadmap items were checked. The **77.5%** figure gives each of the 12 categories equal weight. The Verify badge links to the latest GitHub Actions runs on `main`.
 
 ## SDK capabilities
 
-Applications can include the full set of SDK capabilities that fit their target and deployment. Cargo features select the APIs at build time. At runtime, show compiled capabilities with their actual native availability, including permission failures and incomplete data.
+Choose the Cargo features your application needs. At runtime, report which operations the OS allows and show any permission errors or incomplete results.
 
 | Area | Available APIs |
 | --- | --- |
@@ -39,14 +44,6 @@ Applications can include the full set of SDK capabilities that fit their target 
 
 See the [feature guide](docs/features.md) for Cargo combinations and the [usage guide](docs/usage.md) for operation scope. Capture, traffic collectors, control APIs and signed providers have platform-specific prerequisites. Applications choose when to activate them and supply the permissions, approval flows and deployment setup they require.
 
-## Shipping with Unifinet
-
-1. Pin the SDK revision in the consumer workspace. Use a path dependency during local integration. Select shared and target-specific Cargo features in the consumer's manifest.
-2. Build the consumer for each release target with its actual feature set and native build dependencies. Run the app as an ordinary user and verify every workflow it exposes by default.
-3. Qualify optional privileged workflows in their native environments. Package or document prerequisites for capture, drivers and signed providers as appropriate. Show a setup or preview state until the installed app can use the feature.
-
-The SDK's all-feature build checks that the feature set compiles together. The consumer's release checks establish what users can actually run. A public SDK release also needs a licensing decision and release validation.
-
 ## Network monitor status
 
 | What the app shows | Linux | Windows | macOS |
@@ -58,9 +55,15 @@ The SDK's all-feature build checks that the feature set compiles together. The c
 | Connections associated with a process | Scoped socket evidence | Native PID evidence | Per-process socket inspection, subject to visibility |
 | Live traffic by app or flow | Scoped cgroup BPF; live qualification pending | ETW source; native qualification pending | Network Extension reports; signed qualification pending |
 
-Native adapter entries describe the available SDK APIs. The [native validation guide](docs/native.md) records execution gates and platform prerequisites. The interface graph uses successive counter samples with confirmed continuity. Socket snapshots report endpoints and available process evidence. The app owns polling, graph history, process labels, retention, and how it displays unavailable data.
+Use successive counter samples from the same counter epoch to plot interface rates. Socket snapshots provide endpoints and any available process evidence. Your app handles polling, history, process labels, and unavailable data. See [native validation](docs/check.md) for platform prerequisites and test coverage.
 
 **Integrating a monitor?** Follow the [quickstart](docs/quickstart.md) for a feature list, an ordinary-user counter example, and platform setup.
+
+## Shipping with Unifinet
+
+1. **Pin your dependency.** Use a Git revision for release builds or a path dependency during local development.
+2. **Test the installed app on each target.** Use its release feature set, native dependencies, and ordinary-user permissions.
+3. **Verify optional workflows in their native environments.** Document any drivers, permissions, or signed providers users need. Show a setup or preview state until those features are usable.
 
 ## License
 

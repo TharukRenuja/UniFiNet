@@ -1,6 +1,6 @@
 param([switch]$AllowChange)
 $ErrorActionPreference = 'Stop'
-if (-not $AllowChange) { throw 'Use -AllowChange only as administrator in a disposable Windows VM; read docs/native.md first.' }
+if (-not $AllowChange) { throw 'Use -AllowChange only as administrator in a disposable Windows VM; read docs/check.md first.' }
 $previousProof = $env:unifinetFirewallProof
 try {
     $env:unifinetFirewallProof = 'disposableWindows'

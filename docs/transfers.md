@@ -17,10 +17,14 @@ Use `sftp` or `ftps` for the relevant protocol client. The application owns cred
 
 ### Upload
 
-Use `session.open_with_flags(path, OpenFlags::WRITE)`, seek to the confirmed offset, write the suffix, then flush and close. **Omit `CREATE`, `TRUNCATE`, and `APPEND`** for an offset resume. `session.create` truncates an existing file. `session.write` starts at byte zero and can leave an existing tail.
+Use `session.open_with_flags(path, OpenFlags::WRITE)`, seek to the confirmed offset, write the suffix, then flush and close.
+
+**Omit `CREATE`, `TRUNCATE`, and `APPEND`** for an offset resume. `session.create` truncates an existing file. `session.write` starts at byte zero and can leave an existing tail.
 
 An acknowledged close does not establish crash durability. Use a temporary remote object and explicit publication when the server supports the replacement semantics your app needs.
 
 ## FTPS
 
-After encrypted setup and login, select binary transfer mode. Check server restart support, call `resume_transfer(offset)` before the intended transfer, and finalize the transfer response under the operation deadline.
+1. Complete encrypted setup and login, then select binary transfer mode.
+2. Check server restart support and call `resume_transfer(offset)` before the intended transfer.
+3. Finalize the transfer response under the operation deadline.

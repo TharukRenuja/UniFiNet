@@ -14,11 +14,13 @@
 | Protocols | `transportAsync`, `tls`, `quic`, `http`, `http3`, `websocket`, `dns`, `dnsTls`, `dnsHttps`, `dnsQuic`, `mqtt`, `mqttTls`, `smtp`, `imap`, `ssh`, `sftp`, `ftps` |
 | Local integration | `localIpc`, `actionAuth`, `hostPolicy`, `policyStore`, platform-specific credential features |
 
-**Applications own deployment.** They choose service executables, installation, approvals, trusted clients, and deployment secrets. Use [native validation](native.md) to confirm what works on the installed target and the [SDK contract](base.md) for compatibility and evidence boundaries.
+**Applications own deployment.** They choose service executables, installation, approvals, trusted clients, and deployment secrets. Use [native validation](check.md) to confirm what works on the installed target and the [SDK contract](base.md) for compatibility and evidence boundaries.
 
 ## Linux execution observation
 
 `trafficObserve` also provides a separately opened Linux [successful-exec source](executions.md), with cgroup-subtree scope and explicit diagnostic/session limits. It does not automatically enable executable-bound policy. `inspectionOperation::executionObservation` reports its compiled support.
+
+### Retained process observation
 
 Add `processInfo` for the separately opened pidfd-associated exec source and `inspectionOperation::processExecutionObservation`. It owns one retained process binding and preserves startup-unknown/task-loss semantics; it does not silently join PID/start fields or create an enforcement grant.
 
@@ -31,6 +33,8 @@ Enable `hostPolicy` to use `policyApproval`, `policyTicket`, `policyRequest`, `p
 - `commitApprovedRequest` requires `policyStore,hostPolicy`.
 - Native polkit checks remain available with `actionAuth` alone.
 - `linuxPolicyActions` and its request approval methods require `actionAuth,hostPolicy`.
+
+### Migrating an existing consumer
 
 Consumers previously using the request/ticket helpers through `firewall` or `policyStore` must explicitly add `hostPolicy` to their Cargo dependency features. The request format, operation validation, caller checks, expiry, revocation and one-use behavior are unchanged. Applications using their own authorization or IPC do not need this feature.
 
@@ -61,13 +65,14 @@ Enable process evidence per subscription with `enableProcessEvidence`. **Update 
 
 ### Packet layouts and firewall selectors
 
-packetInfo adds explicit `packetFormat::ieee80211` and `packetFormat::radiotap` layouts for unencrypted, unfragmented 802.11 data carrying RFC 1042 LLC/SNAP IP. Native capture recognizes DLT 105/127. These variants do not parse radio metrics, management/control frames, encrypted payloads, fragments or A-MSDU. Existing exhaustive matches need the new variants; no dependency/default-feature changes.
+**Packet layouts.** `packetInfo` adds explicit `packetFormat::ieee80211` and `packetFormat::radiotap` layouts for unencrypted, unfragmented 802.11 data carrying RFC 1042 LLC/SNAP IP. Native capture recognizes DLT 105/127. These variants do not parse radio metrics, management/control frames, encrypted payloads, fragments or A-MSDU. Existing exhaustive matches need the new variants; no dependency/default-feature changes.
 
-firewall adds a separate inboundBlocker/createTransientInboundBlocker with explicit source/local-port replacement. New controlOperation::inboundBlock and nativeScope::networkNamespaceInputPackets/windowsAleReceiveAccept enum variants require downstream exhaustive matches to be updated. No new dependencies/default features; native scope differences and runtime gates remain explicit.
+**Inbound firewall.** `firewall` adds a separate `inboundBlocker` and `createTransientInboundBlocker` with explicit source/local-port replacement. New controlOperation::inboundBlock and nativeScope::networkNamespaceInputPackets/windowsAleReceiveAccept enum variants require downstream exhaustive matches to be updated. No new dependencies/default features; native scope differences and runtime gates remain explicit.
 
 ### Route and DNS evidence
 
 With `routeInfo,topology`, `system::routes::listObservedRouteGraph` brackets the route/next-hop graph read with native invalidation evidence. It reports queued changes, loss/resync requests, and unsupported next-hop watchers. A clean notification interval is not an atomic snapshot or proof that the kernel view did not change.
 
 With Linux `systemDns`, the NetworkManager split-DNS candidate planner applies explicit duplicate-domain priority and negative-parent shadowing rules. A raw priority of zero remains unresolved and retains possible candidates; this is not a winning-resolver prediction.
+
 With Linux `systemDns`, `planNetworkManagerDefaultDnsEntries` orders aggregate `dns=default` entries by priority and reports negative-priority exclusion; equal priorities retain input order, and server fallback remains resolver-owned.

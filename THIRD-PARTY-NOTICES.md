@@ -6,6 +6,8 @@ Thanks to the maintainers and contributors of the libraries, native interfaces, 
 
 The table credits every direct dependency and development dependency in [Cargo.toml](Cargo.toml). [Cargo.lock](Cargo.lock) records the complete resolved package inventory, including transitive dependencies such as [AWS-LC](https://github.com/aws/aws-lc).
 
+### Platform and networking crates
+
 | Project | Crates |
 | --- | --- |
 | [Rust standard bindings](https://github.com/rust-lang/libc), [if-addrs](https://github.com/messense/if-addrs), and [getifs](https://github.com/al8n/getifs) | `libc`, `if-addrs`, `getifs` |
@@ -15,6 +17,11 @@ The table credits every direct dependency and development dependency in [Cargo.t
 | [objc2](https://github.com/madsmtm/objc2) | `objc2`, `objc2-core-location`, `objc2-core-wlan`, `objc2-foundation`, `objc2-network-extension`, `objc2-system-extensions`, `block2`, `dispatch2` |
 | [core-foundation-rs](https://github.com/servo/core-foundation-rs), [security-framework-rs](https://github.com/kornelski/rust-security-framework), and [system-configuration-rs](https://github.com/mullvad/system-configuration-rs) | `core-foundation`, `security-framework-sys`, `system-configuration` |
 | [rust-pcap](https://github.com/rust-pcap/pcap) and [etherparse](https://github.com/JulianSchmid/etherparse) | `pcap`, `etherparse` |
+
+### Async runtime and protocol crates
+
+| Project | Crates |
+| --- | --- |
 | [Tokio](https://tokio.rs/), [Futures](https://github.com/rust-lang/futures-rs), [async-io](https://github.com/smol-rs/async-io), and [Bytes](https://github.com/tokio-rs/bytes) | `tokio`, `tokio-util`, `futures-util`, `async-io`, `bytes` |
 | [Rustls](https://github.com/rustls/rustls), [tokio-rustls](https://github.com/rustls/tokio-rustls), and [rustls-platform-verifier](https://github.com/rustls/rustls-platform-verifier) | `rustls`, `tokio-rustls`, `rustls-platform-verifier` |
 | [RustCrypto](https://github.com/RustCrypto), [Rand](https://github.com/rust-random/rand), and [Serde](https://serde.rs/) | `aes-gcm`, `zeroize`, `rand`, `serde_json` |

@@ -2,6 +2,8 @@
 
 Unifinet is a library with feature-selected APIs. **Use the public modules below** for integrations. Private platform adapters translate native calls into shared models and preserve provider-specific evidence.
 
+## Public modules
+
 | Public module | Responsibility |
 | --- | --- |
 | `system` | Read interfaces, routes, counters, processes, sockets, and other OS state |
@@ -23,5 +25,7 @@ Unifinet is a library with feature-selected APIs. **Use the public modules below
 - `native/` contains native sources used by optional features and test tooling.
 - `examples/` and `tests/` contain runnable examples and fixtures.
 - `docs/` contains usage, integration, and validation guides.
+
+## Next steps
 
 Start with the [quickstart](quickstart.md), then see the [SDK contract](base.md) and [feature guide](features.md).

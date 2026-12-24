@@ -1,6 +1,6 @@
 # Base SDK contract
 
-Unifinet 0.1.0 is a feature-selected SDK. This guide describes the consumer contract. Native support varies by platform. See [LICENSE](../LICENSE) for the scope of the SDK's MIT license.
+Unifinet is a feature-selected SDK. This guide describes the consumer contract. Native support varies by platform. See [LICENSE](../LICENSE) for the scope of the SDK's MIT license.
 
 ## Feature selection
 
@@ -10,7 +10,11 @@ Unifinet 0.1.0 is a feature-selected SDK. This guide describes the consumer cont
 
 **Keep unknowns visible.** Preserve the documented evidence basis, unknown fields, native errors, truncation and loss. Snapshot association is not lifetime ownership, candidate DNS/proxy planning is not effective application policy, and cooperative deadlines do not guarantee hard cancellation of native work. Each operation's documentation defines its scope.
 
-Applications own runtimes, service executables, installation, approval UX, trusted principals, authority/key provisioning and deployment policy. Enabled SDK helpers retain their validation and cleanup requirements. Control operations require the caller's explicit scope and authorization; no automatic elevation or configuration is part of startup.
+### What the application owns
+
+Applications own runtimes, service executables, installation, approval UX, trusted principals, authority/key provisioning and deployment policy. Enabled SDK helpers retain their validation and cleanup requirements.
+
+**Control operations** require the caller's explicit scope and authorization; no automatic elevation or configuration is part of startup.
 
 ## Compatibility
 
@@ -18,8 +22,10 @@ Existing root re-exports and responsibility-based module paths are retained. `le
 
 The recovery functions `commitPolicy`, `commitApprovedRequest`, `restorePublishedPolicy` and `commitQuotaReservation`, and `linuxPolicyActions`' two approval methods retain their argument lists. Their separate checkpoint, authority, identity and deadline arguments express existing caller obligations.
 
+### WebSocket server callbacks
+
 WebSocket server header callbacks retain Tungstenite's native callback and error-response types. Consumers choose Origin, authorization and subprotocol policy explicitly.
 
 ## Verification boundaries
 
-Use [native validation](native.md) for ordinary-user setup and named checks, and [CI](ci.md) for the six native build/test targets. Compilation, ordinary runtime fixtures and privileged/driver/signed-provider qualification are separate evidence. A passing selected suite does not qualify every optional API or production lifecycle.
+Use [native validation](check.md) for setup and tests on your target platform. Compilation, ordinary runtime fixtures and privileged/driver/signed-provider qualification are separate evidence. A passing selected suite does not qualify every optional API or production lifecycle.
