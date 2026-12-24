@@ -1,6 +1,6 @@
 # Unifinet
 
-Unifinet is an SDK for network monitoring, diagnostics, and network management on Linux, Windows, and macOS.
+Unifinet is an unified SDK for network monitoring, diagnostics, and network management on Linux, Windows, and macOS.
 
 - [Quickstart](docs/quickstart.md)
 - [Usage reference](docs/usage.md)

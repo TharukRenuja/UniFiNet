@@ -84,13 +84,13 @@ fn openAsset() -> io::Result<libbpf_rs::OpenObject> {
         ));
     }
     let expected = [
-        ("socketCounts", 8, 24, 16384, MapType::Hash),
-        ("socketOwners", 8, 16, 16384, MapType::Hash),
+        ("socketCounts", 8, 24, 16384, MapType::LruHash),
+        ("socketOwners", 8, 16, 16384, MapType::LruHash),
         ("missedUpdates", 4, 8, 2, MapType::Array),
         ("missedPeers", 4, 8, 1, MapType::Array),
         ("tupleLoss", 4, 8, 2, MapType::Array),
-        ("requestedPeers", 40, 8, 16384, MapType::Hash),
-        ("observedTuples", 56, 16, 16384, MapType::Hash),
+        ("requestedPeers", 40, 8, 16384, MapType::LruHash),
+        ("observedTuples", 56, 16, 16384, MapType::LruHash),
     ];
     for (name, key, value, count, kind) in expected {
         let map = object

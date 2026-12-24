@@ -22,7 +22,10 @@ fn invalidQueriesAreRejected() {
 #[test]
 fn nativeRoutesAndRecordLimit() {
     for family in [addressFamily::ipv4, addressFamily::ipv6] {
-        let result = listRoutes(family, Duration::from_secs(3), 16384).unwrap();
+        let result = match listRoutes(family, Duration::from_secs(3), 16384) {
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => continue,
+            other => other.unwrap(),
+        };
         assert_eq!(result.family, family);
         assert!(result.records.len() <= 16384);
         for row in result.records {
@@ -90,7 +93,7 @@ fn lookupRejectsInvalidDeadlines() {
 #[test]
 fn kernelLookupFindsNativeLoopbackPaths() {
     use unifinet::system::routes::lookupRoute;
-    for address in ["127.0.0.1", "::1"] {
+    for address in loopbacks() {
         let destination = address.parse().unwrap();
         let result = lookupRoute(destination, Duration::from_secs(3)).unwrap();
         assert_eq!(result.destination, destination);
@@ -104,7 +107,7 @@ fn kernelLookupFindsNativeLoopbackPaths() {
 #[test]
 fn nativeWindowsLookupFindsLoopbackSourceAndInterface() {
     use unifinet::system::routes::lookupRoute;
-    for address in ["127.0.0.1", "::1"] {
+    for address in loopbacks() {
         let destination = address.parse().unwrap();
         let result = lookupRoute(destination, Duration::from_secs(3)).unwrap();
         assert_eq!(result.destination, destination);
@@ -117,7 +120,7 @@ fn nativeWindowsLookupFindsLoopbackSourceAndInterface() {
 #[test]
 fn nativeMacLookupFindsLoopbackPaths() {
     use unifinet::system::routes::lookupRoute;
-    for address in ["127.0.0.1", "::1"] {
+    for address in loopbacks() {
         let destination = address.parse().unwrap();
         let result = lookupRoute(destination, Duration::from_secs(3)).unwrap();
         assert_eq!(result.destination, destination);
@@ -540,7 +543,7 @@ fn sourceLookupValidatesSelectorsBeforeNativeWork() {
 #[test]
 fn nativeSourceLookupUsesExplicitLoopbackInterface() {
     use unifinet::system::routes::{lookupRoute, lookupRouteWithSelectors, routeLookupSelectors};
-    for address in ["127.0.0.1", "::1"] {
+    for address in loopbacks() {
         let destination = address.parse().unwrap();
         let original = lookupRoute(destination, Duration::from_secs(3)).unwrap();
         let index = original
@@ -634,4 +637,13 @@ fn forwardingLookupRequiresSourceAndNonzeroIngress() {
         .kind(),
         io::ErrorKind::Unsupported
     );
+}
+
+/// Loopback addresses this host can actually use.
+#[allow(dead_code)]
+fn loopbacks() -> Vec<&'static str> {
+    ["127.0.0.1", "::1"]
+        .into_iter()
+        .filter(|ip| std::net::TcpListener::bind((*ip, 0)).is_ok())
+        .collect()
 }

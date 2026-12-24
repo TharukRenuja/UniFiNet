@@ -175,12 +175,28 @@ fn translate(message: RouteMessage, family: addressFamily) -> io::Result<routeRe
         unhandledAttributes,
     })
 }
+/// Without an IPv6 stack, rtnetlink answers an IPv6 dump with other families.
+fn requireIpv6() -> io::Result<()> {
+    let fd = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd >= 0 {
+        unsafe { libc::close(fd) };
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::EAFNOSUPPORT) {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "IPv6 is not available"));
+    }
+    Err(error)
+}
 pub(crate) fn listRoutes(
     family: addressFamily,
     deadline: Instant,
     limit: usize,
 ) -> io::Result<routeSnapshot> {
     remaining(deadline)?;
+    if family == addressFamily::ipv6 {
+        requireIpv6()?;
+    }
     let mut socket = Socket::new(NETLINK_ROUTE)?;
     let port = socket.bind_auto()?.port_number();
     socket.connect(&SocketAddr::new(0, 0))?;

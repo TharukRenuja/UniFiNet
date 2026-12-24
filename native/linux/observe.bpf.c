@@ -23,7 +23,7 @@ struct ownerEvidence {
 };
 
 struct {
-    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, 16384);
     __type(key, __u64);
     __type(value, struct ownerEvidence);
@@ -36,7 +36,7 @@ struct socketCounters {
 };
 
 struct {
-    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, 16384);
     __type(key, __u64);
     __type(value, struct socketCounters);
@@ -62,7 +62,7 @@ struct destinationKey {
     __u32 operation;
 };
 struct {
-    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, 16384);
     __type(key, struct destinationKey);
     __type(value, __u64);
@@ -197,7 +197,7 @@ struct observedTuple {
 };
 struct tupleCounts { __u64 sentBytes; __u64 receivedBytes; };
 struct {
-    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, 16384);
     __type(key, struct observedTuple);
     __type(value, struct tupleCounts);
